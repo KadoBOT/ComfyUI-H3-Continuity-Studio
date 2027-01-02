@@ -19,6 +19,9 @@ from typing import Any
 DEFAULT_FPS = 24
 H3_CARRY_GRID = 17
 H3_FRESH_OFFSET = 5
+MIN_CLIP_SPEED = 0.25
+MAX_CLIP_SPEED = 4.0
+DEFAULT_CLIP_SPEED = 1.0
 DEFAULT_CONTEXT_FRAMES = 22
 DEFAULT_SPEECH_PAD_FRAMES = 4
 DEFAULT_MIN_VISIBLE_FRAMES = 17
@@ -83,6 +86,58 @@ def _rendered_frames_of_box(box: dict[str, Any], fresh: bool) -> int:
     return _played_frames(raw_frames, exact, fresh)
 
 
+def _clip_speed(box: dict[str, Any]) -> float:
+    if _is_record(box.get("freeze")):
+        return DEFAULT_CLIP_SPEED
+    raw = box.get("speed")
+    if not _is_num(raw):
+        return DEFAULT_CLIP_SPEED
+    rate = float(raw)
+    if rate < MIN_CLIP_SPEED or rate > MAX_CLIP_SPEED:
+        return DEFAULT_CLIP_SPEED
+    return rate
+
+
+def _clip_reverse(box: dict[str, Any]) -> bool:
+    if _is_record(box.get("freeze")):
+        return False
+    return box.get("reverse") is True
+
+
+def _clip_disabled(box: dict[str, Any]) -> bool:
+    return box.get("disabled") is True
+
+
+def _retimed_frames(trimmed_frames: int, speed: float) -> int:
+    if trimmed_frames <= 0:
+        return 0
+    rate = float(speed)
+    if rate == DEFAULT_CLIP_SPEED:
+        return int(trimmed_frames)
+    return max(1, int(math.floor(trimmed_frames / rate + 0.5)))
+
+
+def _vis_for_trimmed(trimmed_frames: int, speed: float, is_freeze: bool) -> int:
+    if trimmed_frames <= 0:
+        return 0
+    if is_freeze:
+        return int(trimmed_frames)
+    return _retimed_frames(trimmed_frames, speed)
+
+
+def _min_source_frames_for_visible(target_vis: int, max_trimmed: int, speed: float, is_freeze: bool) -> int:
+    if target_vis <= 0 or max_trimmed <= 0:
+        return 0
+    if is_freeze or speed == DEFAULT_CLIP_SPEED:
+        return min(max_trimmed, int(target_vis))
+    guess = max(1, min(max_trimmed, int(math.ceil((target_vis - 0.5) * speed))))
+    while guess > 1 and _retimed_frames(guess - 1, speed) >= target_vis:
+        guess -= 1
+    while guess < max_trimmed and _retimed_frames(guess, speed) < target_vis:
+        guess += 1
+    return guess
+
+
 def _box_trim_bounds(box: dict[str, Any], rendered: int) -> tuple[int, int, int]:
     if rendered <= 0:
         return 0, 0, 0
@@ -92,7 +147,10 @@ def _box_trim_bounds(box: dict[str, Any], rendered: int) -> tuple[int, int, int]
     t_in = max(0, min(t_in, rendered - 1))
     t_out = min(rendered, raw_out) if (_is_int(raw_out) and raw_out > 0) else rendered
     t_out = max(t_in + 1, t_out)
-    return t_in, t_out, max(0, t_out - t_in)
+    trimmed = max(0, t_out - t_in)
+    is_freeze = _is_record(box.get("freeze"))
+    vis = _vis_for_trimmed(trimmed, _clip_speed(box), is_freeze)
+    return t_in, t_out, vis
 
 
 def _normalize_timeline_dict(timeline_or_state: Any) -> dict[str, Any]:
@@ -112,6 +170,10 @@ def _normalize_timeline_dict(timeline_or_state: Any) -> dict[str, Any]:
         freeze_list = getattr(timeline_or_state, "freeze", ()) or ()
         patches_list = getattr(timeline_or_state, "patches", ()) or ()
         imported_list = getattr(timeline_or_state, "imported", ()) or ()
+        disabled_list = getattr(timeline_or_state, "disabled", ()) or ()
+        speed_list = getattr(timeline_or_state, "speed", ()) or ()
+        reverse_list = getattr(timeline_or_state, "reverse", ()) or ()
+        exact_list = getattr(timeline_or_state, "exact", ()) or ()
         placements_map = getattr(timeline_or_state, "placements", None) or {}
         layers_map = getattr(timeline_or_state, "layers", None) or {}
         norm_boxes: list[dict[str, Any]] = []
@@ -130,6 +192,8 @@ def _normalize_timeline_dict(timeline_or_state: Any) -> dict[str, Any]:
                     "loop_to_start": bool(getattr(item, "loop_to_start", False)),
                 }
             box_id = b.get("id")
+            if idx < len(exact_list) and exact_list[idx] is True:
+                b["exact"] = True
             if idx < len(trim_in_list) and _is_int(trim_in_list[idx]) and trim_in_list[idx] > 0:
                 b["trim_in"] = trim_in_list[idx]
             if idx < len(trim_out_list) and _is_int(trim_out_list[idx]) and trim_out_list[idx] > 0:
@@ -140,6 +204,12 @@ def _normalize_timeline_dict(timeline_or_state: Any) -> dict[str, Any]:
                 b["patches"] = copy.deepcopy(patches_list[idx])
             if idx < len(imported_list) and imported_list[idx] is True:
                 b["imported"] = True
+            if idx < len(disabled_list) and disabled_list[idx] is True:
+                b["disabled"] = True
+            if idx < len(speed_list) and _is_num(speed_list[idx]):
+                b["speed"] = float(speed_list[idx])
+            if idx < len(reverse_list) and reverse_list[idx] is True:
+                b["reverse"] = True
             if box_id and _is_record(placements_map.get(box_id)):
                 pl = placements_map[box_id]
                 if "track" in pl:
@@ -193,6 +263,9 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
     prev_adj: list[int | None] = [None] * n
     next_adj: list[int | None] = [None] * n
     fresh_flags: list[bool] = [False] * n
+    disabled_flags: list[bool] = [_clip_disabled(b) for b in boxes]
+    speed_list: list[float] = [_clip_speed(b) for b in boxes]
+    reverse_list: list[bool] = [_clip_reverse(b) for b in boxes]
     rendered_list: list[int] = [0] * n
     trim_in_list: list[int] = [0] * n
     trim_out_list: list[int] = [0] * n
@@ -212,7 +285,8 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
             fresh = bool(box.get("cut")) or (i == 0)
             fresh_flags[i] = fresh
             rendered = _rendered_frames_of_box(box, fresh)
-            t_in, t_out, vis = _box_trim_bounds(box, rendered)
+            t_in, t_out, raw_vis = _box_trim_bounds(box, rendered)
+            vis = 0 if disabled_flags[i] else raw_vis
             rendered_list[i] = rendered
             trim_in_list[i] = t_in
             trim_out_list[i] = t_out
@@ -231,20 +305,23 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
         for i, box in enumerate(boxes):
             key = str(box.get("track") or "legacy")
             by_track.setdefault(key, []).append(i)
+        struct_ends: list[int] = [0] * n
         for group in by_track.values():
             group.sort(key=lambda idx: (int(boxes[idx].get("start") or 0) if _is_num(boxes[idx].get("start")) else 0, idx))
             for pos, i in enumerate(group):
                 box = boxes[i]
                 start = int(box.get("start") or 0) if _is_num(box.get("start")) else 0
                 before = group[pos - 1] if pos > 0 else None
-                adj_before = before if (before is not None and placements[before]["end"] == start) else None
+                adj_before = before if (before is not None and struct_ends[before] == start) else None
                 prev_adj[i] = adj_before
                 if adj_before is not None:
                     next_adj[adj_before] = i
                 fresh = bool(box.get("cut")) or (adj_before is None)
                 fresh_flags[i] = fresh
                 rendered = _rendered_frames_of_box(box, fresh)
-                t_in, t_out, vis = _box_trim_bounds(box, rendered)
+                t_in, t_out, raw_vis = _box_trim_bounds(box, rendered)
+                vis = 0 if disabled_flags[i] else raw_vis
+                struct_ends[i] = start + raw_vis
                 rendered_list[i] = rendered
                 trim_in_list[i] = t_in
                 trim_out_list[i] = t_out
@@ -281,6 +358,8 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
         if br_frames <= 0:
             continue
         bi = index_by_id[str(br["before"])]
+        if disabled_flags[bi] or (prev_adj[bi] is not None and disabled_flags[prev_adj[bi]]):
+            continue
         at = placements[bi]["start"]
         inserting.append({"bridge": br, "box_index": bi, "at": at, "frames": br_frames})
     inserting.sort(key=lambda entry: (entry["at"], entry["box_index"]))
@@ -296,6 +375,8 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
     movie_ends: list[int] = [0] * n
     base_max = 0
     for i in range(n):
+        if disabled_flags[i]:
+            continue
         base_start = placements[i]["start"]
         vis = visible_list[i]
         if base_start + vis > base_max:
@@ -305,20 +386,22 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
         movie_ends[i] = m_start + vis
 
     inserted_total = sum(item["frames"] for item in inserting)
-    total_frames = max([base_max + inserted_total, *movie_ends, 0])
+    active_movie_ends = [movie_ends[i] for i in range(n) if not disabled_flags[i]]
+    total_frames = max([base_max + inserted_total, *active_movie_ends, 0]) if active_movie_ends else 0
 
     # Last clip index for loop_to_start check
     last_clip_idx: int | None = None
-    if n > 0:
+    active_indices = [i for i in range(n) if not disabled_flags[i]]
+    if active_indices:
         if not is_tracks:
-            last_clip_idx = n - 1
+            last_clip_idx = active_indices[-1]
         else:
-            max_end = max(p["end"] for p in placements)
+            max_end = max(placements[i]["end"] for i in active_indices)
             track_prio = {str(t.get("id")): idx for idx, t in enumerate(state.get("tracks") or []) if _is_record(t)}
             at_end = [
-                i for i in range(n)
+                i for i in active_indices
                 if placements[i]["end"] == max_end
-                and not (next_adj[i] is not None and not fresh_flags[next_adj[i]])
+                and not (next_adj[i] is not None and not disabled_flags[next_adj[i]] and not fresh_flags[next_adj[i]])
             ]
             if at_end:
                 last_clip_idx = max(at_end, key=lambda i: (track_prio.get(str(placements[i]["track"]), -1), i))
@@ -329,6 +412,9 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
         "prev_adj": prev_adj,
         "next_adj": next_adj,
         "fresh": fresh_flags,
+        "disabled": disabled_flags,
+        "speed": speed_list,
+        "reverse": reverse_list,
         "rendered": rendered_list,
         "trim_in": trim_in_list,
         "trim_out": trim_out_list,
@@ -406,9 +492,17 @@ def _project_items_with_clock(
             return spans
         audio_clip = audio_by_slot.get(slot)
 
-    def add_projected(raw_items: list[Any], mov_start: float, src_start: float, dur: float | None) -> None:
+    def add_projected(
+        raw_items: list[Any],
+        mov_anchor: float,
+        src_start: float,
+        dur: float | None,
+        speed: float = DEFAULT_CLIP_SPEED,
+        reverse: bool = False,
+    ) -> None:
         src_lo = src_start
         src_hi = src_start + dur if (dur is not None and dur > 0) else float("inf")
+        rate = float(speed) if speed > 0 else DEFAULT_CLIP_SPEED
         for entry in raw_items:
             if not _is_record(entry):
                 continue
@@ -421,8 +515,12 @@ def _project_items_with_clock(
             e = min(float(raw_e), src_hi)
             if e - s <= EPSILON:
                 continue
-            m_s = mov_start + (s - src_start)
-            m_e = mov_start + (e - src_start)
+            if reverse:
+                m_s = mov_anchor - (e - src_start) / rate
+                m_e = mov_anchor - (s - src_start) / rate
+            else:
+                m_s = mov_anchor + (s - src_start) / rate
+                m_e = mov_anchor + (e - src_start) / rate
             if m_e <= EPSILON:
                 continue
             spans.append({
@@ -435,6 +533,8 @@ def _project_items_with_clock(
         bw_raw = audio_clip["box_windows"]
         bw_map = bw_raw["by_box"] if _is_record(bw_raw.get("by_box")) else bw_raw
         for bi, box in enumerate(topo["boxes"]):
+            if topo["disabled"][bi]:
+                continue
             box_id = str(box.get("id") or "")
             win = bw_map.get(box_id)
             if not _is_record(win):
@@ -452,8 +552,14 @@ def _project_items_with_clock(
             right = min(last, w_off + max(0.0, w_dur))
             if right - left <= EPSILON:
                 continue
-            tl_s = topo["placements"][bi]["start"] / float(fps) + (left - first)
-            add_projected(items, tl_s, w_src + (left - w_off), right - left)
+            spd = topo["speed"][bi]
+            rev = topo["reverse"][bi]
+            pl_start_sec = topo["placements"][bi]["start"] / float(fps)
+            if rev:
+                mov_anchor = pl_start_sec + (last - left) / spd
+            else:
+                mov_anchor = pl_start_sec + (left - first) / spd
+            add_projected(items, mov_anchor, w_src + (left - w_off), right - left, speed=spd, reverse=rev)
         return spans
 
     source = audio_clip if audio_clip is not None else clock_holder
@@ -668,18 +774,29 @@ def _median_of(values: list[int | float]) -> float:
     return (ordered[mid - 1] + ordered[mid]) / 2.0
 
 
-def _late_reaction_shot_floor(box: dict[str, Any], cur_in: int, last_speech_frame: int, min_vis: int, fps: int) -> int:
+def _late_reaction_shot_play_floor(
+    box: dict[str, Any],
+    cur_in: int,
+    cur_out: int,
+    last_speech_play: int,
+    min_vis: int,
+    fps: int,
+    speed: float,
+    reverse: bool,
+) -> int:
     spec = box.get("prompt_spec")
     if not _is_record(spec) or not isinstance(spec.get("shots"), list) or len(spec["shots"]) < 2:
-        return cur_in
-    floor_frame = cur_in
+        return 0
+    floor_play = 0
+    rate = float(speed) if speed > 0 else DEFAULT_CLIP_SPEED
     for sh in spec["shots"][1:]:
         if not _is_record(sh) or not _is_num(sh.get("start_ms")):
             continue
-        shot_frame = _half_up_round(float(sh["start_ms"]) * float(fps) / 1000.0)
-        if shot_frame >= last_speech_frame:
-            floor_frame = max(floor_frame, shot_frame + min(12, min_vis))
-    return floor_frame
+        shot_src = _half_up_round(float(sh["start_ms"]) * float(fps) / 1000.0)
+        shot_play = _half_up_round((cur_out - shot_src) / rate) if reverse else _half_up_round((shot_src - cur_in) / rate)
+        if shot_play >= last_speech_play:
+            floor_play = max(floor_play, shot_play + min(12, min_vis))
+    return floor_play
 
 
 def analyze_sequence_pacing(
@@ -750,18 +867,28 @@ def analyze_sequence_pacing(
     box_status_by_id, _ = _resolve_status_maps(boxes, status)
     speech_spans = _collect_speech_spans(state, topo, fps_val)
 
-    # Group clips into scenes (new scene starts at clip 0 or whenever fresh & box.new_scene).
+    # Group active (non-disabled) clips into scenes (new scene starts at first active clip or whenever fresh & box.new_scene).
+    active_indices = [i for i in range(n) if not topo["disabled"][i]]
+    active_count = len(active_indices)
     scene_groups: list[list[int]] = []
     clip_scene_idx: list[int] = [0] * n
+    pending_new_scene = False
     for i, box in enumerate(boxes):
-        is_new_scene = (i == 0) or (topo["fresh"][i] and bool(box.get("new_scene")))
-        if is_new_scene or not scene_groups:
+        is_new_scene_flag = topo["fresh"][i] and bool(box.get("new_scene"))
+        if topo["disabled"][i]:
+            if is_new_scene_flag:
+                pending_new_scene = True
+            clip_scene_idx[i] = max(0, len(scene_groups) - 1)
+            continue
+        is_new_scene = (not scene_groups) or is_new_scene_flag or pending_new_scene
+        pending_new_scene = False
+        if is_new_scene:
             scene_groups.append([i])
         else:
             scene_groups[-1].append(i)
         clip_scene_idx[i] = len(scene_groups) - 1
 
-    all_vis = [topo["visible"][i] for i in range(n)]
+    all_vis = [topo["visible"][i] for i in active_indices]
     seq_median_frames = _median_of(all_vis)
     scene_medians: list[float] = [
         _median_of([topo["visible"][idx] for idx in grp]) for grp in scene_groups
@@ -774,6 +901,10 @@ def analyze_sequence_pacing(
     for i, box in enumerate(boxes):
         box_id = str(box.get("id") or f"box_{i + 1}")
         fresh = topo["fresh"][i]
+        is_disabled = topo["disabled"][i]
+        speed = topo["speed"][i]
+        reverse = topo["reverse"][i]
+        is_freeze = _is_record(box.get("freeze"))
         rendered = topo["rendered"][i]
         cur_in = topo["trim_in"][i]
         cur_out = topo["trim_out"][i]
@@ -785,44 +916,113 @@ def analyze_sequence_pacing(
 
         join_kind = "new_scene" if (fresh and (i == 0 or box.get("new_scene"))) else ("cut" if fresh else "continue")
         s_idx = clip_scene_idx[i]
-        s_group = scene_groups[s_idx]
-        s_med = scene_medians[s_idx]
-        use_seq_ref = len(s_group) < 2 and n >= 3 and seq_median_frames > 0
+        s_group = scene_groups[s_idx] if s_idx < len(scene_groups) else []
+        s_med = scene_medians[s_idx] if s_idx < len(scene_medians) else 0.0
+
+        if is_disabled:
+            m_sec = _round_dec(m_start / float(fps_val), 3)
+            clips_out.append({
+                "clip_index": i,
+                "clip_number": i + 1,
+                "box_id": box_id,
+                "scene_index": s_idx,
+                "scene_number": s_idx + 1,
+                "is_fresh": fresh,
+                "join_kind": join_kind,
+                "disabled": True,
+                "track_start_frame": topo["placements"][i]["start"],
+                "rendered_frames": rendered,
+                "current_trim_in": cur_in,
+                "current_trim_out": cur_out,
+                "current_visible_frames": 0,
+                "current_duration_seconds": 0.0,
+                "suggested_trim_in": cur_in,
+                "suggested_trim_out": cur_out,
+                "suggested_visible_frames": 0,
+                "suggested_duration_seconds": 0.0,
+                "head_trim_frames": 0,
+                "tail_trim_frames": 0,
+                "frames_saved": 0,
+                "seconds_saved": 0.0,
+                "movie_start_frame": m_start,
+                "movie_end_frame": m_start,
+                "before_region": {"start": m_sec, "end": m_sec},
+                "tightened_region": {"start": m_sec, "end": m_sec},
+                "scene_median_frames": _round_dec(s_med, 2),
+                "pacing_ratio": 0.0,
+                "outlier_reference": "scene_median",
+                "is_pacing_outlier": False,
+                "has_speech": False,
+                "first_speech_frame": None,
+                "last_speech_frame": None,
+                "speech_protected": False,
+                "head_blocked_reason": "disabled_clip",
+                "tail_blocked_reason": "disabled_clip",
+                "active_patch_count": 0,
+                "seam_freeze": False,
+                "speed_ratio": None,
+                "reasons": [],
+                "safety_notes": ["Clip is disabled (excluded from sequence pacing)"],
+                "summary": "Disabled clip — excluded from pacing analysis.",
+            })
+            continue
+
+        use_seq_ref = len(s_group) < 2 and active_count >= 3 and seq_median_frames > 0
         ref_median = seq_median_frames if use_seq_ref else s_med
         outlier_ref_name = "sequence_median" if use_seq_ref else "scene_median"
-        can_measure_outlier = (len(s_group) >= 2 or (use_seq_ref and n >= 3)) and ref_median > 0
+        can_measure_outlier = (len(s_group) >= 2 or (use_seq_ref and active_count >= 3)) and ref_median > 0
         pacing_ratio = _round_dec(cur_vis / ref_median, 2) if ref_median > 0 else 1.0
         is_outlier = bool(can_measure_outlier and (cur_vis > outlier_thresh * ref_median + EPSILON))
 
         b_status = box_status_by_id.get(box_id) or {}
         chk = _parse_box_check(b_status.get("check"), cur_vis, fps_val)
 
-        # Speech word boundaries in clip-local frames [cur_in, cur_out] (projected on pre-bridge Timeline clock).
-        local_words: list[tuple[int, int, str]] = []
+        # Speech word boundaries mapped bidirectionally between playback frames [0, cur_vis] and source frames [cur_in, cur_out].
+        # Each tuple is (src_start, src_end, play_start, play_end, text).
+        local_words: list[tuple[int, int, int, int, str]] = []
         if cur_vis > 0:
             for sp in speech_spans:
                 if sp["end"] > tl_start_sec + EPSILON and sp["start"] < tl_end_sec - EPSILON:
-                    rel_s = int(math.floor(max(0.0, sp["start"] - tl_start_sec) * fps_val + EPSILON))
-                    rel_e = int(math.ceil(min(cur_vis / float(fps_val), sp["end"] - tl_start_sec) * fps_val - EPSILON))
-                    w_start = max(cur_in, min(cur_out, cur_in + rel_s))
-                    w_end = max(w_start, min(cur_out, cur_in + max(rel_s + 1, rel_e)))
-                    if w_end > w_start:
-                        local_words.append((w_start, w_end, sp["text"]))
+                    dt_s = max(0.0, sp["start"] - tl_start_sec)
+                    dt_e = min(cur_vis / float(fps_val), sp["end"] - tl_start_sec)
+                    rel_s = int(math.floor(dt_s * fps_val + EPSILON))
+                    rel_e = int(math.ceil(dt_e * fps_val - EPSILON))
+                    p_start = max(0, min(cur_vis, rel_s))
+                    p_end = max(p_start, min(cur_vis, max(rel_s + 1, rel_e)))
+                    if reverse:
+                        src_lo = cur_out - dt_e * fps_val * speed
+                        src_hi = cur_out - dt_s * fps_val * speed
+                    else:
+                        src_lo = cur_in + dt_s * fps_val * speed
+                        src_hi = cur_in + dt_e * fps_val * speed
+                    w_start = max(cur_in, min(cur_out, int(math.floor(src_lo + EPSILON))))
+                    w_end = max(w_start, min(cur_out, max(w_start + 1, int(math.ceil(src_hi - EPSILON)))))
+                    if w_end > w_start and p_end > p_start:
+                        local_words.append((w_start, w_end, p_start, p_end, sp["text"]))
             if not local_words:
-                local_words.extend(_extract_prompt_clock_speech_frames(box, fresh, ctx_frames, cur_in, cur_out, fps_val))
+                for src_s, src_e, txt in _extract_prompt_clock_speech_frames(box, fresh, ctx_frames, cur_in, cur_out, fps_val):
+                    if reverse:
+                        p_lo = (cur_out - src_e) / speed
+                        p_hi = (cur_out - src_s) / speed
+                    else:
+                        p_lo = (src_s - cur_in) / speed
+                        p_hi = (src_e - cur_in) / speed
+                    p_start = max(0, min(cur_vis, int(math.floor(p_lo + EPSILON))))
+                    p_end = max(p_start, min(cur_vis, max(p_start + 1, int(math.ceil(p_hi - EPSILON)))))
+                    if p_end > p_start:
+                        local_words.append((src_s, src_e, p_start, p_end, txt))
 
         has_speech = len(local_words) > 0
         first_speech_frame = min(w[0] for w in local_words) if has_speech else None
         last_speech_frame = max(w[1] for w in local_words) if has_speech else None
+        first_speech_play = min(w[2] for w in local_words) if has_speech else None
+        last_speech_play = max(w[3] for w in local_words) if has_speech else None
         last_speech_word = ""
         if has_speech:
-            latest_tuple = max(local_words, key=lambda w: w[1])
-            last_speech_word = latest_tuple[2]
+            latest_tuple = max(local_words, key=lambda w: w[3])
+            last_speech_word = latest_tuple[4]
 
-        speech_max_in = max(cur_in, first_speech_frame - pad_frames) if first_speech_frame is not None else cur_out
-        speech_min_out = min(cur_out, last_speech_frame + pad_frames) if last_speech_frame is not None else cur_in
-
-        # Active non-bypassed patches on this clip.
+        # Active non-bypassed patches on this clip (in source frames).
         raw_patches = box.get("patches")
         active_patches: list[dict[str, Any]] = []
         if isinstance(raw_patches, list):
@@ -838,7 +1038,6 @@ def analyze_sequence_pacing(
         patch_min_out = max((min(cur_out, int(p["out_frame"])) for p in active_patches), default=cur_in)
 
         # Active incoming / outgoing bridges & freeze / loop / downstream continuation constraints.
-        is_freeze = _is_record(box.get("freeze"))
         incoming_br = topo["bridge_by_before"].get(box_id)
         has_active_in_bridge = _is_record(incoming_br) and incoming_br.get("bypass") is not True
 
@@ -918,8 +1117,10 @@ def analyze_sequence_pacing(
         if is_loop_closing:
             safety_notes.append("Closing loop_to_start anchor preserved")
 
-        # 1. Compute candidate Opening Trim (trim_in +Δf) on cut/fresh clips.
-        raw_head_delta = 0
+        cur_trimmed = max(0, cur_out - cur_in)
+
+        # 1. Compute candidate Opening Trim in playback frames, scaled to source frames (trim_in on forward, trim_out on reversed).
+        raw_head_play = 0
         has_opening_hold_trigger = False
         has_pre_speech_trigger = False
 
@@ -940,8 +1141,8 @@ def analyze_sequence_pacing(
                 visual_head = max(visual_head, freeze_trim)
 
             speech_head = 0
-            if has_speech and first_speech_frame is not None:
-                lead_silence = first_speech_frame - cur_in
+            if has_speech and first_speech_play is not None:
+                lead_silence = first_speech_play
                 dead_air_min = max(
                     8 if (chk["seam_freeze"] or chk["sluggish_entry"]) else PRE_SPEECH_DEAD_AIR_MIN_FRAMES,
                     pad_frames + min_trim,
@@ -951,17 +1152,23 @@ def analyze_sequence_pacing(
                     if speech_head > 0:
                         has_pre_speech_trigger = True
 
-            raw_head_delta = max(visual_head, speech_head)
+            raw_head_play = max(visual_head, speech_head)
 
-        max_allowed_in = cur_in if head_blocked_reason is not None else min(
-            cur_out - 1,
-            speech_max_in,
-            patch_max_in,
-        )
-        cand_in = min(max(cur_in, cur_in + raw_head_delta), max(cur_in, max_allowed_in))
+        raw_head_src = _half_up_round(raw_head_play * speed) if raw_head_play > 0 else 0
+        if head_blocked_reason is not None or cur_trimmed <= 1:
+            max_head_src = 0
+        else:
+            speech_head_src_limit = (
+                int(math.floor(max(0, first_speech_play - pad_frames) * speed + EPSILON))
+                if (has_speech and first_speech_play is not None)
+                else cur_trimmed - 1
+            )
+            patch_head_src_limit = max(0, cur_out - patch_min_out) if reverse else max(0, patch_max_in - cur_in)
+            max_head_src = max(0, min(cur_trimmed - 1, speech_head_src_limit, patch_head_src_limit))
+        cand_head_src = min(raw_head_src, max_head_src)
 
-        # 2. Compute candidate Trailing Trim (trim_out -Δf / tail trim +Δf).
-        raw_tail_delta = 0
+        # 2. Compute candidate Trailing Trim in playback frames, scaled to source frames (trim_out on forward, trim_in on reversed).
+        raw_tail_play = 0
         has_trailing_hold_trigger = False
         has_post_speech_trigger = False
         has_outlier_trim_trigger = False
@@ -976,63 +1183,87 @@ def analyze_sequence_pacing(
                     has_trailing_hold_trigger = True
 
             speech_tail = 0
-            if has_speech and last_speech_frame is not None:
-                tail_silence = cur_out - last_speech_frame
+            if has_speech and last_speech_play is not None:
+                tail_silence = cur_vis - last_speech_play
                 post_dead_min = max(POST_SPEECH_DEAD_AIR_MIN_FRAMES, pad_frames + min_trim)
                 if tail_silence >= post_dead_min:
-                    late_shot_floor = _late_reaction_shot_floor(box, cur_in, last_speech_frame, min_vis, fps_val)
-                    target_out = max(last_speech_frame + pad_frames, late_shot_floor)
+                    late_shot_floor = _late_reaction_shot_play_floor(
+                        box, cur_in, cur_out, last_speech_play, min_vis, fps_val, speed, reverse
+                    )
+                    target_end_play = max(last_speech_play + pad_frames, late_shot_floor)
                     if chk["trailing_hold"] is not None:
-                        target_out = max(
-                            last_speech_frame + pad_frames,
-                            min(cur_out, cur_in + chk["trailing_hold"]["start_frame"] + HOLD_TAIL_SETTLE_FRAMES),
+                        target_end_play = max(
+                            last_speech_play + pad_frames,
+                            min(cur_vis, chk["trailing_hold"]["start_frame"] + HOLD_TAIL_SETTLE_FRAMES),
                         )
-                    speech_tail = max(0, cur_out - target_out)
+                    speech_tail = max(0, cur_vis - target_end_play)
                     if speech_tail > 0:
                         has_post_speech_trigger = True
 
-            raw_tail_delta = max(visual_tail, speech_tail)
+            raw_tail_play = max(visual_tail, speech_tail)
 
             # 3. Silent dragging outlier shot (> 2.2x scene median) gentle tighten when no hold/speech already trimmed it.
-            if is_outlier and raw_tail_delta == 0 and not has_speech:
+            if is_outlier and raw_tail_play == 0 and not has_speech:
                 target_vis = max(effective_min_vis, _half_up_round(1.6 * ref_median))
-                already_head = cand_in - cur_in
-                if cur_vis - already_head > target_vis:
-                    raw_tail_delta = (cur_vis - already_head) - target_vis
-                    has_outlier_trim_trigger = raw_tail_delta > 0
+                already_head_play = cur_vis - _vis_for_trimmed(cur_trimmed - cand_head_src, speed, is_freeze)
+                if cur_vis - already_head_play > target_vis:
+                    raw_tail_play = (cur_vis - already_head_play) - target_vis
+                    has_outlier_trim_trigger = raw_tail_play > 0
 
-        min_allowed_out = cur_out if tail_blocked_reason is not None else max(
-            cur_in + 1,
-            speech_min_out,
-            patch_min_out,
-        )
-        cand_out = max(min(cur_out, cur_out - raw_tail_delta), min(cur_out, min_allowed_out))
+        raw_tail_src = _half_up_round(raw_tail_play * speed) if raw_tail_play > 0 else 0
+        if tail_blocked_reason is not None or cur_trimmed <= 1:
+            max_tail_src = 0
+        else:
+            speech_tail_src_limit = (
+                int(math.floor(max(0, (cur_vis - last_speech_play) - pad_frames) * speed + EPSILON))
+                if (has_speech and last_speech_play is not None)
+                else cur_trimmed - 1
+            )
+            patch_tail_src_limit = max(0, patch_max_in - cur_in) if reverse else max(0, cur_out - patch_min_out)
+            max_tail_src = max(0, min(cur_trimmed - 1, speech_tail_src_limit, patch_tail_src_limit))
+        cand_tail_src = min(raw_tail_src, max_tail_src)
 
-        # Jointly enforce effective_min_vis so carry_conflict is strictly impossible.
-        if cand_out - cand_in < effective_min_vis:
-            budget = max(0, cur_vis - effective_min_vis)
-            want_head = cand_in - cur_in
-            want_tail = cur_out - cand_out
-            if chk["seam_freeze"] and want_head > 0:
-                keep_head = min(want_head, budget)
-                keep_tail = min(want_tail, max(0, budget - keep_head))
+        # Jointly enforce effective_min_vis in retimed visible frames so carry_conflict is strictly impossible.
+        min_src_needed = _min_source_frames_for_visible(effective_min_vis, cur_trimmed, speed, is_freeze)
+        src_budget = max(0, cur_trimmed - min_src_needed)
+        if cand_head_src + cand_tail_src > src_budget:
+            if chk["seam_freeze"] and cand_head_src > 0:
+                cand_head_src = min(cand_head_src, src_budget)
+                cand_tail_src = min(cand_tail_src, max(0, src_budget - cand_head_src))
             else:
-                keep_tail = min(want_tail, budget)
-                keep_head = min(want_head, max(0, budget - keep_tail))
-            cand_in = cur_in + keep_head
-            cand_out = cur_out - keep_tail
+                cand_tail_src = min(cand_tail_src, src_budget)
+                cand_head_src = min(cand_head_src, max(0, src_budget - cand_tail_src))
 
-        # Enforce minimum trim threshold (allow >= 2f specifically for native-FPS seam_freeze shaves).
+        # Enforce minimum trim threshold in retimed playback frames (allow >= 2f specifically for seam_freeze shaves).
         head_min_req = min(2, min_trim) if chk["seam_freeze"] else min_trim
-        if (cand_in - cur_in) < head_min_req:
-            cand_in = cur_in
-        if (cur_out - cand_out) < min_trim:
-            cand_out = cur_out
+        head_play_est = cur_vis - _vis_for_trimmed(cur_trimmed - cand_head_src, speed, is_freeze) if cand_head_src > 0 else 0
+        tail_play_est = cur_vis - _vis_for_trimmed(cur_trimmed - cand_tail_src, speed, is_freeze) if cand_tail_src > 0 else 0
+        if head_play_est < head_min_req:
+            cand_head_src = 0
+        if tail_play_est < min_trim:
+            cand_tail_src = 0
 
-        head_trim = cand_in - cur_in
-        tail_trim = cur_out - cand_out
-        saved = head_trim + tail_trim
-        next_vis = cur_vis - saved
+        if reverse:
+            cand_in = cur_in + cand_tail_src
+            cand_out = cur_out - cand_head_src
+        else:
+            cand_in = cur_in + cand_head_src
+            cand_out = cur_out - cand_tail_src
+
+        next_vis = _vis_for_trimmed(cand_out - cand_in, speed, is_freeze)
+        saved = max(0, cur_vis - next_vis)
+        if cand_head_src > 0 and cand_tail_src == 0:
+            head_trim = saved
+            tail_trim = 0
+        elif cand_tail_src > 0 and cand_head_src == 0:
+            head_trim = 0
+            tail_trim = saved
+        elif cand_head_src > 0 and cand_tail_src > 0:
+            head_trim = max(0, min(saved, cur_vis - _vis_for_trimmed(cur_trimmed - cand_head_src, speed, is_freeze)))
+            tail_trim = max(0, saved - head_trim)
+        else:
+            head_trim = 0
+            tail_trim = 0
 
         reasons: list[str] = []
         if head_trim > 0:
@@ -1058,15 +1289,16 @@ def analyze_sequence_pacing(
 
         # Build clear human-readable editorial summary.
         summary_parts: list[str] = []
+        head_edge_label = f"-{head_trim}f trim_out" if reverse else f"+{head_trim}f trim_in"
         if head_trim > 0:
             if "seam_freeze" in reasons:
-                summary_parts.append(f"Opening seam freeze on cut (+{head_trim}f trim_in)")
+                summary_parts.append(f"Opening seam freeze on cut ({head_edge_label})")
             elif "pre_speech_dead_air" in reasons:
                 summary_parts.append(
-                    f"Leading pre-speech dead air (+{head_trim}f trim_in, keeping {pad_frames}f speech pad)"
+                    f"Leading pre-speech dead air ({head_edge_label}, keeping {pad_frames}f speech pad)"
                 )
             else:
-                summary_parts.append(f"Static opening hold on cut (+{head_trim}f trim_in)")
+                summary_parts.append(f"Static opening hold on cut ({head_edge_label})")
         if tail_trim > 0:
             if "post_dialogue_dead_air" in reasons:
                 word_hint = f" '{last_speech_word}'" if last_speech_word and len(last_speech_word) <= 24 else ""
@@ -1080,7 +1312,14 @@ def analyze_sequence_pacing(
                     f"Dragging shot ({pacing_ratio:.1f}x {outlier_ref_name.replace('_', ' ')}) tightened (-{tail_trim}f tail)"
                 )
         if is_outlier and saved == 0:
-            if has_speech and speech_min_out >= cur_out - min_trim and speech_max_in <= cur_in + min_trim:
+            speech_spans_clip = (
+                has_speech
+                and first_speech_play is not None
+                and last_speech_play is not None
+                and (first_speech_play - pad_frames) <= min_trim
+                and (cur_vis - last_speech_play - pad_frames) <= min_trim
+            )
+            if speech_spans_clip:
                 summary_parts.append(
                     f"Dragging shot ({pacing_ratio:.1f}x {outlier_ref_name.replace('_', ' ')}) — active dialogue spans clip"
                 )
@@ -1265,8 +1504,8 @@ def analyze_sequence_pacing(
             ],
         })
 
-    cut_count = sum(1 for i in range(1, n) if topo["fresh"][i])
-    shot_count = 1 + cut_count
+    cut_count = sum(1 for pos, i in enumerate(active_indices) if pos > 0 and topo["fresh"][i])
+    shot_count = (1 + cut_count) if active_count > 0 else 0
     total_frames = topo["total_frames"]
     total_clip_frames = sum(all_vis)
     total_frames_saved = sum(int(opp["frames_saved"]) for opp in opportunities)
@@ -1276,18 +1515,18 @@ def analyze_sequence_pacing(
         tightened_total_frames = max(0, total_frames - total_frames_saved)
     else:
         max_tight_end = 0
-        for idx in range(n):
+        for idx in active_indices:
             pl_start = topo["placements"][idx]["start"]
             c_rec = clips_out[idx]
             end_after = pl_start + c_rec["head_trim_frames"] + c_rec["suggested_visible_frames"]
             if end_after > max_tight_end:
                 max_tight_end = end_after
-        tightened_total_frames = max_tight_end + topo["inserted_total"]
+        tightened_total_frames = (max_tight_end + topo["inserted_total"]) if active_indices else 0
 
     total_sec = total_frames / float(fps_val)
     tight_sec = tightened_total_frames / float(fps_val)
-    asl_frames = _round_dec(total_clip_frames / float(shot_count), 2)
-    tight_asl_frames = _round_dec(tightened_clip_frames / float(shot_count), 2)
+    asl_frames = _round_dec(total_clip_frames / float(shot_count), 2) if shot_count > 0 else 0.0
+    tight_asl_frames = _round_dec(tightened_clip_frames / float(shot_count), 2) if shot_count > 0 else 0.0
 
     return {
         "fps": fps_val,
@@ -1305,14 +1544,14 @@ def analyze_sequence_pacing(
         "total_frames_saved": total_frames_saved,
         "total_seconds_saved": _round_dec(total_frames_saved / float(fps_val), 3),
         "pacing_metrics": {
-            "clip_count": n,
+            "clip_count": active_count,
             "shot_count": shot_count,
             "cut_count": cut_count,
             "scene_count": len(scenes_out),
             "asl_frames": asl_frames,
-            "asl_seconds": _round_dec((total_clip_frames / float(shot_count)) / float(fps_val), 3),
+            "asl_seconds": _round_dec((total_clip_frames / float(shot_count)) / float(fps_val), 3) if shot_count > 0 else 0.0,
             "tightened_asl_frames": tight_asl_frames,
-            "tightened_asl_seconds": _round_dec((tightened_clip_frames / float(shot_count)) / float(fps_val), 3),
+            "tightened_asl_seconds": _round_dec((tightened_clip_frames / float(shot_count)) / float(fps_val), 3) if shot_count > 0 else 0.0,
             "cuts_per_minute": _round_dec((cut_count / total_sec) * 60.0, 2) if total_sec > EPSILON else 0.0,
             "tightened_cuts_per_minute": _round_dec((cut_count / tight_sec) * 60.0, 2) if tight_sec > EPSILON else 0.0,
             "shots_per_minute": _round_dec((shot_count / total_sec) * 60.0, 2) if total_sec > EPSILON else 0.0,
@@ -1347,9 +1586,10 @@ def summarize_selected_trims(
     selected_opps = [o for o in opps if str(o.get("box_id")) in selected]
     frames_saved = sum(int(o.get("frames_saved") or 0) for o in selected_opps)
     total_frames = int(analysis.get("total_frames") or 0)
+    active_clips = [c for c in clips if not c.get("disabled")]
     if analysis.get("is_tracks"):
         max_end = 0
-        for c in clips:
+        for c in active_clips:
             c_id = str(c.get("box_id") or "")
             t_start = int(c.get("track_start_frame") or 0)
             if c_id in selected and int(c.get("frames_saved") or 0) > 0:
@@ -1358,12 +1598,13 @@ def summarize_selected_trims(
                 end_f = t_start + int(c.get("current_visible_frames") or 0)
             if end_f > max_end:
                 max_end = end_f
-        tightened_total = max_end + int(analysis.get("inserted_bridge_frames") or 0)
+        tightened_total = (max_end + int(analysis.get("inserted_bridge_frames") or 0)) if active_clips else 0
     else:
         tightened_total = max(0, total_frames - frames_saved)
-    shot_count = max(1, int(metrics.get("shot_count") or len(clips) or 1))
+    raw_shot_count = int(metrics.get("shot_count") if "shot_count" in metrics else len(active_clips))
+    shot_count = max(1, raw_shot_count) if active_clips else 0
     cut_count = int(metrics.get("cut_count") or 0)
-    total_clip_frames = sum(int(c.get("current_visible_frames") or 0) for c in clips)
+    total_clip_frames = sum(int(c.get("current_visible_frames") or 0) for c in active_clips)
     tight_clip_frames = max(0, total_clip_frames - frames_saved)
     tight_sec = tightened_total / float(fps_val)
 
@@ -1376,8 +1617,8 @@ def summarize_selected_trims(
         "total_seconds": _round_dec(total_frames / float(fps_val), 3),
         "tightened_total_frames": tightened_total,
         "tightened_total_seconds": _round_dec(tight_sec, 3),
-        "tightened_asl_frames": _round_dec(tight_clip_frames / float(shot_count), 2) if clips else 0.0,
-        "tightened_asl_seconds": _round_dec((tight_clip_frames / float(shot_count)) / float(fps_val), 3) if clips else 0.0,
+        "tightened_asl_frames": _round_dec(tight_clip_frames / float(shot_count), 2) if shot_count > 0 else 0.0,
+        "tightened_asl_seconds": _round_dec((tight_clip_frames / float(shot_count)) / float(fps_val), 3) if shot_count > 0 else 0.0,
         "tightened_cuts_per_minute": _round_dec((cut_count / tight_sec) * 60.0, 2) if tight_sec > EPSILON else 0.0,
     }
 
@@ -1412,7 +1653,10 @@ def apply_rough_cut_trims(
         rendered = topo["rendered"][idx]
         if rendered < 1:
             continue
-        prev_in, prev_out, _ = _box_trim_bounds(box, rendered)
+        prev_in, prev_out, prev_vis = _box_trim_bounds(box, rendered)
+        is_freeze = _is_record(box.get("freeze"))
+        spd = _clip_speed(box)
+        rev = _clip_reverse(box)
 
         has_in = ("suggested_trim_in" in item) or ("trim_in" in item)
         has_out = ("suggested_trim_out" in item) or ("trim_out" in item)
@@ -1440,25 +1684,54 @@ def apply_rough_cut_trims(
 
         if is_tracks:
             cur_start = int(box.get("start") or 0) if _is_num(box.get("start")) else 0
-            cur_end = cur_start + (prev_out - prev_in)
+            cur_end = cur_start + prev_vis
             min_start = 0
             max_end: float = float("inf")
             for k, other in enumerate(boxes):
                 if k == idx or other.get("track") != box.get("track"):
                     continue
-                o_in, o_out, o_vis = _box_trim_bounds(other, topo["rendered"][k])
+                _, _, o_vis = _box_trim_bounds(other, topo["rendered"][k])
                 o_start = int(other.get("start") or 0) if _is_num(other.get("start")) else 0
                 o_end = o_start + o_vis
                 if o_end <= cur_start and o_end > min_start:
                     min_start = o_end
                 if o_start >= cur_end and o_start < max_end:
                     max_end = float(o_start)
-            origin = cur_start - prev_in
-            min_in = max(0, min_start - origin)
-            max_out = min(rendered, int(max_end) - origin) if math.isfinite(max_end) else rendered
-            next_in = max(min_in, min(max_out - 1, next_in))
-            next_out = max(next_in + 1, min(max_out, next_out))
-            box["start"] = origin + next_in
+            if spd == DEFAULT_CLIP_SPEED and not rev:
+                origin = cur_start - prev_in
+                min_in = max(0, min_start - origin)
+                max_out = min(rendered, int(max_end) - origin) if math.isfinite(max_end) else rendered
+                next_in = max(min_in, min(max_out - 1, next_in))
+                next_out = max(next_in + 1, min(max_out, next_out))
+                box["start"] = origin + next_in
+            else:
+                left_edge_moved = (has_out and not has_in) if rev else (has_in and not has_out)
+                right_edge_moved = (has_in and not has_out) if rev else (has_out and not has_in)
+                if left_edge_moved:
+                    max_vis = max(1, cur_end - min_start)
+                    while _vis_for_trimmed(next_out - next_in, spd, is_freeze) > max_vis and next_out - next_in > 1:
+                        if rev:
+                            next_out -= 1
+                        else:
+                            next_in += 1
+                    box["start"] = max(min_start, cur_end - _vis_for_trimmed(next_out - next_in, spd, is_freeze))
+                elif right_edge_moved:
+                    max_vis_f = float(max(1, int(max_end) - cur_start)) if math.isfinite(max_end) else float("inf")
+                    while _vis_for_trimmed(next_out - next_in, spd, is_freeze) > max_vis_f and next_out - next_in > 1:
+                        if rev:
+                            next_in += 1
+                        else:
+                            next_out -= 1
+                    box["start"] = cur_start
+                else:
+                    max_vis_f = float(max(1, int(max_end) - min_start)) if math.isfinite(max_end) else float("inf")
+                    while _vis_for_trimmed(next_out - next_in, spd, is_freeze) > max_vis_f and next_out - next_in > 1:
+                        next_out -= 1
+                    next_vis_calc = _vis_for_trimmed(next_out - next_in, spd, is_freeze)
+                    box["start"] = max(
+                        min_start,
+                        min(cur_start, int(max_end) - next_vis_calc) if math.isfinite(max_end) else cur_start,
+                    )
 
         if next_in > 0:
             box["trim_in"] = next_in
@@ -1475,7 +1748,7 @@ def apply_rough_cut_trims(
             "box_id": str(box.get("id") or f"box_{idx + 1}"),
             "trim_in": next_in,
             "trim_out": next_out,
-            "visible_frames": next_out - next_in,
+            "visible_frames": _vis_for_trimmed(next_out - next_in, spd, is_freeze),
             **({"start": box["start"]} if is_tracks else {}),
         })
 

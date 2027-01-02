@@ -10,6 +10,9 @@ export const STYLE_ID = 'h3c-rough-cut-advisor-style';
 export const DEFAULT_FPS = 24;
 export const H3_CARRY_GRID = 17;
 export const H3_FRESH_OFFSET = 5;
+export const MIN_CLIP_SPEED = 0.25;
+export const MAX_CLIP_SPEED = 4.0;
+export const DEFAULT_CLIP_SPEED = 1.0;
 export const DEFAULT_CONTEXT_FRAMES = 22;
 export const DEFAULT_SPEECH_PAD_FRAMES = 4;
 export const DEFAULT_MIN_VISIBLE_FRAMES = 17;
@@ -81,13 +84,54 @@ function renderedFramesOfBox(box, fresh) {
   return playedFramesPure(Number(raw), exact, fresh);
 }
 
+function clipSpeedOf(box) {
+  if (isRecord(box?.freeze)) return DEFAULT_CLIP_SPEED;
+  const raw = box?.speed;
+  if (!isNum(raw) || raw < MIN_CLIP_SPEED || raw > MAX_CLIP_SPEED) return DEFAULT_CLIP_SPEED;
+  return raw;
+}
+
+function clipReverseOf(box) {
+  if (isRecord(box?.freeze)) return false;
+  return box?.reverse === true;
+}
+
+function clipDisabledOf(box) {
+  return box?.disabled === true;
+}
+
+function retimedFramesPure(trimmedFrames, speed = DEFAULT_CLIP_SPEED) {
+  if (trimmedFrames <= 0) return 0;
+  const rate = Number(speed);
+  if (rate === DEFAULT_CLIP_SPEED) return Math.trunc(trimmedFrames);
+  return Math.max(1, Math.floor(trimmedFrames / rate + 0.5));
+}
+
+function visForTrimmed(trimmedFrames, speed, isFreeze) {
+  if (trimmedFrames <= 0) return 0;
+  if (isFreeze) return Math.trunc(trimmedFrames);
+  return retimedFramesPure(trimmedFrames, speed);
+}
+
+function minSourceFramesForVisible(targetVis, maxTrimmed, speed, isFreeze) {
+  if (targetVis <= 0 || maxTrimmed <= 0) return 0;
+  if (isFreeze || speed === DEFAULT_CLIP_SPEED) return Math.min(maxTrimmed, Math.trunc(targetVis));
+  let guess = Math.max(1, Math.min(maxTrimmed, Math.ceil((targetVis - 0.5) * speed)));
+  while (guess > 1 && retimedFramesPure(guess - 1, speed) >= targetVis) guess -= 1;
+  while (guess < maxTrimmed && retimedFramesPure(guess, speed) < targetVis) guess += 1;
+  return guess;
+}
+
 function boxTrimBounds(box, rendered) {
   if (rendered <= 0) return [0, 0, 0];
   let tIn = isInt(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   tIn = Math.max(0, Math.min(tIn, rendered - 1));
   let tOut = isInt(box?.trim_out) && box.trim_out > 0 ? Math.min(rendered, box.trim_out) : rendered;
   tOut = Math.max(tIn + 1, tOut);
-  return [tIn, tOut, Math.max(0, tOut - tIn)];
+  const trimmed = Math.max(0, tOut - tIn);
+  const isFreeze = isRecord(box?.freeze);
+  const vis = visForTrimmed(trimmed, clipSpeedOf(box), isFreeze);
+  return [tIn, tOut, vis];
 }
 
 function normalizeTimelineObject(stateOrJson) {
@@ -121,6 +165,9 @@ function computeClipTopology(state) {
   const prevAdj = new Array(n).fill(null);
   const nextAdj = new Array(n).fill(null);
   const freshFlags = new Array(n).fill(false);
+  const disabledFlags = boxes.map((b) => clipDisabledOf(b));
+  const speedList = boxes.map((b) => clipSpeedOf(b));
+  const reverseList = boxes.map((b) => clipReverseOf(b));
   const renderedList = new Array(n).fill(0);
   const trimInList = new Array(n).fill(0);
   const trimOutList = new Array(n).fill(0);
@@ -143,7 +190,8 @@ function computeClipTopology(state) {
       const fresh = Boolean(box.cut) || i === 0;
       freshFlags[i] = fresh;
       const rendered = renderedFramesOfBox(box, fresh);
-      const [tIn, tOut, vis] = boxTrimBounds(box, rendered);
+      const [tIn, tOut, rawVis] = boxTrimBounds(box, rendered);
+      const vis = disabledFlags[i] ? 0 : rawVis;
       renderedList[i] = rendered;
       trimInList[i] = tIn;
       trimOutList[i] = tOut;
@@ -165,6 +213,7 @@ function computeClipTopology(state) {
       if (!byTrack.has(key)) byTrack.set(key, []);
       byTrack.get(key).push(i);
     }
+    const structEnds = new Array(n).fill(0);
     for (const group of byTrack.values()) {
       group.sort((a, b) => {
         const sa = isNum(boxes[a].start) ? Math.trunc(boxes[a].start) : 0;
@@ -176,13 +225,15 @@ function computeClipTopology(state) {
         const box = boxes[i];
         const start = isNum(box.start) ? Math.trunc(box.start) : 0;
         const before = pos > 0 ? group[pos - 1] : null;
-        const adjBefore = before !== null && placements[before].end === start ? before : null;
+        const adjBefore = before !== null && structEnds[before] === start ? before : null;
         prevAdj[i] = adjBefore;
         if (adjBefore !== null) nextAdj[adjBefore] = i;
         const fresh = Boolean(box.cut) || adjBefore === null;
         freshFlags[i] = fresh;
         const rendered = renderedFramesOfBox(box, fresh);
-        const [tIn, tOut, vis] = boxTrimBounds(box, rendered);
+        const [tIn, tOut, rawVis] = boxTrimBounds(box, rendered);
+        const vis = disabledFlags[i] ? 0 : rawVis;
+        structEnds[i] = start + rawVis;
         renderedList[i] = rendered;
         trimInList[i] = tIn;
         trimOutList[i] = tOut;
@@ -217,6 +268,7 @@ function computeClipTopology(state) {
     const brFrames = isNum(br.frames) ? Math.trunc(br.frames) : 0;
     if (brFrames <= 0) continue;
     const bi = indexById.get(String(br.before));
+    if (disabledFlags[bi] || (prevAdj[bi] !== null && disabledFlags[prevAdj[bi]])) continue;
     const at = placements[bi].start;
     inserting.push({ bridge: br, boxIndex: bi, at, frames: brFrames });
   }
@@ -236,6 +288,7 @@ function computeClipTopology(state) {
   const movieEnds = new Array(n).fill(0);
   let baseMax = 0;
   for (let i = 0; i < n; i += 1) {
+    if (disabledFlags[i]) continue;
     const baseStart = placements[i].start;
     const vis = visibleList[i];
     if (baseStart + vis > baseMax) baseMax = baseStart + vis;
@@ -245,21 +298,28 @@ function computeClipTopology(state) {
   }
 
   const insertedTotal = inserting.reduce((acc, it) => acc + it.frames, 0);
-  const totalFrames = Math.max(baseMax + insertedTotal, ...movieEnds, 0);
+  const activeMovieEnds = [];
+  for (let i = 0; i < n; i += 1) if (!disabledFlags[i]) activeMovieEnds.push(movieEnds[i]);
+  const totalFrames = activeMovieEnds.length ? Math.max(baseMax + insertedTotal, ...activeMovieEnds, 0) : 0;
 
   let lastClipIdx = null;
-  if (n > 0) {
+  const activeIndices = [];
+  for (let i = 0; i < n; i += 1) if (!disabledFlags[i]) activeIndices.push(i);
+  if (activeIndices.length) {
     if (!isTracks) {
-      lastClipIdx = n - 1;
+      lastClipIdx = activeIndices[activeIndices.length - 1];
     } else {
       let maxEnd = -Infinity;
-      for (const p of placements) if (p.end > maxEnd) maxEnd = p.end;
+      for (const i of activeIndices) if (placements[i].end > maxEnd) maxEnd = placements[i].end;
       const trackPrio = new Map(
         (state.tracks ?? []).filter(isRecord).map((t, idx) => [String(t.id), idx]),
       );
       const atEnd = [];
-      for (let i = 0; i < n; i += 1) {
-        if (placements[i].end === maxEnd && !(nextAdj[i] !== null && !freshFlags[nextAdj[i]])) {
+      for (const i of activeIndices) {
+        if (
+          placements[i].end === maxEnd
+          && !(nextAdj[i] !== null && !disabledFlags[nextAdj[i]] && !freshFlags[nextAdj[i]])
+        ) {
           atEnd.push(i);
         }
       }
@@ -279,6 +339,9 @@ function computeClipTopology(state) {
     prevAdj,
     nextAdj,
     fresh: freshFlags,
+    disabled: disabledFlags,
+    speed: speedList,
+    reverse: reverseList,
     rendered: renderedList,
     trimIn: trimInList,
     trimOut: trimOutList,
@@ -364,9 +427,10 @@ function projectItemsWithClock(items, clockHolder, audioBySlot, disabledRefs, to
     audioClip = audioBySlot.get(slot) ?? null;
   }
 
-  const addProjected = (rawItems, movStart, srcStart, dur) => {
+  const addProjected = (rawItems, movAnchor, srcStart, dur, speed = DEFAULT_CLIP_SPEED, reverse = false) => {
     const srcLo = srcStart;
     const srcHi = dur !== null && dur > 0 ? srcStart + dur : Infinity;
+    const rate = speed > 0 ? speed : DEFAULT_CLIP_SPEED;
     for (const entry of rawItems) {
       if (!isRecord(entry)) continue;
       const text = String(entry.text ?? entry.word ?? '').trim();
@@ -376,8 +440,8 @@ function projectItemsWithClock(items, clockHolder, audioBySlot, disabledRefs, to
       const s = Math.max(rawS, srcLo);
       const e = Math.min(rawE, srcHi);
       if (e - s <= EPSILON) continue;
-      const mS = movStart + (s - srcStart);
-      const mE = movStart + (e - srcStart);
+      const mS = reverse ? movAnchor - (e - srcStart) / rate : movAnchor + (s - srcStart) / rate;
+      const mE = reverse ? movAnchor - (s - srcStart) / rate : movAnchor + (e - srcStart) / rate;
       if (mE <= EPSILON) continue;
       spans.push({ start: Math.max(0, mS), end: mE, text });
     }
@@ -387,6 +451,7 @@ function projectItemsWithClock(items, clockHolder, audioBySlot, disabledRefs, to
     const bwRaw = audioClip.box_windows;
     const bwMap = isRecord(bwRaw.by_box) ? bwRaw.by_box : bwRaw;
     for (let bi = 0; bi < topo.boxes.length; bi += 1) {
+      if (topo.disabled[bi]) continue;
       const boxId = String(topo.boxes[bi].id || '');
       const win = bwMap[boxId];
       if (!isRecord(win)) continue;
@@ -398,8 +463,11 @@ function projectItemsWithClock(items, clockHolder, audioBySlot, disabledRefs, to
       const left = Math.max(first, wOff);
       const right = Math.min(last, wOff + Math.max(0, wDur));
       if (right - left <= EPSILON) continue;
-      const tlS = (topo.placements[bi].start / fps) + (left - first);
-      addProjected(items, tlS, wSrc + (left - wOff), right - left);
+      const spd = topo.speed[bi];
+      const rev = topo.reverse[bi];
+      const plStartSec = topo.placements[bi].start / fps;
+      const movAnchor = rev ? plStartSec + (last - left) / spd : plStartSec + (left - first) / spd;
+      addProjected(items, movAnchor, wSrc + (left - wOff), right - left, spd, rev);
     }
     return spans;
   }
@@ -603,19 +671,21 @@ function medianOf(values) {
   return ordered.length % 2 === 1 ? ordered[mid] : (ordered[mid - 1] + ordered[mid]) / 2;
 }
 
-function lateReactionShotFloor(box, curIn, lastSpeechFrame, minVis, fps) {
+function lateReactionShotPlayFloor(box, curIn, curOut, lastSpeechPlay, minVis, fps, speed, reverse) {
   const spec = box?.prompt_spec;
-  if (!isRecord(spec) || !Array.isArray(spec.shots) || spec.shots.length < 2) return curIn;
-  let floorFrame = curIn;
+  if (!isRecord(spec) || !Array.isArray(spec.shots) || spec.shots.length < 2) return 0;
+  let floorPlay = 0;
+  const rate = speed > 0 ? speed : DEFAULT_CLIP_SPEED;
   for (let idx = 1; idx < spec.shots.length; idx += 1) {
     const sh = spec.shots[idx];
     if (!isRecord(sh) || !isNum(sh.start_ms)) continue;
-    const shotFrame = halfUpRound((sh.start_ms * fps) / 1000);
-    if (shotFrame >= lastSpeechFrame) {
-      floorFrame = Math.max(floorFrame, shotFrame + Math.min(12, minVis));
+    const shotSrc = halfUpRound((sh.start_ms * fps) / 1000);
+    const shotPlay = reverse ? halfUpRound((curOut - shotSrc) / rate) : halfUpRound((shotSrc - curIn) / rate);
+    if (shotPlay >= lastSpeechPlay) {
+      floorPlay = Math.max(floorPlay, shotPlay + Math.min(12, minVis));
     }
   }
-  return floorFrame;
+  return floorPlay;
 }
 
 export function analyzeSequencePacing(stateOrJson, status = null, options = {}) {
@@ -683,16 +753,28 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
   const { boxStatusById } = resolveStatusMaps(boxes, status, options.statusOf ?? null);
   const speechSpans = collectSpeechSpans(state, topo, fpsVal);
 
+  const activeIndices = [];
+  for (let i = 0; i < n; i += 1) if (!topo.disabled[i]) activeIndices.push(i);
+  const activeCount = activeIndices.length;
+
   const sceneGroups = [];
   const clipSceneIdx = new Array(n).fill(0);
+  let pendingNewScene = false;
   for (let i = 0; i < n; i += 1) {
-    const isNewScene = i === 0 || (topo.fresh[i] && Boolean(boxes[i].new_scene));
-    if (isNewScene || !sceneGroups.length) sceneGroups.push([i]);
+    const isNewSceneFlag = topo.fresh[i] && Boolean(boxes[i].new_scene);
+    if (topo.disabled[i]) {
+      if (isNewSceneFlag) pendingNewScene = true;
+      clipSceneIdx[i] = Math.max(0, sceneGroups.length - 1);
+      continue;
+    }
+    const isNewScene = !sceneGroups.length || isNewSceneFlag || pendingNewScene;
+    pendingNewScene = false;
+    if (isNewScene) sceneGroups.push([i]);
     else sceneGroups[sceneGroups.length - 1].push(i);
     clipSceneIdx[i] = sceneGroups.length - 1;
   }
 
-  const allVis = topo.visible.slice();
+  const allVis = activeIndices.map((idx) => topo.visible[idx]);
   const seqMedianFrames = medianOf(allVis);
   const sceneMedians = sceneGroups.map((grp) => medianOf(grp.map((idx) => topo.visible[idx])));
 
@@ -704,6 +786,10 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
     const box = boxes[i];
     const boxId = String(box.id || `box_${i + 1}`);
     const fresh = topo.fresh[i];
+    const isDisabled = topo.disabled[i];
+    const speed = topo.speed[i];
+    const reverse = topo.reverse[i];
+    const isFreeze = isRecord(box.freeze);
     const rendered = topo.rendered[i];
     const curIn = topo.trimIn[i];
     const curOut = topo.trimOut[i];
@@ -715,50 +801,114 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
 
     const joinKind = fresh && (i === 0 || box.new_scene) ? 'new_scene' : (fresh ? 'cut' : 'continue');
     const sIdx = clipSceneIdx[i];
-    const sGroup = sceneGroups[sIdx];
-    const sMed = sceneMedians[sIdx];
-    const useSeqRef = sGroup.length < 2 && n >= 3 && seqMedianFrames > 0;
+    const sGroup = sIdx < sceneGroups.length ? sceneGroups[sIdx] : [];
+    const sMed = sIdx < sceneMedians.length ? sceneMedians[sIdx] : 0;
+
+    if (isDisabled) {
+      const mSec = roundDec(mStart / fpsVal, 3);
+      clipsOut.push({
+        clip_index: i,
+        clip_number: i + 1,
+        box_id: boxId,
+        scene_index: sIdx,
+        scene_number: sIdx + 1,
+        is_fresh: fresh,
+        join_kind: joinKind,
+        disabled: true,
+        track_start_frame: topo.placements[i].start,
+        rendered_frames: rendered,
+        current_trim_in: curIn,
+        current_trim_out: curOut,
+        current_visible_frames: 0,
+        current_duration_seconds: 0,
+        suggested_trim_in: curIn,
+        suggested_trim_out: curOut,
+        suggested_visible_frames: 0,
+        suggested_duration_seconds: 0,
+        head_trim_frames: 0,
+        tail_trim_frames: 0,
+        frames_saved: 0,
+        seconds_saved: 0,
+        movie_start_frame: mStart,
+        movie_end_frame: mStart,
+        before_region: { start: mSec, end: mSec },
+        tightened_region: { start: mSec, end: mSec },
+        scene_median_frames: roundDec(sMed, 2),
+        pacing_ratio: 0,
+        outlier_reference: 'scene_median',
+        is_pacing_outlier: false,
+        has_speech: false,
+        first_speech_frame: null,
+        last_speech_frame: null,
+        speech_protected: false,
+        head_blocked_reason: 'disabled_clip',
+        tail_blocked_reason: 'disabled_clip',
+        active_patch_count: 0,
+        seam_freeze: false,
+        speed_ratio: null,
+        reasons: [],
+        safety_notes: ['Clip is disabled (excluded from sequence pacing)'],
+        summary: 'Disabled clip — excluded from pacing analysis.',
+      });
+      continue;
+    }
+
+    const useSeqRef = sGroup.length < 2 && activeCount >= 3 && seqMedianFrames > 0;
     const refMedian = useSeqRef ? seqMedianFrames : sMed;
     const outlierRefName = useSeqRef ? 'sequence_median' : 'scene_median';
-    const canMeasureOutlier = (sGroup.length >= 2 || (useSeqRef && n >= 3)) && refMedian > 0;
+    const canMeasureOutlier = (sGroup.length >= 2 || (useSeqRef && activeCount >= 3)) && refMedian > 0;
     const pacingRatio = refMedian > 0 ? roundDec(curVis / refMedian, 2) : 1;
     const isOutlier = Boolean(canMeasureOutlier && curVis > outlierThresh * refMedian + EPSILON);
 
     const bStatus = boxStatusById.get(boxId) ?? {};
     const chk = parseBoxCheck(bStatus.check, curVis, fpsVal);
 
+    // Each tuple is [srcStart, srcEnd, playStart, playEnd, text].
     const localWords = [];
     if (curVis > 0) {
       for (const sp of speechSpans) {
         if (sp.end > tlStartSec + EPSILON && sp.start < tlEndSec - EPSILON) {
-          const relS = Math.floor(Math.max(0, sp.start - tlStartSec) * fpsVal + EPSILON);
-          const relE = Math.ceil(Math.min(curVis / fpsVal, sp.end - tlStartSec) * fpsVal - EPSILON);
-          const wStart = Math.max(curIn, Math.min(curOut, curIn + relS));
-          const wEnd = Math.max(wStart, Math.min(curOut, curIn + Math.max(relS + 1, relE)));
-          if (wEnd > wStart) localWords.push([wStart, wEnd, sp.text]);
+          const dtS = Math.max(0, sp.start - tlStartSec);
+          const dtE = Math.min(curVis / fpsVal, sp.end - tlStartSec);
+          const relS = Math.floor(dtS * fpsVal + EPSILON);
+          const relE = Math.ceil(dtE * fpsVal - EPSILON);
+          const pStart = Math.max(0, Math.min(curVis, relS));
+          const pEnd = Math.max(pStart, Math.min(curVis, Math.max(relS + 1, relE)));
+          const srcLo = reverse ? curOut - dtE * fpsVal * speed : curIn + dtS * fpsVal * speed;
+          const srcHi = reverse ? curOut - dtS * fpsVal * speed : curIn + dtE * fpsVal * speed;
+          const wStart = Math.max(curIn, Math.min(curOut, Math.floor(srcLo + EPSILON)));
+          const wEnd = Math.max(wStart, Math.min(curOut, Math.max(wStart + 1, Math.ceil(srcHi - EPSILON))));
+          if (wEnd > wStart && pEnd > pStart) localWords.push([wStart, wEnd, pStart, pEnd, sp.text]);
         }
       }
       if (!localWords.length) {
-        localWords.push(...extractPromptClockSpeechFrames(box, fresh, ctxFrames, curIn, curOut, fpsVal));
+        for (const [srcS, srcE, txt] of extractPromptClockSpeechFrames(box, fresh, ctxFrames, curIn, curOut, fpsVal)) {
+          const pLo = reverse ? (curOut - srcE) / speed : (srcS - curIn) / speed;
+          const pHi = reverse ? (curOut - srcS) / speed : (srcE - curIn) / speed;
+          const pStart = Math.max(0, Math.min(curVis, Math.floor(pLo + EPSILON)));
+          const pEnd = Math.max(pStart, Math.min(curVis, Math.max(pStart + 1, Math.ceil(pHi - EPSILON))));
+          if (pEnd > pStart) localWords.push([srcS, srcE, pStart, pEnd, txt]);
+        }
       }
     }
 
     const hasSpeech = localWords.length > 0;
     let firstSpeechFrame = null;
     let lastSpeechFrame = null;
+    let firstSpeechPlay = null;
+    let lastSpeechPlay = null;
     let lastSpeechWord = '';
     if (hasSpeech) {
       firstSpeechFrame = localWords.reduce((m, w) => Math.min(m, w[0]), Infinity);
+      lastSpeechFrame = localWords.reduce((m, w) => Math.max(m, w[1]), -Infinity);
+      firstSpeechPlay = localWords.reduce((m, w) => Math.min(m, w[2]), Infinity);
       for (const w of localWords) {
-        if (lastSpeechFrame === null || w[1] > lastSpeechFrame) {
-          lastSpeechFrame = w[1];
-          lastSpeechWord = w[2];
+        if (lastSpeechPlay === null || w[3] > lastSpeechPlay) {
+          lastSpeechPlay = w[3];
+          lastSpeechWord = w[4];
         }
       }
     }
-
-    const speechMaxIn = firstSpeechFrame !== null ? Math.max(curIn, firstSpeechFrame - padFrames) : curOut;
-    const speechMinOut = lastSpeechFrame !== null ? Math.min(curOut, lastSpeechFrame + padFrames) : curIn;
 
     const activePatches = [];
     if (Array.isArray(box.patches)) {
@@ -776,7 +926,6 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
       ? activePatches.reduce((m, p) => Math.max(m, Math.min(curOut, p.out_frame)), curIn)
       : curIn;
 
-    const isFreeze = isRecord(box.freeze);
     const incomingBr = topo.bridgeByBefore.get(boxId);
     const hasActiveInBridge = isRecord(incomingBr) && incomingBr.bypass !== true;
 
@@ -842,7 +991,9 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
     if (hasActiveOutBridge) safetyNotes.push('Closing edge protected by active Join Bridge');
     if (isLoopClosing) safetyNotes.push('Closing loop_to_start anchor preserved');
 
-    let rawHeadDelta = 0;
+    const curTrimmed = Math.max(0, curOut - curIn);
+
+    let rawHeadPlay = 0;
     let hasOpeningHoldTrigger = false;
     let hasPreSpeechTrigger = false;
 
@@ -864,8 +1015,8 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
       }
 
       let speechHead = 0;
-      if (hasSpeech && firstSpeechFrame !== null) {
-        const leadSilence = firstSpeechFrame - curIn;
+      if (hasSpeech && firstSpeechPlay !== null) {
+        const leadSilence = firstSpeechPlay;
         const deadAirMin = Math.max(
           (chk.seamFreeze || chk.sluggishEntry) ? 8 : PRE_SPEECH_DEAD_AIR_MIN_FRAMES,
           padFrames + minTrim,
@@ -876,15 +1027,21 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
         }
       }
 
-      rawHeadDelta = Math.max(visualHead, speechHead);
+      rawHeadPlay = Math.max(visualHead, speechHead);
     }
 
-    const maxAllowedIn = headBlockedReason !== null
-      ? curIn
-      : Math.min(curOut - 1, speechMaxIn, patchMaxIn);
-    let candIn = Math.min(Math.max(curIn, curIn + rawHeadDelta), Math.max(curIn, maxAllowedIn));
+    const rawHeadSrc = rawHeadPlay > 0 ? halfUpRound(rawHeadPlay * speed) : 0;
+    let maxHeadSrc = 0;
+    if (headBlockedReason === null && curTrimmed > 1) {
+      const speechHeadSrcLimit = hasSpeech && firstSpeechPlay !== null
+        ? Math.floor(Math.max(0, firstSpeechPlay - padFrames) * speed + EPSILON)
+        : curTrimmed - 1;
+      const patchHeadSrcLimit = reverse ? Math.max(0, curOut - patchMinOut) : Math.max(0, patchMaxIn - curIn);
+      maxHeadSrc = Math.max(0, Math.min(curTrimmed - 1, speechHeadSrcLimit, patchHeadSrcLimit));
+    }
+    let candHeadSrc = Math.min(rawHeadSrc, maxHeadSrc);
 
-    let rawTailDelta = 0;
+    let rawTailPlay = 0;
     let hasTrailingHoldTrigger = false;
     let hasPostSpeechTrigger = false;
     let hasOutlierTrimTrigger = false;
@@ -901,65 +1058,83 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
       }
 
       let speechTail = 0;
-      if (hasSpeech && lastSpeechFrame !== null) {
-        const tailSilence = curOut - lastSpeechFrame;
+      if (hasSpeech && lastSpeechPlay !== null) {
+        const tailSilence = curVis - lastSpeechPlay;
         const postDeadMin = Math.max(POST_SPEECH_DEAD_AIR_MIN_FRAMES, padFrames + minTrim);
         if (tailSilence >= postDeadMin) {
-          const lateShotFloor = lateReactionShotFloor(box, curIn, lastSpeechFrame, minVis, fpsVal);
-          let targetOut = Math.max(lastSpeechFrame + padFrames, lateShotFloor);
+          const lateShotFloor = lateReactionShotPlayFloor(
+            box, curIn, curOut, lastSpeechPlay, minVis, fpsVal, speed, reverse,
+          );
+          let targetEndPlay = Math.max(lastSpeechPlay + padFrames, lateShotFloor);
           if (chk.trailingHold !== null) {
-            targetOut = Math.max(
-              lastSpeechFrame + padFrames,
-              Math.min(curOut, curIn + chk.trailingHold.start_frame + HOLD_TAIL_SETTLE_FRAMES),
+            targetEndPlay = Math.max(
+              lastSpeechPlay + padFrames,
+              Math.min(curVis, chk.trailingHold.start_frame + HOLD_TAIL_SETTLE_FRAMES),
             );
           }
-          speechTail = Math.max(0, curOut - targetOut);
+          speechTail = Math.max(0, curVis - targetEndPlay);
           if (speechTail > 0) hasPostSpeechTrigger = true;
         }
       }
 
-      rawTailDelta = Math.max(visualTail, speechTail);
+      rawTailPlay = Math.max(visualTail, speechTail);
 
-      if (isOutlier && rawTailDelta === 0 && !hasSpeech) {
+      if (isOutlier && rawTailPlay === 0 && !hasSpeech) {
         const targetVis = Math.max(effectiveMinVis, halfUpRound(1.6 * refMedian));
-        const alreadyHead = candIn - curIn;
-        if (curVis - alreadyHead > targetVis) {
-          rawTailDelta = (curVis - alreadyHead) - targetVis;
-          hasOutlierTrimTrigger = rawTailDelta > 0;
+        const alreadyHeadPlay = curVis - visForTrimmed(curTrimmed - candHeadSrc, speed, isFreeze);
+        if (curVis - alreadyHeadPlay > targetVis) {
+          rawTailPlay = (curVis - alreadyHeadPlay) - targetVis;
+          hasOutlierTrimTrigger = rawTailPlay > 0;
         }
       }
     }
 
-    const minAllowedOut = tailBlockedReason !== null
-      ? curOut
-      : Math.max(curIn + 1, speechMinOut, patchMinOut);
-    let candOut = Math.max(Math.min(curOut, curOut - rawTailDelta), Math.min(curOut, minAllowedOut));
+    const rawTailSrc = rawTailPlay > 0 ? halfUpRound(rawTailPlay * speed) : 0;
+    let maxTailSrc = 0;
+    if (tailBlockedReason === null && curTrimmed > 1) {
+      const speechTailSrcLimit = hasSpeech && lastSpeechPlay !== null
+        ? Math.floor(Math.max(0, (curVis - lastSpeechPlay) - padFrames) * speed + EPSILON)
+        : curTrimmed - 1;
+      const patchTailSrcLimit = reverse ? Math.max(0, patchMaxIn - curIn) : Math.max(0, curOut - patchMinOut);
+      maxTailSrc = Math.max(0, Math.min(curTrimmed - 1, speechTailSrcLimit, patchTailSrcLimit));
+    }
+    let candTailSrc = Math.min(rawTailSrc, maxTailSrc);
 
-    if (candOut - candIn < effectiveMinVis) {
-      const budget = Math.max(0, curVis - effectiveMinVis);
-      const wantHead = candIn - curIn;
-      const wantTail = curOut - candOut;
-      let keepHead;
-      let keepTail;
-      if (chk.seamFreeze && wantHead > 0) {
-        keepHead = Math.min(wantHead, budget);
-        keepTail = Math.min(wantTail, Math.max(0, budget - keepHead));
+    const minSrcNeeded = minSourceFramesForVisible(effectiveMinVis, curTrimmed, speed, isFreeze);
+    const srcBudget = Math.max(0, curTrimmed - minSrcNeeded);
+    if (candHeadSrc + candTailSrc > srcBudget) {
+      if (chk.seamFreeze && candHeadSrc > 0) {
+        candHeadSrc = Math.min(candHeadSrc, srcBudget);
+        candTailSrc = Math.min(candTailSrc, Math.max(0, srcBudget - candHeadSrc));
       } else {
-        keepTail = Math.min(wantTail, budget);
-        keepHead = Math.min(wantHead, Math.max(0, budget - keepTail));
+        candTailSrc = Math.min(candTailSrc, srcBudget);
+        candHeadSrc = Math.min(candHeadSrc, Math.max(0, srcBudget - candTailSrc));
       }
-      candIn = curIn + keepHead;
-      candOut = curOut - keepTail;
     }
 
     const headMinReq = chk.seamFreeze ? Math.min(2, minTrim) : minTrim;
-    if (candIn - curIn < headMinReq) candIn = curIn;
-    if (curOut - candOut < minTrim) candOut = curOut;
+    const headPlayEst = candHeadSrc > 0 ? curVis - visForTrimmed(curTrimmed - candHeadSrc, speed, isFreeze) : 0;
+    const tailPlayEst = candTailSrc > 0 ? curVis - visForTrimmed(curTrimmed - candTailSrc, speed, isFreeze) : 0;
+    if (headPlayEst < headMinReq) candHeadSrc = 0;
+    if (tailPlayEst < minTrim) candTailSrc = 0;
 
-    const headTrim = candIn - curIn;
-    const tailTrim = curOut - candOut;
-    const saved = headTrim + tailTrim;
-    const nextVis = curVis - saved;
+    const candIn = reverse ? curIn + candTailSrc : curIn + candHeadSrc;
+    const candOut = reverse ? curOut - candHeadSrc : curOut - candTailSrc;
+
+    const nextVis = visForTrimmed(candOut - candIn, speed, isFreeze);
+    const saved = Math.max(0, curVis - nextVis);
+    let headTrim = 0;
+    let tailTrim = 0;
+    if (candHeadSrc > 0 && candTailSrc === 0) {
+      headTrim = saved;
+      tailTrim = 0;
+    } else if (candTailSrc > 0 && candHeadSrc === 0) {
+      headTrim = 0;
+      tailTrim = saved;
+    } else if (candHeadSrc > 0 && candTailSrc > 0) {
+      headTrim = Math.max(0, Math.min(saved, curVis - visForTrimmed(curTrimmed - candHeadSrc, speed, isFreeze)));
+      tailTrim = Math.max(0, saved - headTrim);
+    }
 
     const reasons = [];
     if (headTrim > 0) {
@@ -977,13 +1152,14 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
     if (isOutlier && !reasons.includes('pacing_outlier')) reasons.push('pacing_outlier');
 
     const summaryParts = [];
+    const headEdgeLabel = reverse ? `-${headTrim}f trim_out` : `+${headTrim}f trim_in`;
     if (headTrim > 0) {
       if (reasons.includes('seam_freeze')) {
-        summaryParts.push(`Opening seam freeze on cut (+${headTrim}f trim_in)`);
+        summaryParts.push(`Opening seam freeze on cut (${headEdgeLabel})`);
       } else if (reasons.includes('pre_speech_dead_air')) {
-        summaryParts.push(`Leading pre-speech dead air (+${headTrim}f trim_in, keeping ${padFrames}f speech pad)`);
+        summaryParts.push(`Leading pre-speech dead air (${headEdgeLabel}, keeping ${padFrames}f speech pad)`);
       } else {
-        summaryParts.push(`Static opening hold on cut (+${headTrim}f trim_in)`);
+        summaryParts.push(`Static opening hold on cut (${headEdgeLabel})`);
       }
     }
     if (tailTrim > 0) {
@@ -998,7 +1174,14 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
     }
     if (isOutlier && saved === 0) {
       const refLabel = outlierRefName.replaceAll('_', ' ');
-      if (hasSpeech && speechMinOut >= curOut - minTrim && speechMaxIn <= curIn + minTrim) {
+      const speechSpansClip = (
+        hasSpeech
+        && firstSpeechPlay !== null
+        && lastSpeechPlay !== null
+        && (firstSpeechPlay - padFrames) <= minTrim
+        && (curVis - lastSpeechPlay - padFrames) <= minTrim
+      );
+      if (speechSpansClip) {
         summaryParts.push(`Dragging shot (${pacingRatio.toFixed(1)}x ${refLabel}) — active dialogue spans clip`);
       } else if (tailBlockedReason === 'rendered_downstream_continuation') {
         summaryParts.push(`Dragging shot (${pacingRatio.toFixed(1)}x ${refLabel}) — tail locked by rendered continuation`);
@@ -1170,8 +1353,10 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
   });
 
   let cutCount = 0;
-  for (let i = 1; i < n; i += 1) if (topo.fresh[i]) cutCount += 1;
-  const shotCount = 1 + cutCount;
+  for (let pos = 1; pos < activeIndices.length; pos += 1) {
+    if (topo.fresh[activeIndices[pos]]) cutCount += 1;
+  }
+  const shotCount = activeCount > 0 ? 1 + cutCount : 0;
   const totalFrames = topo.totalFrames;
   const totalClipFrames = allVis.reduce((acc, v) => acc + v, 0);
   const totalFramesSaved = opportunities.reduce((acc, opp) => acc + opp.frames_saved, 0);
@@ -1182,13 +1367,13 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
     tightenedTotalFrames = Math.max(0, totalFrames - totalFramesSaved);
   } else {
     let maxTightEnd = 0;
-    for (let idx = 0; idx < n; idx += 1) {
+    for (const idx of activeIndices) {
       const plStart = topo.placements[idx].start;
       const cRec = clipsOut[idx];
       const endAfter = plStart + cRec.head_trim_frames + cRec.suggested_visible_frames;
       if (endAfter > maxTightEnd) maxTightEnd = endAfter;
     }
-    tightenedTotalFrames = maxTightEnd + topo.insertedTotal;
+    tightenedTotalFrames = activeIndices.length ? maxTightEnd + topo.insertedTotal : 0;
   }
 
   const totalSec = totalFrames / fpsVal;
@@ -1210,14 +1395,14 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
     total_frames_saved: totalFramesSaved,
     total_seconds_saved: roundDec(totalFramesSaved / fpsVal, 3),
     pacing_metrics: {
-      clip_count: n,
+      clip_count: activeCount,
       shot_count: shotCount,
       cut_count: cutCount,
       scene_count: scenesOut.length,
-      asl_frames: roundDec(totalClipFrames / shotCount, 2),
-      asl_seconds: roundDec((totalClipFrames / shotCount) / fpsVal, 3),
-      tightened_asl_frames: roundDec(tightenedClipFrames / shotCount, 2),
-      tightened_asl_seconds: roundDec((tightenedClipFrames / shotCount) / fpsVal, 3),
+      asl_frames: shotCount > 0 ? roundDec(totalClipFrames / shotCount, 2) : 0,
+      asl_seconds: shotCount > 0 ? roundDec((totalClipFrames / shotCount) / fpsVal, 3) : 0,
+      tightened_asl_frames: shotCount > 0 ? roundDec(tightenedClipFrames / shotCount, 2) : 0,
+      tightened_asl_seconds: shotCount > 0 ? roundDec((tightenedClipFrames / shotCount) / fpsVal, 3) : 0,
       cuts_per_minute: totalSec > EPSILON ? roundDec((cutCount / totalSec) * 60, 2) : 0,
       tightened_cuts_per_minute: tightSec > EPSILON ? roundDec((cutCount / tightSec) * 60, 2) : 0,
       shots_per_minute: totalSec > EPSILON ? roundDec((shotCount / totalSec) * 60, 2) : 0,
@@ -1247,10 +1432,11 @@ export function summarizeSelectedTrims(analysis, selectedBoxIds = null) {
   const selectedOpps = opps.filter((o) => selected.has(String(o.box_id)));
   const framesSaved = selectedOpps.reduce((acc, o) => acc + (Number(o.frames_saved) || 0), 0);
   const totalFrames = Number(analysis?.total_frames) || 0;
+  const activeClips = clips.filter((c) => !c.disabled);
   let tightenedTotal;
   if (analysis?.is_tracks) {
     let maxEnd = 0;
-    for (const c of clips) {
+    for (const c of activeClips) {
       const cId = String(c.box_id || '');
       const tStart = Number(c.track_start_frame) || 0;
       const endF = (selected.has(cId) && (Number(c.frames_saved) || 0) > 0)
@@ -1258,13 +1444,14 @@ export function summarizeSelectedTrims(analysis, selectedBoxIds = null) {
         : tStart + (Number(c.current_visible_frames) || 0);
       if (endF > maxEnd) maxEnd = endF;
     }
-    tightenedTotal = maxEnd + (Number(analysis.inserted_bridge_frames) || 0);
+    tightenedTotal = activeClips.length ? maxEnd + (Number(analysis.inserted_bridge_frames) || 0) : 0;
   } else {
     tightenedTotal = Math.max(0, totalFrames - framesSaved);
   }
-  const shotCount = Math.max(1, Number(metrics.shot_count) || clips.length || 1);
+  const rawShotCount = 'shot_count' in metrics ? Number(metrics.shot_count) : activeClips.length;
+  const shotCount = activeClips.length ? Math.max(1, rawShotCount || 0) : 0;
   const cutCount = Number(metrics.cut_count) || 0;
-  const totalClipFrames = clips.reduce((acc, c) => acc + (Number(c.current_visible_frames) || 0), 0);
+  const totalClipFrames = activeClips.reduce((acc, c) => acc + (Number(c.current_visible_frames) || 0), 0);
   const tightClipFrames = Math.max(0, totalClipFrames - framesSaved);
   const tightSec = tightenedTotal / fpsVal;
 
@@ -1277,8 +1464,8 @@ export function summarizeSelectedTrims(analysis, selectedBoxIds = null) {
     total_seconds: roundDec(totalFrames / fpsVal, 3),
     tightened_total_frames: tightenedTotal,
     tightened_total_seconds: roundDec(tightSec, 3),
-    tightened_asl_frames: clips.length ? roundDec(tightClipFrames / shotCount, 2) : 0,
-    tightened_asl_seconds: clips.length ? roundDec((tightClipFrames / shotCount) / fpsVal, 3) : 0,
+    tightened_asl_frames: shotCount > 0 ? roundDec(tightClipFrames / shotCount, 2) : 0,
+    tightened_asl_seconds: shotCount > 0 ? roundDec((tightClipFrames / shotCount) / fpsVal, 3) : 0,
     tightened_cuts_per_minute: tightSec > EPSILON ? roundDec((cutCount / tightSec) * 60, 2) : 0,
   };
 }
@@ -1914,7 +2101,7 @@ function buildShotRhythmSvg(analysis, selectedIds) {
     rect.append(tip);
     svg.append(rect);
 
-    curvePoints.push(`${roundDec(cx, 1)},${roundDec(yEff, 1)}`);
+    if (!c.disabled) curvePoints.push(`${roundDec(cx, 1)},${roundDec(yEff, 1)}`);
 
     if (clips.length <= 24 || i % Math.ceil(clips.length / 20) === 0) {
       const lbl = svgEl('text', {

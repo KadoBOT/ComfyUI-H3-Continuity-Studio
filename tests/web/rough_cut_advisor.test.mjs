@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { findAll, installDom } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs?v=8c63eb7e0297';
 import { EditHistory } from '../../web/h3c_history.mjs?v=a95ce4ce3274';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=a161568c7c9f';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=d372c6c51eab';
 import { Studio } from '../../web/h3c_studio.mjs?v=d0a1c82c358d';
 import {
   STYLE_ID,
@@ -16,7 +16,7 @@ import {
   applyRoughCutTrims,
   openRoughCutAdvisorModal,
   summarizeSelectedTrims,
-} from '../../web/h3c_rough_cut_advisor.mjs?v=64304be2bade';
+} from '../../web/h3c_rough_cut_advisor.mjs?v=2434df991dc4';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -905,6 +905,261 @@ test('Real-browser Studio + ExpandedTimeline audition on unrendered clip keeps E
 
   findAll(compactDialog, (n) => n.dataset?.action === 'cancel-rough-cut')[0].click();
   await compactPromise;
+});
+
+test('1:1 Python <-> JS parity on disabled, 0.5x/2.0x retimed, reversed & combined track-mode timelines', () => {
+  const runPyParity = (payload) => {
+    const pyScript = [
+      'import importlib.util, json, os, sys',
+      'from types import SimpleNamespace',
+      'mod_path = os.path.join(os.getcwd(), "h3_continuity", "pacing_rough_cut.py")',
+      'spec = importlib.util.spec_from_file_location("pacing_rough_cut", mod_path)',
+      'mod = importlib.util.module_from_spec(spec)',
+      'sys.modules["pacing_rough_cut"] = mod',
+      'spec.loader.exec_module(mod)',
+      'payload = json.loads(sys.stdin.read())',
+      'a = mod.analyze_sequence_pacing(payload["state"], payload.get("status"), context_frames=22, speech_pad_frames=4)',
+      's = mod.summarize_selected_trims(a, None)',
+      'ap = mod.apply_rough_cut_trims(payload["state"], a["opportunities"])',
+      'out = {"analysis": a, "summary": s, "applied": ap}',
+      'if "manual" in payload:',
+      '    out["manual"] = mod.apply_rough_cut_trims(payload["state"], payload["manual"])',
+      'if payload.get("check_dataclass"):',
+      '    st = payload["state"]',
+      '    dc = SimpleNamespace(',
+      '        prompt=st.get("prompt", ""),',
+      '        boxes=[SimpleNamespace(id=b["id"], frames=b["frames"], prompt=b.get("prompt", ""), prompt_spec=None, cut=b.get("cut", False), new_scene=b.get("new_scene", False), exact=b.get("exact", False), loop_to_start=b.get("loop_to_start", False)) for b in st["boxes"]],',
+      '        trim_in=tuple(b.get("trim_in", 0) for b in st["boxes"]),',
+      '        trim_out=tuple(b.get("trim_out") for b in st["boxes"]),',
+      '        freeze=tuple(b.get("freeze") for b in st["boxes"]),',
+      '        patches=tuple(b.get("patches", []) for b in st["boxes"]),',
+      '        imported=tuple(bool(b.get("imported")) for b in st["boxes"]),',
+      '        disabled=tuple(bool(b.get("disabled")) for b in st["boxes"]),',
+      '        speed=tuple(b.get("speed", 1.0) for b in st["boxes"]),',
+      '        reverse=tuple(bool(b.get("reverse")) for b in st["boxes"]),',
+      '        placements={b["id"]: {"track": b["track"], "start": b["start"]} for b in st["boxes"] if "track" in b and "start" in b},',
+      '        tracks=st.get("tracks"),',
+      '        audio_clips=st.get("audio_clips"),',
+      '        timed_text=st.get("timed_text"),',
+      '        text_lanes=st.get("text_lanes"),',
+      '    )',
+      '    out["dataclass_analysis"] = mod.analyze_sequence_pacing(dc, payload.get("status"), context_frames=22, speech_pad_frames=4)',
+      'print(json.dumps(out))',
+    ].join('\n');
+    const pyRes = spawnSync(resolvePythonBin(), ['-c', pyScript], {
+      cwd: ROOT,
+      input: JSON.stringify(payload),
+      encoding: 'utf8',
+    });
+    assert.equal(pyRes.status, 0, `Python parity check failed: ${pyRes.stderr}`);
+    return JSON.parse(pyRes.stdout);
+  };
+
+  // 1. Legacy timeline: disabled clip (excluded from totals/cursor/medians/box_windows/trims),
+  //    2.0x retimed clip, 0.5x retimed clip, reversed clip with opening freeze + pre/post speech + patch,
+  //    and freeze clip ignoring speed/reverse.
+  const legacyState = {
+    version: 1,
+    prompt: 'Mixed non-linear cut.',
+    audio_clips: [
+      {
+        slot: 'audio1',
+        start: 0.0,
+        source_start: 0.0,
+        duration: 20.0,
+        box_windows: {
+          version: 1,
+          by_box: {
+            // Disabled clip window must be ignored completely!
+            dis1: { offset: 0.0, source_start: 0.0, duration: 5.0 },
+            // fast2x: 100f exact @ 2.0x -> 50f visible [0..50f = 0..2.083s].
+            // Word at source 1.0s..2.0s (src frames 24..48) -> playback [0.5s..1.0s] = [12f..24f]!
+            fast2x: { offset: 0.0, source_start: 0.0, duration: 4.167 },
+            // rev1: 90f exact, reverse=true -> 90f visible.
+            // Starts at legacy cursor = 50 + 80 = 130f.
+            // Source word at [1.75s..2.75s] = src [42..66] -> reversed playback [90-66..90-42] = [24..48]!
+            rev1: { offset: 0.0, source_start: 10.0, duration: 3.75 },
+          },
+        },
+      },
+    ],
+    timed_text: {
+      version: 1,
+      enabled: true,
+      sync_audio: true,
+      audio_slot: 'audio1',
+      start: 0.0,
+      source_start: 0.0,
+      duration: 20.0,
+      cues: [],
+      words: [
+        // On fast2x: src [1.0..2.0s] -> playback [12..24f]
+        { id: 'wf1', start: 1.0, end: 2.0, text: 'Quick' },
+        // On rev1: audio src 11.75..12.75 -> clip src 1.75..2.75s (frames 42..66) -> reversed playback [24..48f]
+        { id: 'wr1', start: 11.75, end: 12.75, text: 'Backwards' },
+      ],
+    },
+    boxes: [
+      { id: 'dis1', frames: 240, exact: true, cut: true, new_scene: true, disabled: true, prompt: 'Disabled take' },
+      { id: 'fast2x', frames: 100, exact: true, cut: true, speed: 2.0, prompt: '2x fast clip' },
+      { id: 'slow05', frames: 40, exact: true, cut: true, speed: 0.5, prompt: '0.5x slow clip' },
+      {
+        id: 'rev1',
+        frames: 90,
+        exact: true,
+        cut: true,
+        reverse: true,
+        patches: [{ id: 'pr1', kind: 'ai_chunk', in_frame: 30, out_frame: 74, bypass: false }],
+        prompt: 'Reversed clip with patch',
+      },
+      {
+        id: 'frz1',
+        frames: 90,
+        exact: true,
+        cut: true,
+        speed: 2.0,
+        reverse: true,
+        freeze: { source_take: 't1', source_frame: 0, frames: 48 },
+        prompt: 'Freeze clip ignores speed and reverse',
+      },
+    ],
+  };
+
+  // Add timeline-clock speech for slow05 (cursor [50..130f] = [2.0833s..5.4167s]):
+  // Word at playback [20..40f] inside slow05 -> timeline [70..90f] = [2.9167s..3.75s]
+  legacyState.text_lanes = [
+    {
+      id: 'lane_slow',
+      attachment: {
+        enabled: true,
+        start: 0.0,
+        source_start: 0.0,
+        duration: 15.0,
+        words: [{ id: 'ws1', start: 70 / 24, end: 90 / 24, text: 'SlowMo' }],
+      },
+    },
+  ];
+
+  const legacyStatus = {
+    ok: true,
+    boxes: [
+      { id: 'dis1', status: 'done', check: { seam_freeze: true, holds: [{ start_frame: 0, frames: 40 }] } },
+      { id: 'fast2x', status: 'done', check: { seam_freeze: true, holds: [{ start_frame: 0, frames: 10 }, { start_frame: 24, frames: 26 }] } },
+      { id: 'slow05', status: 'done', check: { seam_freeze: true, holds: [{ start_frame: 0, frames: 20 }, { start_frame: 40, frames: 40 }] } },
+      { id: 'rev1', status: 'done', check: { seam_freeze: true, holds: [{ start_frame: 0, frames: 20 }, { start_frame: 54, frames: 36 }] } },
+      { id: 'frz1', status: 'done', check: { seam_freeze: true, holds: [{ start_frame: 0, frames: 20 }] } },
+    ],
+  };
+
+  const jsLegacy = analyzeSequencePacing(legacyState, legacyStatus, { contextFrames: 22, speechPadFrames: 4 });
+  const jsLegacySum = summarizeSelectedTrims(jsLegacy, null);
+  const jsLegacyApplied = applyRoughCutTrims(legacyState, jsLegacy.opportunities);
+  const pyLegacy = runPyParity({ state: legacyState, status: legacyStatus, check_dataclass: true });
+
+  assert.deepEqual(jsLegacy, pyLegacy.analysis, 'JS and Python analyzeSequencePacing match 1:1 on disabled/retimed/reversed');
+  assert.deepEqual(jsLegacySum, pyLegacy.summary, 'JS and Python summarizeSelectedTrims match 1:1 on disabled/retimed/reversed');
+  assert.deepEqual(jsLegacyApplied, pyLegacy.applied, 'JS and Python applyRoughCutTrims match 1:1 on disabled/retimed/reversed');
+  assert.deepEqual(pyLegacy.dataclass_analysis, pyLegacy.analysis, 'Python Timeline dataclass preserves disabled, speed, and reverse');
+
+  // Verify disabled clip dis1 is completely excluded from totals, cursor, metrics & trims:
+  const byId = Object.fromEntries(jsLegacy.clips.map((c) => [c.box_id, c]));
+  assert.equal(byId.dis1.disabled, true);
+  assert.equal(byId.dis1.current_visible_frames, 0);
+  assert.equal(byId.dis1.frames_saved, 0);
+  assert.equal(byId.dis1.head_blocked_reason, 'disabled_clip');
+  assert.equal(jsLegacy.pacing_metrics.clip_count, 4, 'disabled clip excluded from clip_count');
+  assert.equal(byId.fast2x.movie_start_frame, 0, 'disabled clip did not advance legacy cursor');
+  assert.equal(jsLegacy.total_frames, 50 + 80 + 90 + 48, 'total_frames sums retimed visible durations of enabled clips only');
+
+  // Verify 2.0x clip: 100f -> 50f visible; speech at playback [12..24] with 4f pad -> head trims 8f play (16f src), tail trims 22f play (44f src)
+  assert.equal(byId.fast2x.current_visible_frames, 50);
+  assert.equal(byId.fast2x.first_speech_frame, 24);
+  assert.equal(byId.fast2x.last_speech_frame, 48);
+  assert.equal(byId.fast2x.suggested_trim_in, 16, '2.0x head trim scales 8f playback -> 16f source, leaving 4f playback pad');
+  assert.equal(byId.fast2x.suggested_trim_out, 56, '2.0x tail trim scales 22f playback -> 44f source, leaving 4f playback pad');
+  assert.equal(byId.fast2x.suggested_visible_frames, 20);
+  assert.equal(byId.fast2x.frames_saved, 30);
+
+  // Verify 0.5x clip: 40f -> 80f visible; speech at playback [20..40] with 4f pad -> head trims 16f play (8f src), tail trims 36f play (18f src)
+  assert.equal(byId.slow05.current_visible_frames, 80);
+  assert.equal(byId.slow05.suggested_trim_in, 8, '0.5x head trim scales 16f playback -> 8f source');
+  assert.equal(byId.slow05.suggested_trim_out, 22, '0.5x tail trim scales 36f playback -> 18f source');
+  assert.equal(byId.slow05.suggested_visible_frames, 28);
+  assert.equal(byId.slow05.frames_saved, 52);
+
+  // Verify reversed clip rev1: opening trim reduces trim_out (clamped by patch out_frame=74),
+  // trailing trim increases trim_in (clamped by patch in_frame=30)!
+  assert.equal(byId.rev1.suggested_trim_out, 74, 'reversed opening trim reduces trim_out and respects patch out_frame=74');
+  assert.equal(byId.rev1.suggested_trim_in, 30, 'reversed trailing trim increases trim_in and respects patch in_frame=30');
+  assert.equal(byId.rev1.head_trim_frames, 16);
+  assert.equal(byId.rev1.tail_trim_frames, 30);
+  assert.equal(byId.rev1.suggested_visible_frames, 44);
+  assert.equal(byId.rev1.frames_saved, 46);
+
+  // Verify freeze clip ignores speed=2.0 & reverse=true:
+  assert.equal(byId.frz1.current_visible_frames, 48);
+  assert.equal(byId.frz1.head_blocked_reason, 'freeze_clip');
+  assert.equal(byId.frz1.frames_saved, 0);
+
+  // 2. Combined track-mode timeline: speed=2.0 clip trimmed to [20, 100], reversed opening trim, disabled clip at start=500.
+  const trackState = {
+    version: 1,
+    tracks: [
+      { id: 'v1', type: 'video', name: 'V1' },
+      { id: 'v2', type: 'video', name: 'V2' },
+    ],
+    boxes: [
+      { id: 'ts_fast', track: 'v1', start: 0, frames: 120, exact: true, cut: true, new_scene: true, speed: 2.0 },
+      { id: 'ts_rev', track: 'v1', start: 60, frames: 90, exact: true, cut: true, reverse: true },
+      { id: 'ts_dis', track: 'v2', start: 500, frames: 120, exact: true, cut: true, disabled: true },
+    ],
+  };
+  const trackStatus = {
+    ok: true,
+    boxes: [
+      { id: 'ts_fast', status: 'done', check: { seam_freeze: true, holds: [{ start_frame: 0, frames: 10 }] } },
+      { id: 'ts_rev', status: 'done', check: { seam_freeze: true, holds: [{ start_frame: 0, frames: 10 }] } },
+      { id: 'ts_dis', status: 'done', check: { seam_freeze: true, holds: [{ start_frame: 0, frames: 20 }] } },
+    ],
+  };
+  const manualTrackTrims = [
+    { box_id: 'ts_fast', trim_in: 20, trim_out: 100 },
+    { box_id: 'ts_rev', trim_out: 80 },
+  ];
+
+  const jsTrack = analyzeSequencePacing(trackState, trackStatus, { contextFrames: 22, speechPadFrames: 4 });
+  const jsTrackSum = summarizeSelectedTrims(jsTrack, null);
+  const jsTrackApplied = applyRoughCutTrims(trackState, jsTrack.opportunities);
+  const jsTrackManual = applyRoughCutTrims(trackState, manualTrackTrims);
+  const pyTrack = runPyParity({ state: trackState, status: trackStatus, manual: manualTrackTrims });
+
+  assert.deepEqual(jsTrack, pyTrack.analysis, 'JS and Python analyzeSequencePacing match 1:1 on retimed/reversed/disabled tracks');
+  assert.deepEqual(jsTrackSum, pyTrack.summary, 'JS and Python summarizeSelectedTrims match 1:1 on retimed/reversed/disabled tracks');
+  assert.deepEqual(jsTrackApplied, pyTrack.applied, 'JS and Python applyRoughCutTrims match 1:1 on track opportunities');
+  assert.deepEqual(jsTrackManual, pyTrack.manual, 'JS and Python applyRoughCutTrims match 1:1 on speed=2.0 [20,100] & reversed track trims');
+
+  // Acceptance criterion: speed=2.0 track clip trimmed to [20, 100] -> visible_frames=40, start=0 in both engines
+  assert.equal(jsTrackManual.applied[0].visible_frames, 40);
+  assert.equal(jsTrackManual.applied[0].start, 0);
+  // Reversed single-edge opening trim (trim_out: 80) advances start by +10 (60 -> 70), visible_frames=80
+  assert.equal(jsTrackManual.applied[1].visible_frames, 80);
+  assert.equal(jsTrackManual.applied[1].start, 70);
+  // Disabled clip at start=500 does not inflate total_frames or tightened_total_frames
+  assert.equal(jsTrack.total_frames, 150);
+  assert.equal(jsTrackSum.total_frames, 150);
+
+  // 3. All-disabled timeline edge case
+  const allDisabled = {
+    version: 1,
+    boxes: [{ id: 'only_dis', frames: 90, exact: true, cut: true, disabled: true }],
+  };
+  const jsAllDis = analyzeSequencePacing(allDisabled);
+  const pyAllDis = runPyParity({ state: allDisabled });
+  assert.deepEqual(jsAllDis, pyAllDis.analysis, 'All-disabled timeline matches 1:1');
+  assert.deepEqual(summarizeSelectedTrims(jsAllDis, null), pyAllDis.summary, 'All-disabled summary matches 1:1');
+  assert.equal(jsAllDis.total_frames, 0);
+  assert.equal(jsAllDis.pacing_metrics.clip_count, 0);
+  assert.equal(jsAllDis.pacing_metrics.shot_count, 0);
 });
 
 test('Source hygiene: zero innerHTML usage and zero forbidden legacy strings', () => {
