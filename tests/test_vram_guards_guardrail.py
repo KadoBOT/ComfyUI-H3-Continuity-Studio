@@ -209,6 +209,7 @@ class VramGuardsGuardrailTest(unittest.TestCase):
             "h3_continuity/scene_lora.py",
             "h3_continuity/continuity_stg.py",
             "h3_continuity/learned_continuity.py",
+            "h3_continuity/riflex.py",
         }
         self.assertTrue(
             expected_core_hook_modules.issubset(detected_hook_modules),

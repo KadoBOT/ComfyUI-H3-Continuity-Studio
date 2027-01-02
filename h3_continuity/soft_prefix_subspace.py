@@ -1159,77 +1159,78 @@ class SubspaceDriftDamper:
             if subspace.dim != int(h_view_out.shape[1]):
                 return res
 
-            if len(gen_ranges) == 1:
-                g0, g1 = gen_ranges[0]
-                gen_out_f = h_view_out[g0:g1].to(torch.float32)
-            else:
-                gen_out_f = torch.cat([h_view_out[a:b].to(torch.float32) for a, b in gen_ranges], dim=0)
-            gen_in_f = gen_in.to(torch.float32)
-            delta_gen = gen_out_f - gen_in_f
-
-            if self.collect_diagnostics:
-                delta_damped, perp_before, perp_after = _damp_orthogonal_residual_with_parts(
-                    delta_gen,
-                    subspace,
-                    damping=self.damping,
-                    hp=hp,
-                    wp=wp,
-                    lf_ratio=self.lf_ratio,
-                    envelope_sigma=self.envelope_sigma,
-                    h_in_gen=gen_in_f,
-                )
-                # Opt-in telemetry: reuse `perp` & `damped_perp` intermediates without re-projecting.
-                u_r = subspace.basis
-                in_err = float(((delta_damped - delta_gen) @ u_r).abs().max().item())
-                if perp_before is not None and perp_after is not None:
-                    norm_before = float(perp_before.norm().item())
-                    norm_after = float(perp_after.norm().item())
-                    perp_ratio = (norm_after / norm_before) if norm_before > 1e-8 else 1.0
-                else:
-                    perp_ratio = 1.0
-                self.receipt.last_in_subspace_error = in_err
-                self.receipt.last_perp_ratio = perp_ratio
-            else:
-                delta_damped = damp_orthogonal_residual(
-                    delta_gen,
-                    subspace,
-                    damping=self.damping,
-                    hp=hp,
-                    wp=wp,
-                    lf_ratio=self.lf_ratio,
-                    envelope_sigma=self.envelope_sigma,
-                    h_in_gen=gen_in_f,
-                )
-
-            self.receipt.block_calls += 1
-            self.receipt.damped_blocks.add(self.block_index)
-
-            updated_gen = (gen_in_f + delta_damped).to(dtype=h_out.dtype)
-            if h_out.requires_grad:
-                out_copy = h_out.clone()
-                out_view = out_copy[0] if is_3d else out_copy
+            with _pause_malloc_graph():
                 if len(gen_ranges) == 1:
                     g0, g1 = gen_ranges[0]
-                    out_view[g0:g1] = updated_gen
+                    gen_out_f = h_view_out[g0:g1].to(torch.float32)
+                else:
+                    gen_out_f = torch.cat([h_view_out[a:b].to(torch.float32) for a, b in gen_ranges], dim=0)
+                gen_in_f = gen_in.to(torch.float32)
+                delta_gen = gen_out_f - gen_in_f
+
+                if self.collect_diagnostics:
+                    delta_damped, perp_before, perp_after = _damp_orthogonal_residual_with_parts(
+                        delta_gen,
+                        subspace,
+                        damping=self.damping,
+                        hp=hp,
+                        wp=wp,
+                        lf_ratio=self.lf_ratio,
+                        envelope_sigma=self.envelope_sigma,
+                        h_in_gen=gen_in_f,
+                    )
+                    # Opt-in telemetry: reuse `perp` & `damped_perp` intermediates without re-projecting.
+                    u_r = subspace.basis
+                    in_err = float(((delta_damped - delta_gen) @ u_r).abs().max().item())
+                    if perp_before is not None and perp_after is not None:
+                        norm_before = float(perp_before.norm().item())
+                        norm_after = float(perp_after.norm().item())
+                        perp_ratio = (norm_after / norm_before) if norm_before > 1e-8 else 1.0
+                    else:
+                        perp_ratio = 1.0
+                    self.receipt.last_in_subspace_error = in_err
+                    self.receipt.last_perp_ratio = perp_ratio
+                else:
+                    delta_damped = damp_orthogonal_residual(
+                        delta_gen,
+                        subspace,
+                        damping=self.damping,
+                        hp=hp,
+                        wp=wp,
+                        lf_ratio=self.lf_ratio,
+                        envelope_sigma=self.envelope_sigma,
+                        h_in_gen=gen_in_f,
+                    )
+
+                self.receipt.block_calls += 1
+                self.receipt.damped_blocks.add(self.block_index)
+
+                updated_gen = (gen_in_f + delta_damped).to(dtype=h_out.dtype)
+                if h_out.requires_grad:
+                    out_copy = h_out.clone()
+                    out_view = out_copy[0] if is_3d else out_copy
+                    if len(gen_ranges) == 1:
+                        g0, g1 = gen_ranges[0]
+                        out_view[g0:g1] = updated_gen
+                    else:
+                        offset = 0
+                        for a, b in gen_ranges:
+                            n = b - a
+                            out_view[a:b] = updated_gen[offset : offset + n]
+                            offset += n
+                    return dict(res, img=out_copy)
+
+                # Modify ONLY generated rows in `gen_ranges`; held prefix, ending, ref_img, cond, audio, and text
+                # remain 100% bit-identical to `original_block`!
+                if len(gen_ranges) == 1:
+                    g0, g1 = gen_ranges[0]
+                    h_view_out[g0:g1].copy_(updated_gen)
                 else:
                     offset = 0
                     for a, b in gen_ranges:
                         n = b - a
-                        out_view[a:b] = updated_gen[offset : offset + n]
+                        h_view_out[a:b].copy_(updated_gen[offset : offset + n])
                         offset += n
-                return dict(res, img=out_copy)
-
-            # Modify ONLY generated rows in `gen_ranges`; held prefix, ending, ref_img, cond, audio, and text
-            # remain 100% bit-identical to `original_block`!
-            if len(gen_ranges) == 1:
-                g0, g1 = gen_ranges[0]
-                h_view_out[g0:g1].copy_(updated_gen)
-            else:
-                offset = 0
-                for a, b in gen_ranges:
-                    n = b - a
-                    h_view_out[a:b].copy_(updated_gen[offset : offset + n])
-                    offset += n
             return res
 
 
@@ -1373,8 +1374,9 @@ def apply_subspace_drift_damper(
             audio_denoise_mask=None,
             **kwargs,
         ):
-            sigma_v = float(timestep.detach().float().flatten()[0].item()) / 1000.0 if torch.is_tensor(timestep) else None
-            c_tok, clean_tok, e_tok = _extract_mask_spans(denoise_mask)
+            with _pause_malloc_graph():
+                sigma_v = float(timestep.detach().float().flatten()[0].item()) / 1000.0 if torch.is_tensor(timestep) else None
+                c_tok, clean_tok, e_tok = _extract_mask_spans(denoise_mask)
             prev_active = mask_state.active
             prev_sigma = mask_state.sigma
             prev_ctx = mask_state.ctx_tok

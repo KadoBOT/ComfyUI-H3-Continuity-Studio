@@ -34,7 +34,7 @@ def _make_fake_comfy_modules() -> dict[str, types.ModuleType]:
     def _add_wrapper_with_key(wrapper_type, key, wrapper_fn, options, is_model_options=False):
         target = options.setdefault("transformer_options", {}) if is_model_options else options
         wrappers = target.setdefault("wrappers", {})
-        wrappers.setdefault(wrapper_type, {})[key] = wrapper_fn
+        wrappers.setdefault(wrapper_type, {}).setdefault(key, []).append(wrapper_fn)
 
     def _pack_latents(tensors):
         shapes = [tuple(t.shape) for t in tensors]
@@ -70,10 +70,10 @@ def _make_fake_comfy_modules() -> dict[str, types.ModuleType]:
 
     mb_mod = types.ModuleType("comfy.model_base")
 
-    class _MiniMaxH3:
+    class _MiniMaxH3(torch.nn.Module):
         pass
 
-    class _MiniMaxH3Image:
+    class _MiniMaxH3Image(torch.nn.Module):
         pass
 
     mb_mod.MiniMaxH3 = _MiniMaxH3  # type: ignore[attr-defined]
@@ -212,6 +212,8 @@ class _FakeModelPatcher:
         rope = types.SimpleNamespace(inv_freq=torch.pow(10000.0, -torch.arange(16, dtype=torch.float32) / 16.0))
         dm = types.SimpleNamespace(blocks=list(range(num_blocks)), rope=rope, rope_freqs=lambda pos, dev: pos)
         core = comfy.model_base.MiniMaxH3.__new__(comfy.model_base.MiniMaxH3)
+        if isinstance(core, torch.nn.Module):
+            torch.nn.Module.__init__(core)
         core.diffusion_model = dm
         core.latent_format = _FakeLatentFormat()
         core.model_sampling = types.SimpleNamespace(audio_scale=3.0)
@@ -524,7 +526,7 @@ class DynamicVRAMGuardsTest(unittest.TestCase):
         protection, patched, receipt, video, audio, v_mask = self._build_patched_protection(tail_noise_aug=0.15)
         receipt.schedule = [1.0, 0.5, 0.0]
         wrappers = patched.model_options["transformer_options"]["wrappers"][pe.WrappersMP.DIFFUSION_MODEL]
-        diffusion_wrapper = wrappers[protection.METHOD]
+        diffusion_wrapper = wrappers[protection.METHOD][-1]
 
         events: list[str] = []
         fake_prefetch = _make_pause_spy(events)
@@ -564,6 +566,7 @@ class DynamicVRAMGuardsTest(unittest.TestCase):
         fake_prefetch = _make_pause_spy(events)
         real_probe = sps._anchor_probe
         real_compute = sps.compute_anchor_subspace
+        real_damp = sps.damp_orthogonal_residual
 
         def wrapped_probe(*args, **kwargs):
             self.assertEqual(events[-1:], ["enter"], "_anchor_probe must run inside pause_malloc_graph")
@@ -575,6 +578,11 @@ class DynamicVRAMGuardsTest(unittest.TestCase):
             events.append("svd")
             return real_compute(*args, **kwargs)
 
+        def wrapped_damp(*args, **kwargs):
+            self.assertEqual(events[-1:], ["enter"], "damp_orthogonal_residual must run inside pause_malloc_graph")
+            events.append("damp")
+            return real_damp(*args, **kwargs)
+
         def simple_block(args):
             self.assertNotEqual(events[-1:], ["enter"], "original_block must not run inside pause_malloc_graph")
             events.append("inner")
@@ -584,9 +592,11 @@ class DynamicVRAMGuardsTest(unittest.TestCase):
         damper = sps.SubspaceDriftDamper(0, rank=4, damping=0.5, prefix_tokens=2)
         with _patch_model_prefetch(fake_prefetch), mock.patch.object(
             sps, "_anchor_probe", side_effect=wrapped_probe
-        ), mock.patch.object(sps, "compute_anchor_subspace", side_effect=wrapped_compute):
+        ), mock.patch.object(sps, "compute_anchor_subspace", side_effect=wrapped_compute), mock.patch.object(
+            sps, "damp_orthogonal_residual", side_effect=wrapped_damp
+        ):
             damper({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
-        self.assertEqual(events, ["enter", "probe", "exit", "inner", "enter", "svd", "exit"])
+        self.assertEqual(events, ["enter", "probe", "exit", "inner", "enter", "svd", "exit", "enter", "damp", "exit"])
 
         # Cross-device transfer also runs inside pause_malloc_graph while inner block stays outside
         real_sub = damper._cached_subspace
@@ -613,9 +623,53 @@ class DynamicVRAMGuardsTest(unittest.TestCase):
             anchor_count=real_sub.anchor_count,
         )
         events.clear()
-        with _patch_model_prefetch(fake_prefetch), mock.patch.object(sps, "_anchor_probe", side_effect=wrapped_probe):
+        with _patch_model_prefetch(fake_prefetch), mock.patch.object(
+            sps, "_anchor_probe", side_effect=wrapped_probe
+        ), mock.patch.object(sps, "damp_orthogonal_residual", side_effect=wrapped_damp):
             damper({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
-        self.assertEqual(events, ["enter", "probe", "exit", "inner", "enter", "to", "to", "to", "to", "exit"])
+        self.assertEqual(
+            events,
+            ["enter", "probe", "exit", "inner", "enter", "to", "to", "to", "to", "exit", "enter", "damp", "exit"],
+        )
+
+    def test_subspace_diffusion_wrapper_guards_mask_spans_and_not_executor(self):
+        import comfy.patcher_extension as pe
+        from h3_continuity import soft_prefix_subspace as sps
+
+        base = _FakeModelPatcher(num_blocks=4)
+        patched, _receipt = sps.apply_subspace_drift_damper(base, rank=4, damping=0.5, blocks=(0,), prefix_tokens=2)
+        wrappers = patched.model_options["transformer_options"]["wrappers"][pe.WrappersMP.DIFFUSION_MODEL]
+        wrapper = wrappers[sps.METHOD][-1]
+
+        events: list[str] = []
+        fake_prefetch = _make_pause_spy(events)
+        real_extract = sps._extract_mask_spans
+
+        def wrapped_extract(*args, **kwargs):
+            self.assertEqual(events[-1:], ["enter"], "_extract_mask_spans must run inside pause_malloc_graph")
+            events.append("extract_mask_spans")
+            return real_extract(*args, **kwargs)
+
+        def executor(x, timestep, context, transformer_options, **kwargs):
+            self.assertNotEqual(events[-1:], ["enter"], "executor must not run inside pause_malloc_graph")
+            events.append("executor")
+            return x
+
+        video = torch.randn(1, 24, 6, 4, 4, dtype=torch.float32)
+        v_mask = torch.ones(1, 1, 6, 4, 4, dtype=torch.float32)
+        v_mask[:, :, :2] = 0.0
+        with _patch_model_prefetch(fake_prefetch), mock.patch.object(
+            sps, "_extract_mask_spans", side_effect=wrapped_extract
+        ):
+            wrapper(
+                executor,
+                [video],
+                torch.tensor([500.0]),
+                torch.randn(1, 4, 16),
+                transformer_options={},
+                denoise_mask=v_mask,
+            )
+        self.assertEqual(events, ["enter", "extract_mask_spans", "exit", "executor"])
 
     def test_riflex_diffusion_wrapper_guards_frequency_depression_and_not_executor(self):
         import comfy.patcher_extension as pe
@@ -623,7 +677,8 @@ class DynamicVRAMGuardsTest(unittest.TestCase):
 
         base = _FakeModelPatcher(num_blocks=4)
         patched, _receipt = riflex.patch_model(base, mode="on", train_frames=362, target_frames=600)
-        wrapper = patched.model_options["transformer_options"]["wrappers"][pe.WrappersMP.DIFFUSION_MODEL]["h3c_riflex"]
+        wrappers = patched.model_options["transformer_options"]["wrappers"][pe.WrappersMP.DIFFUSION_MODEL]
+        wrapper = wrappers["h3c_riflex"][-1]
 
         events: list[str] = []
         fake_prefetch = _make_pause_spy(events)
