@@ -153,10 +153,13 @@ function ensurePresetsStyle() {
 }
 
 export class PromptPresetsBar {
-  constructor(editor, {bulk = false} = {}) {
+  constructor(editor, {bulk = false, floatingPopover = false, onApplied = null} = {}) {
     ensurePresetsStyle();
     this.editor = editor;
     this._bulk = Boolean(bulk);
+    this._floatingPopover = Boolean(floatingPopover);
+    this._onApplied = typeof onApplied === 'function' ? onApplied : null;
+    this._resizeHandler = null;
     this._uid = ++nextBarId;
     this._presets = BUILTIN_PROMPT_PRESETS.map(p => ({
       ...p,
@@ -216,6 +219,17 @@ export class PromptPresetsBar {
 
   _isReadOnly() {
     return Boolean(this.editor?.readOnly?.length);
+  }
+
+  _isDraftsBlocked() {
+    if (this._bulk) return false;
+    if (this.editor && Object.prototype.hasOwnProperty.call(this.editor, 'promptDraftsReady')) {
+      return this.editor.promptDraftsReady?.() === false;
+    }
+    if (typeof this.editor?.promptForm?.hasDrafts === 'function') {
+      return Boolean(this.editor.promptForm.hasDrafts());
+    }
+    return this.editor?.promptDraftsReady?.() === false;
   }
 
   _hasSpec(video) {
@@ -449,7 +463,8 @@ export class PromptPresetsBar {
     warningEl.hidden = true;
 
     popover.append(browseWrap, saveForm, statusEl);
-    root.append(trigger, saveBtn, popover, warningEl);
+    if (this._floatingPopover) root.append(trigger, saveBtn, warningEl);
+    else root.append(trigger, saveBtn, popover, warningEl);
     return {
       root, trigger, triggerLabel, saveBtn, popover, browseWrap, searchInput, scopeTabs, scopeBtns, listEl,
       saveForm, titleInput, catSelect, descInput, recaptureWrap, recaptureCheck, checksWrap, groupChecks,
@@ -480,6 +495,10 @@ export class PromptPresetsBar {
       this._escapeTarget = keyTarget;
       keyTarget.addEventListener('keydown', this._escapeHandler, true);
     }
+    if (this._floatingPopover && !this._resizeHandler && typeof globalThis.window?.addEventListener === 'function') {
+      this._resizeHandler = () => this.reposition();
+      globalThis.window.addEventListener('resize', this._resizeHandler);
+    }
   }
 
   _unbindDocumentListeners() {
@@ -489,9 +508,56 @@ export class PromptPresetsBar {
     if (this._escapeHandler && typeof this._escapeTarget?.removeEventListener === 'function') {
       this._escapeTarget.removeEventListener('keydown', this._escapeHandler, true);
     }
+    if (this._resizeHandler && typeof globalThis.window?.removeEventListener === 'function') {
+      globalThis.window.removeEventListener('resize', this._resizeHandler);
+    }
     this._outsideHandler = null;
     this._escapeHandler = null;
     this._escapeTarget = null;
+    this._resizeHandler = null;
+  }
+
+  reposition() {
+    if (!this._floatingPopover || !this._open || this._destroyed) return;
+    const pop = this.els?.popover;
+    const anchor = this.els?.root;
+    if (!pop || !anchor || typeof anchor.getBoundingClientRect !== 'function') return;
+    const vw = typeof globalThis.window?.innerWidth === 'number' && globalThis.window.innerWidth > 0
+      ? globalThis.window.innerWidth
+      : 1280;
+    const vh = typeof globalThis.window?.innerHeight === 'number' && globalThis.window.innerHeight > 0
+      ? globalThis.window.innerHeight
+      : 800;
+    const margin = 8;
+    const gap = 4;
+    const rect = anchor.getBoundingClientRect();
+    const width = Math.min(Math.max(rect.width || 320, 280), Math.max(220, vw - margin * 2));
+    const leftVp = Math.max(margin, Math.min(rect.left, vw - width - margin));
+    const spaceBelow = Math.max(0, vh - rect.bottom - gap - margin);
+    const spaceAbove = Math.max(0, rect.top - gap - margin);
+    const placeAbove = spaceBelow < 260 && spaceAbove > spaceBelow;
+    const availH = Math.max(140, Math.min(380, placeAbove ? spaceAbove : spaceBelow));
+
+    // Measure any fixed-position containing-block offset (e.g. ancestor with `contain: layout`).
+    pop.style.position = 'fixed';
+    pop.style.zIndex = '120';
+    pop.style.left = '0px';
+    pop.style.top = '0px';
+    pop.style.right = 'auto';
+    pop.style.bottom = 'auto';
+    pop.style.width = `${Math.round(width)}px`;
+    pop.style.maxHeight = `${Math.round(availH)}px`;
+    pop.style.overflowY = 'auto';
+    const probe = typeof pop.getBoundingClientRect === 'function' ? pop.getBoundingClientRect() : null;
+    const originX = probe && Number.isFinite(probe.left) ? probe.left : 0;
+    const originY = probe && Number.isFinite(probe.top) ? probe.top : 0;
+    const popH = probe && Number.isFinite(probe.height) && probe.height > 0 ? Math.min(probe.height, availH) : availH;
+
+    const topVp = placeAbove
+      ? Math.max(margin, rect.top - gap - popH)
+      : Math.max(margin, Math.min(vh - margin - popH, rect.bottom + gap));
+    pop.style.left = `${Math.round(leftVp - originX)}px`;
+    pop.style.top = `${Math.round(topVp - originY)}px`;
   }
 
   async refresh({force = false} = {}) {
@@ -695,6 +761,10 @@ export class PromptPresetsBar {
     }
   }
 
+  sync() {
+    return this.render();
+  }
+
   render() {
     if (this._destroyed) return;
     if (this._bulk) {
@@ -773,15 +843,16 @@ export class PromptPresetsBar {
     if (this._destroyed) return;
     const bar = this.els;
     const readOnly = this._isReadOnly();
+    const draftsBlocked = this._isDraftsBlocked();
     const lockState = this._targetLockState();
-    if ((readOnly || this._bulk) && (this._mode === 'save' || this._mode === 'edit')) {
+    if ((readOnly || draftsBlocked || this._bulk) && (this._mode === 'save' || this._mode === 'edit')) {
       this._mode = 'browse';
       this._editingPresetId = null;
       this._editingPresetTitle = '';
       this._saveSession++;
     }
-    const isEdit = this._open && this._mode === 'edit' && !readOnly && !this._bulk;
-    const isSave = this._open && this._mode === 'save' && !readOnly && !this._bulk;
+    const isEdit = this._open && this._mode === 'edit' && !readOnly && !draftsBlocked && !this._bulk;
+    const isSave = this._open && this._mode === 'save' && !readOnly && !draftsBlocked && !this._bulk;
     const isForm = isSave || isEdit;
     const isBrowse = this._open && !isSave;
     const selCount = this._bulk ? lockState.unlockedBoxes.length : 1;
@@ -801,8 +872,17 @@ export class PromptPresetsBar {
     }
     bar.trigger.setAttribute('aria-expanded', String(isBrowse));
     bar.saveBtn.setAttribute('aria-expanded', String(isSave));
-    bar.saveBtn.disabled = readOnly;
+    bar.saveBtn.disabled = readOnly || draftsBlocked;
     bar.popover.hidden = !this._open;
+    if (this._floatingPopover) {
+      if (this._open) {
+        if (bar.popover.parentNode !== bar.root) {
+          bar.root.insertBefore(bar.popover, bar.warningEl);
+        }
+      } else if (bar.popover.parentNode === bar.root) {
+        bar.popover.remove();
+      }
+    }
     setText(bar.warningEl, this._warning);
     bar.warningEl.hidden = !this._warning;
     if (!this._open) return;
@@ -810,7 +890,7 @@ export class PromptPresetsBar {
     bar.browseWrap.hidden = isForm;
     bar.saveForm.hidden = !isForm;
     setText(bar.confirmSaveBtn, isEdit ? 'Update moodboard' : 'Save moodboard');
-    bar.confirmSaveBtn.disabled = readOnly || this._saving;
+    bar.confirmSaveBtn.disabled = readOnly || draftsBlocked || this._saving;
     if (!isForm && this._loading) {
       renderAsyncStatus(bar.statusEl, {message: 'Loading moodboards…', showRetry: false});
     } else if (!isForm && this._error) {
@@ -827,17 +907,20 @@ export class PromptPresetsBar {
 
     this._scopeTablist?.sync?.(this._scope);
     if (!isForm) this._renderList();
+    if (this._floatingPopover) this.reposition();
   }
 
   _renderList() {
     const bar = this.els;
     const readOnly = this._isReadOnly();
+    const draftsBlocked = this._isDraftsBlocked();
     const lockState = this._targetLockState();
     const selCount = this._bulk ? lockState.unlockedBoxes.length : 1;
     const installedLoras = Array.isArray(this.editor?.loraChoices) ? this.editor.loraChoices : null;
     const items = filterPresets(this._presets, {q: this._query, scope: this._scope});
     const sig = JSON.stringify([
       readOnly,
+      draftsBlocked,
       lockState.allLocked,
       lockState.lockedBoxes.length,
       Boolean(this._loading),
@@ -924,10 +1007,12 @@ export class PromptPresetsBar {
         const viaKeyboard = !(Number(event?.detail) > 0);
         this.applyPreset(livePreset(), {restoreFocus: viaKeyboard});
       });
-      applyBtn.disabled = readOnly || lockState.allLocked || this._applying;
+      applyBtn.disabled = readOnly || draftsBlocked || lockState.allLocked || this._applying;
       applyBtn.setAttribute('aria-label', `Apply ${presetName}`);
       applyBtn.title = readOnly
         ? 'Timeline is read-only'
+        : draftsBlocked
+          ? 'Finish or clear the current prompt draft first'
         : lockState.allLocked
           ? lockState.message
           : (this._bulk
@@ -1134,6 +1219,7 @@ export class PromptPresetsBar {
       this.render();
     }
     this._focusManager.deactivate({restoreFocus: Boolean(restoreFocus && !this._destroyed)});
+    this._onApplied?.(preset);
   }
 
   applyPreset(preset, {shotIndex = 0, restoreFocus = false, targetBoxes = null} = {}) {

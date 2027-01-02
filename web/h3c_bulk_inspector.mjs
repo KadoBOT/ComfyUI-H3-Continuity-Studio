@@ -20,7 +20,7 @@ import {
   resolveLoraOptions,
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=a14c7870aa13';
-import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=d2bc62d20de9';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=6f2652767972';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
 import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=339eba1907f5';
 
