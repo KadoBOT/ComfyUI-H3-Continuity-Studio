@@ -16,7 +16,7 @@ import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coal
 import {icon} from './h3c_icons.mjs?v=614983894ecd';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=1197b323c5ac';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=431cf443e4cd';
 import {
   VIEWER_ZOOM_MIN,
   VIEWER_ZOOM_MAX,

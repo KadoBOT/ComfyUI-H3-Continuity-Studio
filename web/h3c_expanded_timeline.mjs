@@ -74,7 +74,7 @@ import {
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=9f5bcf3d4e94';
 import { placeClip } from './h3c_track_editor.mjs?v=c949e277da40';
-import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=62b097868bb8';
+import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
@@ -3749,7 +3749,7 @@ export class ExpandedTimeline {
     this._ctxDisableBtn.type = 'button';
     this._ctxDisableBtn.dataset.action = 'toggle-disable';
     this._ctxDisableBtn.setAttribute('aria-pressed', 'false');
-    this._ctxDisableBtn.title = formatLabelWithShortcut('Disable clip non-destructively', 'toggleDisable', this._shortcutMode());
+    this._ctxDisableBtn.title = formatLabelWithShortcut('Disable clip non-destructively', 'toggleDisable', this._shortcutPrefs());
     this._ctxDisableBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (guardEdit()) return;
@@ -3873,6 +3873,7 @@ export class ExpandedTimeline {
   }
 
   _shortcutMode() {
+    if (this._shortcutPrefsState?.mode != null) return normalizeShortcutMode(this._shortcutPrefsState.mode);
     const mode = typeof this.editor?.shortcutMode === 'function'
       ? this.editor.shortcutMode()
       : (typeof this.editor?.host?.shortcutMode === 'function'
@@ -3881,8 +3882,24 @@ export class ExpandedTimeline {
     return normalizeShortcutMode(mode);
   }
 
-  _disabledBadgeTooltip(mode = this._shortcutMode()) {
-    return formatLabelWithShortcut('Clip is disabled. Click to re-enable', 'toggleDisable', mode);
+  _shortcutPrefs() {
+    if (this._shortcutPrefsState) return this._shortcutPrefsState;
+    const editorPrefs = typeof this.editor?.shortcutPrefs === 'function'
+      ? this.editor.shortcutPrefs()
+      : (typeof this.editor?.host?.getShortcutPrefs === 'function'
+        ? this.editor.host.getShortcutPrefs()
+        : this.editor?.host?.shortcutPrefs);
+    return resolvePrefsInput(editorPrefs ?? this._shortcutMode());
+  }
+
+  setShortcutPrefs(prefs) {
+    this._shortcutPrefsState = resolvePrefsInput(prefs);
+    this.syncShortcutMode();
+    return this._shortcutPrefsState;
+  }
+
+  _disabledBadgeTooltip(prefs = this._shortcutPrefs()) {
+    return formatLabelWithShortcut('Clip is disabled. Click to re-enable', 'toggleDisable', prefs);
   }
 
   _syncDisableButtonTitle(allDisabled = this._ctxDisableBtn?.getAttribute('aria-pressed') === 'true', multiCount = this._lastDisableMultiCount ?? 0) {
@@ -3890,14 +3907,14 @@ export class ExpandedTimeline {
     const base = allDisabled
       ? (multiCount ? `Re-enable ${multiCount} selected clips in playback and delivery` : 'Re-enable clip in playback and delivery')
       : (multiCount ? `Disable ${multiCount} selected clips non-destructively` : 'Disable clip non-destructively');
-    this._ctxDisableBtn.title = formatLabelWithShortcut(base, 'toggleDisable', this._shortcutMode());
+    this._ctxDisableBtn.title = formatLabelWithShortcut(base, 'toggleDisable', this._shortcutPrefs());
   }
 
   syncShortcutMode() {
-    const mode = this._shortcutMode();
+    const prefs = this._shortcutPrefs();
     this._syncDisableButtonTitle();
     this._syncCtxMoreMenu();
-    const badgeTip = this._disabledBadgeTooltip(mode);
+    const badgeTip = this._disabledBadgeTooltip(prefs);
     const badges = this.root?.querySelectorAll?.('button.h3cet-thumb-badge.is-disabled') ?? [];
     for (const badge of badges) {
       badge.title = badgeTip;

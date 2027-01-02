@@ -73,11 +73,11 @@ Switch comparison layouts from the control bar or keyboard without losing your p
 | Swap left/right panes | **Swap A/B** | `S` |
 | Toggle preceding-clip or patch-prefix pre-roll | **Lead-in** | `P` |
 | Toggle mute | **Audio: Mute** | `M` |
-| Play / pause, frame step, shuttle | **Play**, **-1f** / **+1f**, scrubber | `Space`, `J`/`K`/`L` |
+| Play / pause, frame step, shuttle, loop | **Play**, **-1f** / **+1f**, scrubber, **Loop** | `Space`, `,`/`.` (`←`/`→`), `J`/`K` (shuttle), `L` (toggle loop) |
 | Mark / clear clip `[In, Out]` range | Timeline ruler | `I`, `O`, `Alt+X` |
 | Exit comparison | **Exit** / **Exit compare** | `Esc` |
 
-Single-key shortcuts respect Studio's keyboard shortcut mode (in Modifier-only mode, `Alt+Shift` is required); `Tab` is never hijacked so keyboard focus navigation continues to work normally.
+Single-key shortcuts respect Studio's keyboard shortcut mode (in **Require Alt+Shift** mode, `Alt+Shift` is required for character keys including `1`/`2`/`3`); `Tab` is never hijacked so keyboard focus navigation continues to work normally. To customize Take Compare bindings or switch NLE presets, open the **Keyboard Shortcuts** modal (`?` or `Ctrl+/`) and select the **Take Compare** scope tab—remaps are isolated from the main Studio scope, support inline **Swap** / **Reassign** / **Cancel** conflict resolution, and are included in **Export JSON** / **Import JSON** keymap backups.
 
 ### `[In, Out]` range and preceding-clip Lead-in
 

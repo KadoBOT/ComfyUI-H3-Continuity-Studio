@@ -6,9 +6,10 @@ import {
   formatShortcutHint,
   isEditableTarget,
   loadShortcutPrefs,
-  matchesCharacterShortcut,
+  matchesActionShortcut,
   normalizeShortcutMode,
-} from './h3c_shortcuts.mjs?v=62b097868bb8';
+  resolvePrefsInput,
+} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import { addPictures, removePicture } from './h3c_pictures.mjs?v=6787640e3b9b';
@@ -1711,6 +1712,19 @@ export class FrameCaptureController {
     return loadShortcutPrefs().mode;
   }
 
+  _shortcutPrefs(studioRoot = null) {
+    const root = studioRoot ?? findAncestorByClass(this.contextNode(), 'h3cx-studio');
+    if (root?._shortcutPrefs) {
+      return resolvePrefsInput(root._shortcutPrefs);
+    }
+    if (this.transport?.shortcutPrefs) {
+      return resolvePrefsInput(this.transport.shortcutPrefs);
+    }
+    const saved = loadShortcutPrefs();
+    const mode = this._shortcutMode(root);
+    return resolvePrefsInput({ ...saved, mode });
+  }
+
   get isOpen() {
     return Boolean(this.popover && !this.popover.hidden && this.popover.parentNode && !hasHiddenAncestor(this.popover));
   }
@@ -1744,9 +1758,9 @@ export class FrameCaptureController {
 
     studioRoot.addEventListener('keydown', (event) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;
-      const mode = this._shortcutMode(studioRoot);
-      const isMatch = matchesCharacterShortcut(event, 'matchFrame', mode);
-      const isCapture = !isMatch && matchesCharacterShortcut(event, 'frameCapture', mode);
+      const prefs = this._shortcutPrefs(studioRoot);
+      const isMatch = matchesActionShortcut(event, 'matchFrame', prefs, 'studio');
+      const isCapture = !isMatch && matchesActionShortcut(event, 'frameCapture', prefs, 'studio');
       if (!isMatch && !isCapture) return;
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       if (isEditableTarget(event.target) || isEditableTarget(activeEl)) return;
@@ -2080,9 +2094,9 @@ export class FrameCaptureController {
     };
 
     // Group 1: NLE Match Frame
-    const shortcutMode = this._shortcutMode();
-    const matchKbd = formatShortcutHint('matchFrame', shortcutMode);
-    const grabKbd = formatShortcutHint('grabFrame', shortcutMode);
+    const shortcutPrefs = this._shortcutPrefs();
+    const matchKbd = formatShortcutHint('matchFrame', shortcutPrefs);
+    const grabKbd = formatShortcutHint('grabFrame', shortcutPrefs);
     const matchGroup = el('div', 'h3cfc-group');
     const matchLabel = match?.kind === 'bridge'
       ? `Match Frame → Bridge before Clip ${match.clipNumber} (f${match.sourceFrame})`
