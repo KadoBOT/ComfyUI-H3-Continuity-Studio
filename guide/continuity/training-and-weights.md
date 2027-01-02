@@ -133,7 +133,7 @@ Every continuity weight artifact is defined by a recipe under `configs/training/
     ComfyUI/models/loras/h3_antiburn_universal_v1.safetensors
     ```
 
-3. Restart or refresh Studio. `GET /h3c/loras` automatically detects external LoRAs in `ComfyUI/models/loras/` and reports `external_status: "local_installed"` (shown as **`Local · Router`** in the Clip **Continuity** tab and Bulk Inspector, or **`Verified · Router`** if packaged into `manifest.json` with its SHA-256). See [Continuity weight status badges in Studio](long-chains.md#continuity-weight-status-badges-in-studio).
+3. Restart or refresh Studio. `GET /h3c/loras` automatically detects external LoRAs in `ComfyUI/models/loras/` and reports `external_status: "local_installed"` (shown as **`Local · Router`** in the Clip **Continuity** tab and **Bulk Inspector → Clip LoRAs**, or **`Verified · Router`** if packaged into `manifest.json` with its SHA-256). Click any chip (`Seam LoRA`, `Anti-burn LoRA`, or `Seam adapter`) in the interactive **`Continuity weights:`** chip strip to open its detail popover—displaying storage/SHA-256 metadata, setup status, compatible nodes, **Copy source path** / **Copy recipe** actions, and quick-add (**Add to clip** / **Add to selected clips**) for installed `dit_lora` weights. See [Continuity weight status badges in Studio](long-chains.md#continuity-weight-status-badges-in-studio).
 
 ## Verifying weights with `tools/smoke.py`
 
