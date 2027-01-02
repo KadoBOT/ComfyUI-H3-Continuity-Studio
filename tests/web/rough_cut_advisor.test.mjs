@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { findAll, installDom } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs?v=a857f59032fa';
 import { EditHistory } from '../../web/h3c_history.mjs?v=a95ce4ce3274';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=dba0901e0464';
-import { Studio } from '../../web/h3c_studio.mjs?v=f7fd2e977f2d';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=5f246534825b';
+import { Studio } from '../../web/h3c_studio.mjs?v=37f69f6047d7';
 import {
   STYLE_ID,
   analyzeSequencePacing,
