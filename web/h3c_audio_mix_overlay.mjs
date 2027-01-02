@@ -1,8 +1,8 @@
-import * as model from './h3c_timeline_model.mjs?v=9b2959cd2ff7';
+import * as model from './h3c_timeline_model.mjs?v=85801a9337f0';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import {icon} from './h3c_icons.mjs?v=614983894ecd';
 import {attachAccessibleSlider, closeHandleStepper, getActiveHandleStepper} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {bindPointerDrag} from './h3c_timeline_interactions.mjs?v=e8ffc3fdfa51';
+import {bindPointerDrag} from './h3c_timeline_interactions.mjs?v=3c745db65a22';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -228,6 +228,7 @@ export function createAudioLaneControls({
   locked = false,
   disabled = false,
   keyframeDisabled = false,
+  keyframeDisabledTitle = '',
   keyframeCount = 0,
   handleKeyPrefix = 'audio',
   onToggleMute,
@@ -300,7 +301,9 @@ export function createAudioLaneControls({
     ? `Unlock @${slot} track to add volume keyframes`
     : atMaxKfs
       ? `Maximum ${model.AUDIO_VOLUME_KEYFRAMES_MAX} volume keyframes reached on @${slot}`
-      : `Add volume keyframe at playhead on @${slot} (or Alt/Option-click curve)`;
+      : keyframeDisabled && keyframeDisabledTitle
+        ? keyframeDisabledTitle
+        : `Add volume keyframe at playhead on @${slot} (or Alt/Option-click curve)`;
   kfBtn.addEventListener('pointerdown', (event) => event.stopPropagation?.());
   kfBtn.addEventListener('click', (event) => {
     event.stopPropagation?.();
@@ -471,7 +474,10 @@ export function resolveAudioKeyframeLocalSec(
   const clipDur = (maxDur != null && maxDur > 0)
     ? maxDur
     : (liveDur != null && liveDur > 0 ? liveDur : 0);
-  if (Array.isArray(segments) && segments.length > 0) {
+  if (Array.isArray(segments)) {
+    if (segments.length === 0) {
+      return { clampedLocal: 0, clipDur, inRange: false };
+    }
     const baseSrc = finiteOrNull(clipSourceStartSec) ?? finiteOrNull(live?.source_start) ?? 0;
     let matched = null;
     for (const seg of segments) {
@@ -497,6 +503,9 @@ export function resolveAudioKeyframeLocalSec(
       const clampedLocal = clipDur > 0 ? Math.max(0, Math.min(clipDur, rawLocal)) : Math.max(0, rawLocal);
       return { clampedLocal, clipDur, inRange: frame >= -1e-6 };
     }
+    const rawLocal = Math.max(0, playheadSec) - clipStart;
+    const clampedLocal = clipDur > 0 ? Math.max(0, Math.min(clipDur, rawLocal)) : Math.max(0, rawLocal);
+    return { clampedLocal, clipDur, inRange: false };
   }
   const inRange = frame >= -1e-6
     && playheadSec >= clipStart - 1e-6
