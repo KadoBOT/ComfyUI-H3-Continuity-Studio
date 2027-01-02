@@ -154,3 +154,41 @@ class TakesTools(ToolGroup):
             payload['patch'] = patch
         _, body = self.ctx.domain(target, expected_revision, payload)
         return self.post('/h3c/timeline/takes/delete', body)
+
+    @studio_tool(
+        'h3_generations_history',
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('GET /h3c/timeline/generations/history',),
+    )
+    def h3_generations_history(
+        self,
+        q: str | None = None,
+        project_id: str | None = None,
+        sequence: str | None = None,
+        box_id: str | None = None,
+        min_rating: StrictInt = Field(default=0, ge=0, le=5),
+        model: str | None = None,
+        limit: StrictInt = Field(default=50, ge=1, le=200),
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """Search and paginate saved generation history across clips and projects by prompt text, seed, rating, model, or scope."""
+        params: dict[str, Any] = {'limit': limit}
+        if q is not None and q.strip():
+            params['q'] = q.strip()
+        if project_id is not None and project_id.strip():
+            params['project_id'] = project_id.strip()
+        if sequence is not None and sequence.strip():
+            params['sequence'] = sequence.strip()
+        if box_id is not None and box_id.strip():
+            params['box_id'] = box_id.strip()
+        if min_rating > 0:
+            params['min_rating'] = min_rating
+        if model is not None and model.strip():
+            params['model'] = model.strip()
+        if cursor is not None and cursor.strip():
+            params['cursor'] = cursor.strip()
+        suffix = '?' + urlencode(params) if params else ''
+        return self.client.json('/h3c/timeline/generations/history' + suffix)
