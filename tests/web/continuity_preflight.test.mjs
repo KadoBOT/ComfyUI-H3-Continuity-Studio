@@ -973,6 +973,171 @@ test('1:1 cross-language parity for retimed multi-track timelines and freeze cli
   assert.equal(outOfRangeRep.clean, true);
 });
 
+test('1:1 cross-language parity for retimed FramePack dependencies without plan', () => {
+  // 1. Slow-motion explicit pin in [played, visible): b1 has played=41, speed=0.5 -> visible=82.
+  //    b3 is a new_scene framepack clip pinning b1@60. Both Python and JS must accept the pin
+  //    and report b1 as upstream_prerequisite_missing.
+  const slowPinRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      requires: ['clip-edits-1'],
+      boxes: [
+        {id: 'b1', frames: 41, exact: true, speed: 0.5, prompt: 'Slow-mo establishing.', seed: 1, cut: true, new_scene: true},
+        {id: 'b2', frames: 56, prompt: 'Other scene.', seed: 2, cut: true, new_scene: true, memory: 'off'},
+        {
+          id: 'b3',
+          frames: 56,
+          prompt: 'New scene referencing slow-mo pin.',
+          seed: 3,
+          cut: true,
+          new_scene: true,
+          memory: 'framepack',
+          memories: [{box: 'b1', frame: 60}],
+        },
+      ],
+    },
+    steps: [{kind: 'box', id: 'b3', number: 3}],
+    box_statuses: {b1: 'outdated', b2: 'done', b3: 'pending'},
+    context_frames: 39,
+  });
+  const slowUpstream = slowPinRep.warnings.filter((w) => w.kind === 'upstream_prerequisite_missing');
+  assert.deepEqual(slowUpstream.map((w) => w.prev_box_id), ['b1']);
+
+  // 2. Sped-up out-of-range bible entity pin: b2 has played=121, speed=2.0 -> visible=61.
+  //    e1 has an earlier valid pin b1@10 and a later out-of-range pin b2@80.
+  //    Preflight must reject b2@80 and resolve to b1 (emitting upstream_prerequisite_missing for b1).
+  const spedBible = makeBible();
+  spedBible.entities[0].pictures = [];
+  spedBible.entities[0].pins = [
+    {box: 'b1', frame: 10},
+    {box: 'b2', frame: 80},
+  ];
+  const spedPinRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      requires: ['clip-edits-1'],
+      bible: spedBible,
+      boxes: [
+        {id: 'b1', frames: 56, prompt: 'Alice at cafe.', seed: 1, cut: true, new_scene: true, schedule: {entities: ['e1'], place: 'e3'}},
+        {id: 'b2', frames: 121, exact: true, speed: 2.0, prompt: 'Alice fast clip.', seed: 2, cut: true, new_scene: true, schedule: {entities: ['e1'], place: 'e4'}},
+        {id: 'b3', frames: 56, prompt: 'Alice new scene.', seed: 3, cut: true, new_scene: true, memory: 'framepack', schedule: {entities: ['e1'], place: 'e4'}},
+      ],
+    },
+    steps: [{kind: 'box', id: 'b3', number: 3}],
+    box_statuses: {b1: 'outdated', b2: 'done', b3: 'pending'},
+    context_frames: 39,
+  });
+  const spedUpstream = spedPinRep.warnings.filter((w) => w.kind === 'upstream_prerequisite_missing');
+  assert.deepEqual(spedUpstream.map((w) => w.prev_box_id), ['b1']);
+
+  // 3. Reversed + trimmed out-of-range bible entity pin (speed=1.0, reverse=true):
+  //    b2 has played=73, trim_in=10, trim_out=50 -> visible=40.
+  //    e1 has valid b1@10 and out-of-range b2@45 (45 >= 40). Preflight must preserve `reverse`
+  //    so b2@45 is rejected and b1 is flagged as upstream_prerequisite_missing.
+  const revBible = makeBible();
+  revBible.entities[0].pictures = [];
+  revBible.entities[0].pins = [
+    {box: 'b1', frame: 10},
+    {box: 'b2', frame: 45},
+  ];
+  const revPinRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      requires: ['clip-edits-1'],
+      bible: revBible,
+      boxes: [
+        {id: 'b1', frames: 56, prompt: 'Alice at cafe.', seed: 1, cut: true, new_scene: true, schedule: {entities: ['e1'], place: 'e3'}},
+        {
+          id: 'b2',
+          frames: 73,
+          exact: true,
+          reverse: true,
+          trim_in: 10,
+          trim_out: 50,
+          prompt: 'Alice reversed trimmed.',
+          seed: 2,
+          cut: true,
+          new_scene: true,
+          schedule: {entities: ['e1'], place: 'e4'},
+        },
+        {id: 'b3', frames: 56, prompt: 'Alice new scene.', seed: 3, cut: true, new_scene: true, memory: 'framepack', schedule: {entities: ['e1'], place: 'e4'}},
+      ],
+    },
+    steps: [{kind: 'box', id: 'b3', number: 3}],
+    box_statuses: {b1: 'outdated', b2: 'done', b3: 'pending'},
+    context_frames: 39,
+  });
+  const revUpstream = revPinRep.warnings.filter((w) => w.kind === 'upstream_prerequisite_missing');
+  assert.deepEqual(revUpstream.map((w) => w.prev_box_id), ['b1']);
+
+  // 4. Freeze clip with residual speed=2.0 and reverse=true must NOT be treated as retimed:
+  //    effective span uses played=56 (not visible=30), so b2@45 remains valid and b1 is NOT needed.
+  const freezeBible = makeBible();
+  freezeBible.entities[0].pictures = [];
+  freezeBible.entities[0].pins = [
+    {box: 'b1', frame: 10},
+    {box: 'b2', frame: 45},
+  ];
+  const freezePinRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      requires: ['clip-edits-1'],
+      bible: freezeBible,
+      boxes: [
+        {id: 'b1', frames: 56, prompt: 'Alice at cafe.', seed: 1, cut: true, new_scene: true, schedule: {entities: ['e1'], place: 'e3'}},
+        {
+          id: 'b2',
+          frames: 56,
+          exact: true,
+          speed: 2.0,
+          reverse: true,
+          freeze: {frame: 0, frames: 30},
+          prompt: 'Alice frozen.',
+          seed: 2,
+          cut: true,
+          new_scene: true,
+          schedule: {entities: ['e1'], place: 'e4'},
+        },
+        {id: 'b3', frames: 56, prompt: 'Alice new scene.', seed: 3, cut: true, new_scene: true, memory: 'framepack', schedule: {entities: ['e1'], place: 'e4'}},
+      ],
+    },
+    steps: [{kind: 'box', id: 'b3', number: 3}],
+    box_statuses: {b1: 'outdated', b2: 'done', b3: 'pending'},
+    context_frames: 39,
+  });
+  const freezeUpstream = freezePinRep.warnings.filter((w) => w.kind === 'upstream_prerequisite_missing');
+  assert.deepEqual(freezeUpstream.map((w) => w.prev_box_id), []);
+
+  // 5. Multi-track (timeline-tracks-1) retimed slow-mo explicit pin + reversed trimmed continuation parity
+  const multiTrackRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      requires: ['timeline-tracks-1', 'clip-edits-1'],
+      tracks: [{id: 'v1', type: 'video'}, {id: 'v2', type: 'video'}],
+      boxes: [
+        {id: 'v1_a', track: 'v1', start: 0, frames: 41, exact: true, speed: 0.5, prompt: 'V1 slow-mo.', seed: 1, cut: true, new_scene: true},
+        {id: 'v1_b', track: 'v1', start: 82, frames: 73, exact: true, reverse: true, trim_in: 10, trim_out: 70, prompt: 'V1 rev trimmed.', seed: 2, cut: true, new_scene: true},
+        {
+          id: 'v1_c',
+          track: 'v1',
+          start: 142,
+          frames: 51,
+          prompt: 'V1 continuation with slow-mo pin.',
+          seed: 3,
+          cut: false,
+          memory: 'framepack',
+          memories: [{box: 'v1_a', frame: 60}],
+        },
+      ],
+    },
+    steps: [{kind: 'box', id: 'v1_c', number: 3}],
+    box_statuses: {v1_a: 'outdated', v1_b: 'done', v1_c: 'pending'},
+    context_frames: 39,
+  });
+  const multiUpstream = multiTrackRep.warnings.filter((w) => w.kind === 'upstream_prerequisite_missing');
+  assert.deepEqual(multiUpstream.map((w) => w.prev_box_id), ['v1_a']);
+});
+
 test('1:1 cross-language parity for multi-track out-of-order looks, pins, and late V2 box[0]', () => {
   // 1. Late V2 clip stored at boxes[0] with V2 looks & pins must NOT drop earlier V1 cast/place history
   //    in either framepack or cast mode, and must never leak V2 dependencies onto V1.
