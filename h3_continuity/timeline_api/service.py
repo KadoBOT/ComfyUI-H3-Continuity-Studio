@@ -512,6 +512,24 @@ class TimelineAPI:
         field = "id" if body["kind"] == "box" else "before"
         target = next((item for item in targets if item[field] == body["box"]),None)
         if target is None: raise APIError("invalid_selection","Selected unit no longer exists.",status=409)
+        box_for_lock = next(
+            (b for b in authored["timeline"].get("boxes", []) if isinstance(b, dict) and b.get("id") == body["box"]),
+            None,
+        )
+        if isinstance(box_for_lock, dict) and tracks.is_track_locked(authored["timeline"], box_for_lock.get("track")):
+            tid = box_for_lock.get("track")
+            track_obj = next(
+                (t for t in (authored["timeline"].get("tracks") or ()) if isinstance(t, dict) and t.get("id") == tid),
+                None,
+            )
+            track_name = (track_obj.get("name") if isinstance(track_obj, dict) else None) or tid
+            raise APIError(
+                "track_locked",
+                f"Track '{track_name}' ({tid}) is locked and its takes cannot be switched. Unlock it first.",
+                status=409,
+                path="/timeline/boxes" if body["kind"] == "box" else "/timeline/bridges",
+                details={"track_id": tid, "track_name": track_name},
+            )
         target["seed"] = chosen["seed"]
         profile = self.profiles.get(project["profile"],project["profile_sha256"])
         prepared = self._prepare(profile,project["sequence"],authored)

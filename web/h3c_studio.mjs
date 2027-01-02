@@ -1,23 +1,24 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=16b364896c84';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f5e913307a62';
 import {LibraryManager} from './h3c_library_manager.mjs?v=e1098027acee';
-import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=58bb97fd3b3e';
+import {MediaPoolDrawer} from './h3c_media_pool.mjs?v=544ff63d433f';
+import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=e058216f882d';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, normalizeRenderFailure, progressText, watchStatus } from './h3c_render_watch.mjs?v=c53d8b491e31';
 import { isBatchActive, isBatchFailed, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=cc460a3635f8';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=6f69e25a0e0c';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=376e94c0f4d8';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=6a1305b8bd3d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
-import { addBox, clampMarkers, clipAudioPitchPreserve, clipCropX, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, setClipCropX, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=fd59ea4524fd';
-import { addPictures } from './h3c_pictures.mjs?v=5040eecb042d';
-import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
+import { addBox, clampMarkers, clipAudioPitchPreserve, clipCropX, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, setClipCropX, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=534d21081bc4';
+import { addPictures } from './h3c_pictures.mjs?v=661a36d9034e';
+import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=a97611be2eed';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=443ff69e8c20';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=c65b346872e5';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=9a57fcbc708d';
 import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=19b6361a6830';
 import {
   ComparePlayer,
@@ -25,7 +26,7 @@ import {
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=1e379e8ffb74';
+} from './h3c_compare_player.mjs?v=dd338bf25c82';
 import {historyShortcut} from './h3c_history.mjs?v=1a2630e754ae';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -35,18 +36,18 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {StageTransport} from './h3c_transport.mjs?v=01699f01ec91';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b919f3443a83';
+import {StageTransport} from './h3c_transport.mjs?v=b5b8b8a3e344';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=02c0949b20ad';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d3da7e713b25';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=56fe02163cae';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=3466bce79630';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=62d8e7d82f9f';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=58c242db4b9f';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=b5603ae80426';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=e1c6e0359be6';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a457a9c79b95';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=5bf217d08684';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=4f2528322f5b';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=071922b4d80f';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=10d7290c1a4a';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=1170ca76a89b';
 import {
   KEYMAP_PRESETS,
   SHORTCUT_MODE_OPTIONS,
@@ -359,13 +360,18 @@ const CSS = `
 .h3cx-slot { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .h3cx-grow { flex: 1 1 auto; }
 .h3cx-progress { color: #aab1bd; white-space: nowrap; }
-.h3cx-main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: var(--h3cx-lib) minmax(0, 1fr) var(--h3cx-insp); position: relative;
-  --h3cx-lib-min: 256px; --h3cx-insp-min: 346px;
+.h3cx-main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: var(--h3cx-pool) var(--h3cx-lib) minmax(0, 1fr) var(--h3cx-insp); position: relative;
+  --h3cx-pool-min: 272px; --h3cx-lib-min: 256px; --h3cx-insp-min: 346px;
+  --h3cx-pool: clamp(var(--h3cx-pool-min), var(--h3cx-pool-w, var(--h3cx-pool-min)), 40vw);
   --h3cx-lib: clamp(var(--h3cx-lib-min), var(--h3cx-lib-w, var(--h3cx-lib-min)), 40vw);
   --h3cx-insp: clamp(var(--h3cx-insp-min), var(--h3cx-insp-w, var(--h3cx-insp-min)), 40vw); }
-.h3cx-references-hidden .h3cx-main { grid-template-columns:minmax(0,1fr) var(--h3cx-insp); }
-.h3cx-inspector-hidden .h3cx-main { grid-template-columns:var(--h3cx-lib) minmax(0,1fr); }
-.h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
+.h3cx-media-pool-hidden .h3cx-main { grid-template-columns:var(--h3cx-lib) minmax(0,1fr) var(--h3cx-insp); }
+.h3cx-references-hidden .h3cx-main { grid-template-columns:var(--h3cx-pool) minmax(0,1fr) var(--h3cx-insp); }
+.h3cx-inspector-hidden .h3cx-main { grid-template-columns:var(--h3cx-pool) var(--h3cx-lib) minmax(0,1fr); }
+.h3cx-media-pool-hidden.h3cx-references-hidden .h3cx-main { grid-template-columns:minmax(0,1fr) var(--h3cx-insp); }
+.h3cx-media-pool-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:var(--h3cx-lib) minmax(0,1fr); }
+.h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:var(--h3cx-pool) minmax(0,1fr); }
+.h3cx-media-pool-hidden.h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
 .h3cx-sidebar-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; flex-shrink:0; }
 .h3cx-sidebar-head > .h3cx-title { min-width:0; }
 .h3cx-studio .h3cx-sidebar-close { flex:0 0 auto; min-width:26px; min-height:26px; padding:3px !important; }
@@ -818,13 +824,16 @@ const CSS = `
 .h3cx-size-match-actions { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .h3cx-track-toolbar .h3cx-slot { flex-wrap:wrap; }
 .h3cx-pane-toggles { display:inline-flex; align-items:center; gap:2px; padding-left:6px; border-left:1px solid #2c313c; flex-shrink:0; }
-.h3cx-library-toggle, .h3cx-timeline-toggle, .h3cx-inspector-toggle { display:inline-flex; }
+.h3cx-media-pool-toggle, .h3cx-library-toggle, .h3cx-timeline-toggle, .h3cx-inspector-toggle { display:inline-flex; }
 .h3cx-split { position:absolute; z-index:4; background:transparent; touch-action:none; }
 .h3cx-split:hover, .h3cx-split:focus-visible, .h3cx-split.h3cx-dragging { background:#729cdd88; }
 .h3cx-split:focus-visible { outline:var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset:var(--h3c-focus-offset-inset); }
 .h3cx-split-v { top:0; bottom:0; width:7px; cursor:col-resize; }
-.h3cx-split-lib { left:calc(var(--h3cx-lib) - 4px); }
+.h3cx-split-pool { left:calc(var(--h3cx-pool) - 4px); }
+.h3cx-split-lib { left:calc(var(--h3cx-pool) + var(--h3cx-lib) - 4px); }
+.h3cx-media-pool-hidden .h3cx-split-lib { left:calc(var(--h3cx-lib) - 4px); }
 .h3cx-split-insp { right:calc(var(--h3cx-insp) - 3px); }
+.h3cx-media-pool-hidden .h3cx-split-pool { display:none; }
 .h3cx-references-hidden .h3cx-split-lib { display:none; }
 .h3cx-inspector-hidden .h3cx-split-insp { display:none; }
 .h3cx-split-h { flex:0 0 6px; position:relative; margin:-3px 0; z-index:4; cursor:row-resize; }
@@ -923,10 +932,12 @@ const CSS = `
  .h3cx-track-toolbar .h3cti-bar.is-compact .h3cti-search-wrap { min-width:108px; width:116px; flex:1 1 116px; }
 }
 @media(max-width:899px) {
- .h3cx-main, .h3cx-references-hidden .h3cx-main, .h3cx-inspector-hidden .h3cx-main, .h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
+ .h3cx-main, .h3cx-media-pool-hidden .h3cx-main, .h3cx-references-hidden .h3cx-main, .h3cx-inspector-hidden .h3cx-main, .h3cx-media-pool-hidden.h3cx-references-hidden .h3cx-main, .h3cx-media-pool-hidden.h3cx-inspector-hidden .h3cx-main, .h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main, .h3cx-media-pool-hidden.h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
  .h3cx-split-v { display:none; }
  .h3cx-inspector { display:none; }
  .h3cx-inspector-open .h3cx-inspector { display:flex; position:absolute; inset:0 0 0 auto; width:min(346px,100%); z-index:3; box-shadow:-8px 0 24px #0008; }
+ .h3cx-media-pool { display:none; }
+ .h3cx-media-pool-open .h3cx-media-pool { display:flex; position:absolute; inset:0 auto 0 0; width:min(300px,100%); z-index:3; box-shadow:8px 0 24px #0008; }
  .h3cx-library { display:none; }
  .h3cx-library-open .h3cx-library { display:block; position:absolute; inset:0 auto 0 0; width:256px; z-index:2; box-shadow:8px 0 24px #0008; }
  .h3cx-bar { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
@@ -2379,6 +2390,9 @@ export class Studio {
     const shortcutsLabel = shortcutsButtonLabel(this.shortcutPrefs ?? this.shortcutMode());
     this.shortcutsButton = button('Keyboard shortcuts', shortcutsLabel, () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
     this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
+    this.mediaPoolVisible = Boolean(this.layout?.mediaPoolOpen);
+    this.mediaPoolToggle = button('Media Pool', 'Show or hide Media Pool drawer', () => this.setMediaPoolVisible(!this.mediaPoolVisible, { user: true }), 'h3cx-media-pool-toggle');
+    this.mediaPoolToggle.setAttribute('aria-controls', 'h3cx-media-pool');
     this.referencesVisible = false;
     this._referencesUserToggled = false;
     this.libraryToggle = button('Slots', 'Show or hide Slots sidebar', () => this.setReferencesVisible(!this.referencesVisible, { user: true }), 'h3cx-library-toggle');
@@ -2445,10 +2459,10 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.genHistoryToggle,'takes','Generation History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.genHistoryToggle,'takes','Generation History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.mediaPoolToggle,'folder','Toggle Media Pool drawer'],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.shortcutsButton, this.downloadVideo);
-    this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle, this.genHistoryToggle);
+    this.paneToggles.append(this.mediaPoolToggle, this.libraryToggle, this.timelineToggle, this.inspectorToggle, this.genHistoryToggle);
     bar.append(close, this.nameEl, this.workspaceNav, this.toolsMenuWrap, this.summarySlot, this.savedSlot,
       el('span', 'h3cx-grow'), this.projectActions, this.paneToggles);
     this.bar = bar;
@@ -3490,7 +3504,8 @@ export class Studio {
     const center = this.center = el('section', 'h3cx-center');
     center.append(player, this.focus, this.storyboardHost);
     const main = this.main = el('div', 'h3cx-main');
-    main.append(this.library, center, this.inspector);
+    this.mediaPoolDrawer = new MediaPoolDrawer(this);
+    main.append(this.mediaPoolDrawer.root, this.library, center, this.inspector);
     this.mobileMore = el('section', 'h3cx-mobile-more');
     this.mobileMore.setAttribute('aria-label', 'More Studio tools');
     this.mobileMore.append(el('h2', 'h3cx-title', 'Studio tools'));
@@ -3571,7 +3586,7 @@ export class Studio {
     toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.assistantsMenuWrap, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.storyboardTrackBtn, this.expandTrackBtn);
     this.track.append(toolbar, this.transport.root);
     this._splitters = [];
-    main.append(this.splitter('lib', 'v', 'Slots width'), this.splitter('insp', 'v', 'Inspector width'));
+    main.append(this.splitter('pool', 'v', 'Media Pool width'), this.splitter('lib', 'v', 'Slots width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
     this.buildLivePip();
     this.toasts = el('div', 'h3cx-toasts');
@@ -3609,6 +3624,7 @@ export class Studio {
     this.libraryPage = 'references';
     this.focusPage = null;
     this.page = 'box';
+    this.setMediaPoolVisible(this.mediaPoolVisible);
     this.setReferencesVisible(this.referencesVisible);
     this.setInspectorVisible(this.inspectorVisible);
     if (typeof ResizeObserver === 'function') {
@@ -3641,6 +3657,8 @@ export class Studio {
     const expanded = Boolean(saved.expanded);
     const minimized = !expanded && Boolean(saved.minimized);
     return {
+      pool: number(saved.pool, 0, 4000),
+      mediaPoolOpen: Boolean(saved.mediaPoolOpen),
       lib: number(saved.lib, 0, 4000),
       insp: number(saved.insp, 0, 4000),
       track: number(saved.track, TRACK_MIN, 4000),
@@ -3741,7 +3759,7 @@ export class Studio {
     const h = typeof innerHeight === 'number' && Number.isFinite(innerHeight) ? innerHeight : 900;
     const w = typeof innerWidth === 'number' && Number.isFinite(innerWidth) ? innerWidth : 1440;
     if (name === 'track') return {min: TRACK_MIN, max: Math.max(TRACK_MIN, h * .6)};
-    const min = name === 'lib' ? (narrow ? 220 : 256) : (narrow ? 310 : 346);
+    const min = name === 'pool' ? (narrow ? 240 : 272) : name === 'lib' ? (narrow ? 220 : 256) : (narrow ? 310 : 346);
     return {min, max: Math.max(min, w * .4)};
   }
 
@@ -3752,7 +3770,7 @@ export class Studio {
   applyLayout() {
     this._stageMaskLayoutDirty = true;
     const style = this.root.style;
-    for (const [name, prop] of [['lib', '--h3cx-lib-w'], ['insp', '--h3cx-insp-w'], ['track', '--h3cx-track-h']]) {
+    for (const [name, prop] of [['pool', '--h3cx-pool-w'], ['lib', '--h3cx-lib-w'], ['insp', '--h3cx-insp-w'], ['track', '--h3cx-track-h']]) {
       if (this.layout[name] == null) style.removeProperty(prop);
       else style.setProperty(prop, `${this.layout[name]}px`);
     }
@@ -3950,10 +3968,10 @@ export class Studio {
   splitter(name, axis, label) {
     const node = el('div', `h3cx-split h3cx-split-${axis} h3cx-split-${name}`);
     node.title = `${label} — drag, or use the arrow keys · double-click to reset`;
-    // Dragging right grows References and shrinks the Inspector; dragging up grows the Timeline.
-    const sign = name === 'lib' ? 1 : -1;
+    // Dragging right grows Media Pool / References and shrinks the Inspector; dragging up grows the Timeline.
+    const sign = (name === 'lib' || name === 'pool') ? 1 : -1;
     const size = () => {
-      const target = name === 'track' ? this.track : name === 'lib' ? this.library : this.inspector;
+      const target = name === 'track' ? this.track : name === 'pool' ? this.mediaPoolDrawer?.root : name === 'lib' ? this.library : this.inspector;
       const rect = target?.getBoundingClientRect?.();
       const measured = rect ? (axis === 'v' ? rect.width : rect.height) : 0;
       return Number.isFinite(measured) && measured > 0 ? measured : this.paneLimits(name).min;
@@ -3971,8 +3989,8 @@ export class Studio {
       getValue: () => this.layout[name] ?? size(),
       formatValueText: (value) => `${value} px`,
       step: 24,
-      growKey: name === 'lib' ? 'ArrowRight' : name === 'insp' ? 'ArrowLeft' : 'ArrowUp',
-      shrinkKey: name === 'lib' ? 'ArrowLeft' : name === 'insp' ? 'ArrowRight' : 'ArrowDown',
+      growKey: (name === 'lib' || name === 'pool') ? 'ArrowRight' : name === 'insp' ? 'ArrowLeft' : 'ArrowUp',
+      shrinkKey: (name === 'lib' || name === 'pool') ? 'ArrowLeft' : name === 'insp' ? 'ArrowRight' : 'ArrowDown',
       onStep: (next) => set(next),
       onKeyChange: () => this.saveLayout(),
     });
@@ -5550,6 +5568,11 @@ export class Studio {
     this._hideStageMaskPreview?.();
     this.setScreen();
     this.storyboardView?.resetForProject?.();
+    const nextProjectId = this._currentProjectId?.(host) || null;
+    this.mediaPoolDrawer?.resetForProject?.(nextProjectId);
+    if (this.mediaPoolVisible && this.mediaPoolDrawer && !this.mediaPoolDrawer.root?.hidden) {
+      void this.mediaPoolDrawer.load({ projectId: nextProjectId, sync: true });
+    }
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
     this.pinNote.textContent = '';
@@ -6087,7 +6110,7 @@ export class Studio {
             try {
               const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                 host.projectStore.loadCheckpoint(cp.id),
-                import('./h3c_checkpoint_diff.mjs?v=b1f489e69be0'),
+                import('./h3c_checkpoint_diff.mjs?v=e3345b68fa4d'),
               ]);
               if (!loaded) throw new Error('Checkpoint not found.');
               return {loaded, openCheckpointDiffModal};
@@ -6186,7 +6209,7 @@ export class Studio {
           const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
             try {
               const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
-                import('./h3c_checkpoint_diff.mjs?v=b1f489e69be0'),
+                import('./h3c_checkpoint_diff.mjs?v=e3345b68fa4d'),
                 file.text(),
               ]);
               const extracted = extractTimelinePayload(rawText);
@@ -6452,6 +6475,9 @@ export class Studio {
     this.patchInspector?.invalidateStillProbe?.({rerender: false});
     if (host?.refreshTextAiStatus && !host.aiSettingsChecked?.()) {
       host.refreshTextAiStatus();
+    }
+    if (this.mediaPoolVisible) {
+      void this.mediaPoolDrawer?.load?.({ projectId: this._currentProjectId(host), sync: true });
     }
     this.refresh();
     if (opening) {
@@ -6856,10 +6882,34 @@ export class Studio {
   syncPaneVisibility() {
     this._stageMaskLayoutDirty = true;
     const mobile = Boolean(this.mobileMedia?.matches);
+    if (this.mediaPoolDrawer?.root) this.mediaPoolDrawer.root.hidden = !this.mediaPoolVisible;
     if (this.library) this.library.hidden = !this.referencesVisible && !mobile;
     if (this.inspector) this.inspector.hidden = !this.inspectorVisible && !mobile;
+    this.root?.classList.toggle('h3cx-media-pool-hidden', !this.mediaPoolVisible);
     this.root?.classList.toggle('h3cx-references-hidden', !this.referencesVisible);
     this.root?.classList.toggle('h3cx-inspector-hidden', !this.inspectorVisible);
+  }
+
+  setMediaPoolVisible(visible, { user = false } = {}) {
+    const next = Boolean(visible);
+    this.mediaPoolVisible = next;
+    if (this.layout) {
+      this.layout.mediaPoolOpen = next;
+      if (user) this.saveLayout();
+    }
+    this.syncPaneVisibility();
+    this.root?.classList.toggle('h3cx-media-pool-open', next);
+    if (this.mediaPoolToggle) {
+      this.mediaPoolToggle.setAttribute('aria-expanded', String(next));
+      this.mediaPoolToggle.setAttribute('aria-pressed', String(next));
+    }
+    if (next && (innerWidth < 900 || this.mobileMedia?.matches)) {
+      if (this.referencesVisible) this.setReferencesVisible(false);
+      if (this.inspectorVisible) this.setInspectorVisible(false);
+    }
+    if (next && this.host) {
+      void this.mediaPoolDrawer?.load?.({ projectId: this._currentProjectId(this.host), sync: true });
+    }
   }
 
   setReferencesVisible(visible, { user = false } = {}) {
@@ -8042,7 +8092,7 @@ export class Studio {
       this.showErrorNotice?.(msg);
     };
     try {
-      const { openCheckpointDiffModal, pickAndCompareSnapshotFile } = await import('./h3c_checkpoint_diff.mjs?v=b1f489e69be0');
+      const { openCheckpointDiffModal, pickAndCompareSnapshotFile } = await import('./h3c_checkpoint_diff.mjs?v=e3345b68fa4d');
       if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return null;
       let targetId = checkpointId;
       let targetCp = null;
@@ -10654,6 +10704,7 @@ export class Studio {
     host.editor?.stillBatch?.render?.();
     host.editor?.syncInspectorTabCapabilities?.();
     host.editor?.syncStillsToggle?.();
+    if (this.mediaPoolVisible) this.mediaPoolDrawer?.refreshUsage?.();
     const full = host.editor.fullLink.hidden ? null : host.editor.fullLink.getAttribute('href');
     const partial = full ? host.editor.partialVideo : null;
     const soFar = full ? host.editor.previewVideo : null;

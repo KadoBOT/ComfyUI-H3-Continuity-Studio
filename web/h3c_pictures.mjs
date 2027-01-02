@@ -1,7 +1,7 @@
 // Studio pictures: files uploaded into the Timeline itself, in slots numbered after the node's 16 wired inputs,
 // with no last slot. Every picture list shows them through the host's connected(), and the node loads them with
 // ComfyUI's Load Image.
-import * as model from './h3c_timeline_model.mjs?v=fd59ea4524fd';
+import * as model from './h3c_timeline_model.mjs?v=534d21081bc4';
 import { openImageLightbox } from './h3c_reference_pictures.mjs?v=58ce7a10ba9e';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=16b364896c84';
 
@@ -167,6 +167,46 @@ export class PicturesPanel {
     this.busy = false;
     this.note = '';
     this.problem = false;
+    this.root.addEventListener('dragover', (event) => {
+      if (this.busy || (this.editor?.readOnly?.length ?? 0) > 0) return;
+      const types = Array.from(event.dataTransfer?.types ?? []);
+      if (!types.includes('application/x-h3c-media-pool-asset')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    });
+    this.root.addEventListener('drop', (event) => {
+      if (this.busy || (this.editor?.readOnly?.length ?? 0) > 0) return;
+      const raw = event.dataTransfer?.getData?.('application/x-h3c-media-pool-asset');
+      if (!raw) return;
+      let asset = null;
+      try { asset = JSON.parse(raw); } catch { asset = null; }
+      if (!asset || (asset.kind !== 'still' && asset.kind !== 'cast')) return;
+      const filename = String(asset.file?.filename ?? '').trim();
+      if (!filename) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.editor.host?.undoStep?.();
+      const [slot] = addPictures(this.state, [{
+        file: {
+          filename,
+          subfolder: String(asset.file?.subfolder ?? ''),
+          type: String(asset.file?.type ?? 'input'),
+        },
+      }]);
+      if (slot) {
+        const pic = this.state.pictures?.find((item) => item.slot === slot);
+        if (pic) {
+          if (asset.label) pic.title = String(asset.label);
+          if (asset.kind === 'cast' && asset.meta?.cast_id) pic.cast_asset_id = String(asset.meta.cast_id);
+        }
+      }
+      this.note = slot ? `Added to @${slot}.` : '';
+      this.problem = false;
+      this.editor.commit();
+      this.editor.host?.undoStep?.();
+      this.editor.renderRefmods();
+    });
   }
 
   get state() { return this.editor.state; }
