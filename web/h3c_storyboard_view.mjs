@@ -19,8 +19,8 @@ import {
 } from './h3c_partial_video.mjs?v=b37ba4844024';
 import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=57ebc74834cd';
-import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=6c7857e722ab';
-import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=f4ca2aa99048';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=17cbceb7be9c';
+import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=8d78ec9118d3';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 
