@@ -1,6 +1,6 @@
 // Per-clip primary color grading, 3D LUT picker, and sequence Look LUT inspector panel.
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import * as model from './h3c_timeline_model.mjs?v=515faf85b279';
+import * as model from './h3c_timeline_model.mjs?v=7b0681b2664b';
 import {
   DEFAULT_COLOR_GRADE,
   COLOR_GRADE_SCALAR_RANGES,
@@ -9,7 +9,7 @@ import {
   isColorGradeActive,
   normalizeLookLut,
   isLookLutActive,
-} from './h3c_color_grade.mjs?v=d78c37bd4682';
+} from './h3c_color_grade.mjs?v=97d2bdafdae5';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 
@@ -100,6 +100,8 @@ export class ColorInspector {
     this._rgbOutputs = {};
     this._rgbResetButtons = {};
     this._locked = false;
+    this._dragSnapshotActive = false;
+    this._lastSelectedClipId = null;
 
     this._buildDom();
   }
@@ -275,7 +277,10 @@ export class ColorInspector {
     this.refreshLutsButton = el('button', 'h3cc-btn h3cc-rgb-reset', 'Refresh');
     this.refreshLutsButton.type = 'button';
     this.refreshLutsButton.title = 'Rescan the LUT directory for .cube files';
-    this.refreshLutsButton.addEventListener('click', () => { void this.loadLuts({ force: true }); });
+    this.refreshLutsButton.addEventListener('click', () => {
+      void this.loadLuts({ force: true });
+      this._notifyLutsRefreshed();
+    });
     lutHead.append(this.refreshLutsButton);
     lutSection.append(lutHead);
 
@@ -502,10 +507,10 @@ export class ColorInspector {
     const sel = this._selectedClip();
     if (!sel) return false;
     if (this.editor?.guardTrackLock && !this.editor.guardTrackLock(sel.clip)) return false;
+    this._dragSnapshotActive = false;
     this.editor?.host?.undoStep?.();
     model.resetClipColorGrade(this.editor.state, sel.index);
-    const neutral = { ...DEFAULT_COLOR_GRADE };
-    this._notifyLiveGrade(sel.clip.id, neutral);
+    this._notifyLiveGrade(sel.clip.id, null);
     this.editor?.commit?.(false);
     this.editor?.host?.undoStep?.();
     this.render({ locked: this._locked });
@@ -517,10 +522,18 @@ export class ColorInspector {
     const sel = this._selectedClip();
     if (!sel) return false;
     if (this.editor?.guardTrackLock && !this.editor.guardTrackLock(sel.clip)) return false;
-    if (commit) this.editor?.host?.undoStep?.();
+    if (!commit) {
+      if (!this._dragSnapshotActive) {
+        this.editor?.host?.undoStep?.();
+        this._dragSnapshotActive = true;
+      }
+    } else if (!this._dragSnapshotActive) {
+      this.editor?.host?.undoStep?.();
+    }
     const updated = model.setClipColorGrade(this.editor.state, sel.index, patch);
     this._notifyLiveGrade(sel.clip.id, updated);
     if (commit) {
+      this._dragSnapshotActive = false;
       this.editor?.commit?.(false);
       this.editor?.host?.undoStep?.();
       this.render({ locked: this._locked });
@@ -533,15 +546,30 @@ export class ColorInspector {
   _applyLookLut(patch, { commit = false } = {}) {
     if (this._locked) return false;
     if (!this.editor?.state) return false;
-    if (commit) this.editor?.host?.undoStep?.();
+    if (!commit) {
+      if (!this._dragSnapshotActive) {
+        this.editor?.host?.undoStep?.();
+        this._dragSnapshotActive = true;
+      }
+    } else if (!this._dragSnapshotActive) {
+      this.editor?.host?.undoStep?.();
+    }
     const updated = model.setSequenceLookLut(this.editor.state, patch);
     this._notifyLiveLookLut(updated);
     if (commit) {
+      this._dragSnapshotActive = false;
       this.editor?.commit?.(false);
       this.editor?.host?.undoStep?.();
       this.render({ locked: this._locked });
     }
     return true;
+  }
+
+  _notifyLutsRefreshed() {
+    this.editor?.host?.onLutsRefreshed?.();
+    if (typeof CustomEvent === 'function' && this.editor?.root?.dispatchEvent) {
+      this.editor.root.dispatchEvent(new CustomEvent('h3c-luts-refreshed', { bubbles: true }));
+    }
   }
 
   _notifyLiveGrade(clipId, grade) {
@@ -581,6 +609,11 @@ export class ColorInspector {
   render({ locked = false } = {}) {
     this._locked = Boolean(locked);
     const sel = this._selectedClip();
+    const selId = sel?.clip?.id ?? null;
+    if (selId !== this._lastSelectedClipId) {
+      this._dragSnapshotActive = false;
+      this._lastSelectedClipId = selId;
+    }
     const grade = sel ? model.clipColorGrade(this.editor.state, sel.index) : { ...DEFAULT_COLOR_GRADE };
     const look = normalizeLookLut(this.editor?.state?.look_lut);
     const disabled = this._locked || !sel;

@@ -9,6 +9,8 @@ import {
   isLookLutActive,
   parseCubeLut,
   buildCssFilterFallback,
+  validateLutName,
+  WebGL2ColorGradeRenderer,
 } from '../../web/h3c_color_grade.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 
@@ -107,4 +109,84 @@ test('timeline model round-trips color_grade and look_lut cleanly', () => {
 
   model.resetClipColorGrade(reparsed, 0);
   assert.equal(isColorGradeActive(model.clipColorGrade(reparsed, 0)), false);
+});
+
+test('validateLutName rejects colons and control characters', () => {
+  assert.equal(validateLutName('C:evil.cube'), null);
+  assert.equal(validateLutName('foo.cube:stream'), null);
+  assert.equal(validateLutName('foo\n.cube'), null);
+  assert.equal(validateLutName('foo\r.cube'), null);
+  assert.equal(validateLutName('foo\t.cube'), null);
+  assert.equal(validateLutName('valid_look-01.cube'), 'valid_look-01.cube');
+});
+
+test('WebGL2ColorGradeRenderer handles webglcontextlost and webglcontextrestored cleanly', () => {
+  const listeners = new Map();
+  let contextLost = false;
+  const fakeGl = {
+    VERTEX_SHADER: 1,
+    FRAGMENT_SHADER: 2,
+    COMPILE_STATUS: 3,
+    LINK_STATUS: 4,
+    TEXTURE_2D: 5,
+    TEXTURE_3D: 6,
+    TEXTURE_WRAP_S: 7,
+    TEXTURE_WRAP_T: 8,
+    TEXTURE_WRAP_R: 9,
+    TEXTURE_MIN_FILTER: 10,
+    TEXTURE_MAG_FILTER: 11,
+    CLAMP_TO_EDGE: 12,
+    LINEAR: 13,
+    RGBA8: 14,
+    RGBA: 15,
+    UNSIGNED_BYTE: 16,
+    isContextLost: () => contextLost,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    getUniformLocation: () => ({}),
+    createTexture: () => ({}),
+    bindTexture: () => {},
+    texParameteri: () => {},
+    texImage3D: () => {},
+    deleteTexture: () => {},
+  };
+  const fakeCanvas = {
+    width: 0,
+    height: 0,
+    getContext: () => fakeGl,
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: (type) => listeners.delete(type),
+  };
+
+  let lostCount = 0;
+  let restoredCount = 0;
+  const renderer = new WebGL2ColorGradeRenderer(fakeCanvas, {
+    onContextLost: () => { lostCount += 1; },
+    onContextRestored: () => { restoredCount += 1; },
+  });
+  assert.equal(renderer.webgl2Available, true);
+
+  let prevented = false;
+  contextLost = true;
+  listeners.get('webglcontextlost')({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(renderer.webgl2Available, false);
+  assert.equal(lostCount, 1);
+  assert.equal(renderer.renderFrame({ videoWidth: 64, videoHeight: 64, readyState: 4 }), false);
+
+  contextLost = false;
+  listeners.get('webglcontextrestored')({});
+  assert.equal(renderer.webgl2Available, true);
+  assert.equal(restoredCount, 1);
+
+  renderer.destroy();
+  assert.equal(listeners.size, 0);
 });

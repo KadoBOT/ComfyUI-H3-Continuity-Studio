@@ -9,14 +9,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=515faf85b279';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=13af3220f150';
+} from './h3c_timeline_model.mjs?v=7b0681b2664b';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=e358213e6fad';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
 import {icon} from './h3c_icons.mjs?v=9c4c93a4ede6';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=557eb81c0f52';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=58afa2937a82';
 import {VideoScopesDrawer} from './h3c_video_scopes.mjs?v=96af25537cd6';
 import {
   VIEWER_ZOOM_MIN,
@@ -38,7 +38,7 @@ import {
   parseCubeLut,
   buildCssFilterFallback,
   WebGL2ColorGradeRenderer,
-} from './h3c_color_grade.mjs?v=d78c37bd4682';
+} from './h3c_color_grade.mjs?v=97d2bdafdae5';
 
 export {
   VIEWER_ZOOM_MIN,
@@ -1924,7 +1924,11 @@ export class SequencePlayer {
     this._gradeCanvas.className = 'h3csp-grade-canvas';
     this._gradeCanvas.hidden = true;
     this._gradeCanvas.setAttribute('aria-hidden', 'true');
-    this._gradeRenderer = new WebGL2ColorGradeRenderer(this._gradeCanvas);
+    this._gradeRenderer = new WebGL2ColorGradeRenderer(this._gradeCanvas, {
+      onContextLost: () => this.renderColorGradeFrame(),
+      onContextRestored: () => this.renderColorGradeFrame(),
+    });
+    this._lutFailedAt = new Map();
     this._gapOverlay = document.createElement('div');
     this._gapOverlay.className = 'h3csp-gap-overlay';
     this._gapOverlay.hidden = true;
@@ -3956,6 +3960,10 @@ export class SequencePlayer {
 
   updatePlaylist(nextPlaylist) {
     if (!nextPlaylist || this._destroyed) return;
+    // Authoritative playlist updates (commit, undo/redo, checkpoint restore, project switch, MCP sync)
+    // supersede any transient live-drag overrides.
+    this._gradeOverrides.clear();
+    this._lookLutOverride = undefined;
     // Always sync non-destructive color grades / look_lut without reloading video slots.
     if (this.playlist && nextPlaylist.key === this.playlist.key) {
       this.playlist.lookLut = nextPlaylist.lookLut ?? null;
@@ -4205,7 +4213,13 @@ export class SequencePlayer {
     const label = seg.kind === 'bridge'
       ? `Bridge ${seg.clipNumber ?? ''}`.trim()
       : `Clip ${seg.clipNumber ?? 1}/${totalBoxes || 1}`;
-    return [{ id: 'active', slot: 'a', label, video }];
+    const gradedCanvas = (
+      this._gradeCanvas
+      && !this._gradeCanvas.hidden
+      && Number(this._gradeCanvas.width) > 0
+      && Number(this._gradeCanvas.height) > 0
+    ) ? this._gradeCanvas : null;
+    return [{ id: 'active', slot: 'a', label, video: gradedCanvas || video }];
   }
 
   get viewerZoom() { return this._viewportController?.viewerZoom ?? 'fit'; }
@@ -4268,17 +4282,36 @@ export class SequencePlayer {
 
   setSegmentGrade(boxId, grade) {
     if (!boxId || this._destroyed) return;
-    const norm = normalizeColorGrade(grade);
-    if (!norm) this._gradeOverrides.delete(boxId);
-    else this._gradeOverrides.set(boxId, norm);
-    if (norm?.lut_name) this._ensureLutLoaded(norm.lut_name);
+    if (grade == null) {
+      this._gradeOverrides.delete(boxId);
+    } else {
+      const norm = normalizeColorGrade(grade);
+      if (!norm) this._gradeOverrides.delete(boxId);
+      else this._gradeOverrides.set(boxId, norm);
+      if (norm?.lut_name) this._ensureLutLoaded(norm.lut_name);
+    }
     this.renderColorGradeFrame();
   }
 
   setLookLut(lookLut) {
     if (this._destroyed) return;
-    this._lookLutOverride = normalizeLookLut(lookLut);
+    this._lookLutOverride = lookLut === undefined ? undefined : normalizeLookLut(lookLut);
     if (this._lookLutOverride?.lut_name) this._ensureLutLoaded(this._lookLutOverride.lut_name);
+    this.renderColorGradeFrame();
+  }
+
+  clearGradeOverrides() {
+    if (this._destroyed) return;
+    this._gradeOverrides.clear();
+    this._lookLutOverride = undefined;
+    this.renderColorGradeFrame();
+  }
+
+  invalidateLutCache() {
+    if (this._destroyed) return;
+    this._lutCache.clear();
+    this._lutFailedAt?.clear();
+    this._gradeRenderer?.invalidateLuts?.();
     this.renderColorGradeFrame();
   }
 
@@ -4309,6 +4342,9 @@ export class SequencePlayer {
 
   _ensureLutLoaded(lutName) {
     if (!lutName || this._lutCache.has(lutName) || !this._fetchImpl) return;
+    const failedAt = this._lutFailedAt?.get(lutName);
+    if (failedAt != null && (Date.now() - failedAt) < 5000) return;
+    this._lutFailedAt?.delete(lutName);
     this._lutCache.set(lutName, 'loading');
     const url = `/h3c/api/v1/luts/${encodeURIComponent(lutName)}`;
     Promise.resolve(this._fetchImpl(url))
@@ -4316,19 +4352,25 @@ export class SequencePlayer {
       .then((text) => {
         if (this._destroyed) return;
         if (!text) {
-          this._lutCache.set(lutName, null);
+          this._lutCache.delete(lutName);
+          this._lutFailedAt?.set(lutName, Date.now());
           return;
         }
         try {
           const parsed = parseCubeLut(text, {name: lutName});
+          this._lutFailedAt?.delete(lutName);
           this._lutCache.set(lutName, parsed);
           this.renderColorGradeFrame();
         } catch {
-          this._lutCache.set(lutName, null);
+          this._lutCache.delete(lutName);
+          this._lutFailedAt?.set(lutName, Date.now());
         }
       })
       .catch(() => {
-        if (!this._destroyed) this._lutCache.set(lutName, null);
+        if (!this._destroyed) {
+          this._lutCache.delete(lutName);
+          this._lutFailedAt?.set(lutName, Date.now());
+        }
       });
   }
 
@@ -4375,6 +4417,7 @@ export class SequencePlayer {
       if (rendered) {
         this._gradeCanvas.hidden = false;
         if (active.style) active.style.filter = '';
+        if (this._scopesDrawer?.open) this._scopesDrawer.requestSample?.();
         return;
       }
     }
@@ -4384,6 +4427,7 @@ export class SequencePlayer {
     if (active.style) {
       active.style.filter = gradeActive ? buildCssFilterFallback(grade) : '';
     }
+    if (this._scopesDrawer?.open) this._scopesDrawer.requestSample?.();
   }
 
   destroy() {

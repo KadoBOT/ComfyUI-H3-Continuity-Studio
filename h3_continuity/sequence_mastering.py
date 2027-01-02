@@ -1264,6 +1264,45 @@ def prepare_window_graders(
     )
 
 
+def prepare_track_source_graders(
+    parsed: Any,
+    *,
+    lut_dir: Any = None,
+    lut_interpolation: str = "trilinear",
+) -> dict[str, ClipColorGrader]:
+    """Build per-box `ClipColorGrader`s (primary grade + clip LUT only, without sequence `look_lut`)
+    for grading individual sources prior to multi-source dissolve blending in `track_output.build`."""
+    from . import clip_edits, lut as lut_mod, timeline as rules
+
+    if parsed is None:
+        return {}
+    boxes = getattr(parsed, "boxes", None) or []
+    resolved_dir = lut_mod.resolve_lut_directory(lut_dir)
+    lut_cache: dict[str, Any] = {}
+    out: dict[str, ClipColorGrader] = {}
+    for idx, box in enumerate(boxes):
+        if rules.clip_disabled(parsed, idx):
+            continue
+        grade = rules.clip_color_grade(parsed, idx)
+        if not clip_edits.is_color_grade_active(grade):
+            continue
+        clip_lut = None
+        lut_name = grade.get("lut_name")
+        if isinstance(lut_name, str) and lut_name:
+            if lut_name not in lut_cache:
+                try:
+                    lut_cache[lut_name] = lut_mod.load_lut_from_dir(resolved_dir, lut_name)
+                except (FileNotFoundError, ValueError, OSError):
+                    lut_cache[lut_name] = None
+            clip_lut = lut_cache[lut_name]
+        out[box.id] = ClipColorGrader(
+            primary_grade=grade,
+            clip_lut=clip_lut,
+            lut_interpolation=lut_interpolation,
+        )
+    return out
+
+
 def prepare_track_row_graders(
     folder: str,
     rows: list[dict[str, Any]],

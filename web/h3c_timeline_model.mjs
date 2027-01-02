@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=515faf85b279';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=7b0681b2664b';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=515faf85b279';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=7b0681b2664b';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=84af68d3bbc0';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
@@ -18,7 +18,7 @@ import {
   isColorGradeActive,
   normalizeLookLut,
   isLookLutActive,
-} from './h3c_color_grade.mjs?v=d78c37bd4682';
+} from './h3c_color_grade.mjs?v=97d2bdafdae5';
 export { DEFAULT_COLOR_GRADE, normalizeColorGrade, isColorGradeActive, normalizeLookLut, isLookLutActive };
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;

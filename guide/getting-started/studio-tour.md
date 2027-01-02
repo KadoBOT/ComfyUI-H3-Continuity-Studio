@@ -78,7 +78,7 @@ The Right Inspector follows whatever you select on the Timeline — a **Clip**, 
 [![Clip tab](../assets/screens/clip-prompt.png){ width=240 }](../assets/screens/clip-prompt.png)
 [![Continuity tab](../assets/screens/clip-settings.png){ width=240 }](../assets/screens/clip-settings.png)
 
-When inspecting a **Clip**, four tabs organize its controls:
+When inspecting a **Clip**, five tabs organize its controls:
 
 | Tab | Contents |
 | --- | --- |

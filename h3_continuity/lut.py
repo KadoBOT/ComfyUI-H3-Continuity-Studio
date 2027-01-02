@@ -97,6 +97,7 @@ def parse_cube_lut(
     domain_min: tuple[float, float, float] = (0.0, 0.0, 0.0)
     domain_max: tuple[float, float, float] = (1.0, 1.0, 1.0)
     rows: list[tuple[float, float, float]] = []
+    max_rows_cap = max(max_3d_size * max_3d_size * max_3d_size, max_1d_size)
 
     for line_no, raw_line in enumerate(text.splitlines(), 1):
         # Strip BOM on first line if present
@@ -133,6 +134,7 @@ def parse_cube_lut(
                     f"LUT_1D_SIZE {val} out of supported range [{MIN_LUT_1D_SIZE}, {max_1d_size}]"
                 )
             size_1d = val
+            max_rows_cap = min(max_rows_cap, size_1d)
             continue
         if keyword == "LUT_3D_SIZE":
             if size_3d is not None:
@@ -148,6 +150,7 @@ def parse_cube_lut(
                     f"LUT_3D_SIZE {val} out of supported range [{MIN_LUT_3D_SIZE}, {max_3d_size}]"
                 )
             size_3d = val
+            max_rows_cap = min(max_rows_cap, size_3d * size_3d * size_3d)
             continue
         if keyword == "DOMAIN_MIN":
             domain_min = _parse_triplet(parts[1:], f"DOMAIN_MIN on line {line_no}")
@@ -172,6 +175,8 @@ def parse_cube_lut(
         # Data row: must be exactly 3 finite floats
         if len(parts) != 3:
             raise ValueError(f"Unexpected header or malformed data row on line {line_no}: {line!r}")
+        if len(rows) >= max_rows_cap:
+            raise ValueError(f"LUT data exceeds maximum allowed row count ({max_rows_cap})")
         rows.append(_parse_triplet(parts, f"LUT data row on line {line_no}"))
 
     if size_1d is not None and size_3d is not None:
@@ -301,18 +306,22 @@ def list_luts(lut_dir: str | Path | None = None) -> list[dict[str, Any]]:
         return []
     base = root.resolve()
     items: list[dict[str, Any]] = []
+    seen_resolved: set[Path] = set()
     for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
         if entry.name.startswith(".") or entry.suffix.lower() != ".cube":
             continue
         try:
             resolved = entry.resolve()
             resolved.relative_to(base)
+            if resolved in seen_resolved:
+                continue
             if not resolved.is_file():
                 continue
             stat = resolved.stat()
             if stat.st_size > MAX_LUT_FILE_BYTES:
                 continue
             lut = load_lut_from_dir(base, entry.name)
+            seen_resolved.add(resolved)
             items.append(lut.metadata(size_bytes=stat.st_size))
         except (ValueError, OSError, UnicodeDecodeError):
             continue

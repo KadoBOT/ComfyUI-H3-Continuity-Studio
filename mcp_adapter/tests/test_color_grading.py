@@ -71,6 +71,53 @@ class TestMcpColorGradingTools(unittest.TestCase):
         self.assertEqual(client.calls[1][0], "PUT")
         self.assertEqual(client.calls[1][1], "/h3c/api/v1/projects/proj-1/look-lut")
 
+        # Updating only lut_intensity on managed sequence must NOT send reset=True or wipe lut_name
+        look_patch_res = tools.h3_set_color_grade(
+            target=target,
+            expected_revision={"revision": 3},
+            scope="sequence",
+            lut_intensity=0.35,
+        )
+        self.assertTrue(look_patch_res["ok"])
+        self.assertEqual(client.calls[2][2]["reset"], False)
+        self.assertEqual(client.calls[2][2]["look_lut"], {"lut_intensity": 0.35})
+
+    def test_h3_set_color_grade_native_partial_sequence_and_routes(self):
+        tools, client = _make_tools()
+        meta = getattr(MediaTools.h3_set_color_grade, "_h3c_tool_meta", None)
+        self.assertIsNotNone(meta)
+        self.assertIn("POST /h3c/agent/projects/read", meta["routes"])
+        self.assertIn("POST /h3c/agent/projects/save", meta["routes"])
+
+        import json
+        saved_docs = []
+
+        def _fake_post(path, payload):
+            if path == "/h3c/agent/projects/read":
+                return {
+                    "document_json": json.dumps({
+                        "timeline": {
+                            "version": 1,
+                            "boxes": [{"id": "c1", "frames": 39, "prompt": "Shot"}],
+                            "look_lut": {"lut_name": "film.cube", "lut_intensity": 0.8, "enabled": True},
+                        }
+                    })
+                }
+            saved_docs.append(payload["document"])
+            return {"ok": True}
+
+        tools.post = _fake_post
+        native_target = types.SimpleNamespace(kind="native", wire=lambda: {"kind": "native", "workflow": "wf"})
+        tools.h3_set_color_grade(
+            target=native_target,
+            expected_revision={"revision": 1},
+            scope="sequence",
+            lut_intensity=0.4,
+        )
+        self.assertEqual(saved_docs[0]["timeline"]["look_lut"]["lut_name"], "film.cube")
+        self.assertAlmostEqual(saved_docs[0]["timeline"]["look_lut"]["lut_intensity"], 0.4)
+        self.assertEqual(saved_docs[0]["timeline"]["look_lut"]["enabled"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

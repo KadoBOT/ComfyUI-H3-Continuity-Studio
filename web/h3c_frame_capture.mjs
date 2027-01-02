@@ -10,11 +10,11 @@ import {
   normalizeShortcutMode,
   resolvePrefsInput,
 } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
-import * as model from './h3c_timeline_model.mjs?v=515faf85b279';
+import * as model from './h3c_timeline_model.mjs?v=7b0681b2664b';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=03505096be4a';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=c5d9eb6b0949';
-import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=515faf85b279';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=db0358d865c7';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=de0d9788e840';
+import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=7b0681b2664b';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';

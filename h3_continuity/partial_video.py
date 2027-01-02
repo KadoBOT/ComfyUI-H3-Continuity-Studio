@@ -149,6 +149,9 @@ def _prepare(folder, parsed, manifest, done, soundtrack, *, blend_seams=True):
         )
         if bridge_suppressed:
             items.append(["cut_transition_bridges", bridge_suppressed])
+    cg_fp = sequence_mastering.grade_fingerprint(parsed)
+    if cg_fp:
+        items.append(["color_grade", cg_fp])
     prefix = "smallest-clip-size-1" if blend_seams else "fast-draft-1"
     fingerprint = hashlib.sha1(json.dumps([prefix, items], sort_keys=True).encode("utf-8")).hexdigest()
     return found, source, len(rendered), fingerprint, ""

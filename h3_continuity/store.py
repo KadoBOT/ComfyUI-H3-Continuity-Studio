@@ -110,7 +110,7 @@ BRIDGE_SOUND = "bridge-pushes-soundtrack-1"
 
 
 def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), *, blend_seams=True, loop_trim=False,
-                           cut_transitions=(), delivery_key=None):
+                           cut_transitions=(), delivery_key=None, color_grade_hash=None):
     """Version the ordered delivered videos and their saved audio sources, then those of the spliced `bridges`, then
     the `soundtrack_sources` of the clips the full video plays instead of their audio.
     With `blend_seams=False` (fast draft/preview), omits overlap sidecars and uses a distinct prefix."""
@@ -147,12 +147,14 @@ def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), 
         sources.append(["cut_transitions", list(cut_transitions)])
     if sources and delivery_key:
         sources.append(["delivery", delivery_key])
+    if sources and color_grade_hash:
+        sources.append(["color_grade", color_grade_hash])
     prefix = "smallest-clip-size-1" if blend_seams else "fast-draft-1"
     return hashlib.sha1(json.dumps([prefix, sources], sort_keys=True).encode("utf-8")).hexdigest() if sources else None
 
 
 def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key="full_video", *, blend_seams=None,
-                       loop_trim=False, mastering=None, cut_transitions=(), delivery_key=None):
+                       loop_trim=False, mastering=None, cut_transitions=(), delivery_key=None, color_grade_hash=None):
     """The saved video recorded under `key` ("full_video", "draft_video", or "preview_video") while its sources
     are the ones it was built from (and its `mastering` matches when requested), else None."""
     if blend_seams is None:
@@ -161,7 +163,8 @@ def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key=
     if (record and os.path.basename(record["file"]) == record["file"]
             and record["sources"] == full_video_fingerprint(folder, manifest, bridges, soundtrack_sources,
                                                             blend_seams=blend_seams, loop_trim=loop_trim,
-                                                            cut_transitions=cut_transitions, delivery_key=delivery_key)
+                                                            cut_transitions=cut_transitions, delivery_key=delivery_key,
+                                                            color_grade_hash=color_grade_hash)
             and os.path.isfile(os.path.join(folder, record["file"]))):
         if mastering is not None:
             from . import sequence_mastering

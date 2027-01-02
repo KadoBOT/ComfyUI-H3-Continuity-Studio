@@ -76,19 +76,21 @@ def _expected_export_candidates(seq_folder, req, manifest, spec, quality, *, par
         return True, [("track_full", master_fp), ("track_draft", draft_fp)]
     loop_trim = rules.is_loop_trim_active(parsed)
     dkey = delivery.delivery_fingerprint_key(spec)
+    from .. import sequence_mastering
+    cg_fp = sequence_mastering.grade_fingerprint(parsed)
     if not is_default_mp4:
         fp = store.full_video_fingerprint(
             seq_folder, manifest, (), (), blend_seams=(quality == "master"), loop_trim=loop_trim,
-            delivery_key=dkey,
+            delivery_key=dkey, color_grade_hash=cg_fp,
         )
         return False, [("delivery_video", fp)]
     master_fp = store.full_video_fingerprint(
-        seq_folder, manifest, (), (), blend_seams=True, loop_trim=loop_trim
+        seq_folder, manifest, (), (), blend_seams=True, loop_trim=loop_trim, color_grade_hash=cg_fp,
     )
     if quality == "master":
         return False, [("full_video", master_fp)]
     draft_fp = store.full_video_fingerprint(
-        seq_folder, manifest, (), (), blend_seams=False, loop_trim=loop_trim
+        seq_folder, manifest, (), (), blend_seams=False, loop_trim=loop_trim, color_grade_hash=cg_fp,
     )
     return False, [("full_video", master_fp), ("draft_video", draft_fp)]
 
@@ -437,7 +439,18 @@ class TimelineAPI:
         if target_box is None:
             raise APIError("not_found", f"Clip {clip_id!r} was not found in project.", status=404, path="/clip_id")
         reset = bool(body.get("reset", False))
-        raw_grade = None if reset else body.get("color_grade")
+        if reset:
+            raw_grade = None
+        else:
+            incoming = body.get("color_grade")
+            if incoming is None:
+                raw_grade = None
+            elif isinstance(incoming, dict) and not bool(body.get("replace", False)):
+                existing = target_box.get("color_grade")
+                raw_grade = dict(existing) if isinstance(existing, dict) else {}
+                raw_grade.update(incoming)
+            else:
+                raw_grade = incoming
         try:
             normalized = clip_edits.normalize_color_grade(raw_grade, label="color_grade")
         except ValueError as err:
@@ -472,7 +485,30 @@ class TimelineAPI:
         }
         tl = doc.setdefault("timeline", {"version": 1, "boxes": []})
         reset = bool(body.get("reset", False))
-        raw_lut = None if reset else body.get("look_lut")
+        if reset:
+            raw_lut = None
+        else:
+            incoming = body.get("look_lut")
+            if incoming is None:
+                raw_lut = None
+            elif isinstance(incoming, dict):
+                if "lut_name" not in incoming:
+                    existing_look = tl.get("look_lut")
+                    if isinstance(existing_look, str):
+                        raw_lut = {"lut_name": existing_look, **incoming}
+                    elif isinstance(existing_look, dict):
+                        raw_lut = dict(existing_look)
+                        raw_lut.update(incoming)
+                    else:
+                        raw_lut = incoming
+                elif incoming["lut_name"] is None or (isinstance(incoming["lut_name"], str) and not incoming["lut_name"].strip()):
+                    raw_lut = None
+                else:
+                    existing_look = tl.get("look_lut")
+                    raw_lut = dict(existing_look) if isinstance(existing_look, dict) else {}
+                    raw_lut.update(incoming)
+            else:
+                raw_lut = incoming
         try:
             normalized = clip_edits.normalize_look_lut(raw_lut, label="look_lut")
         except ValueError as err:

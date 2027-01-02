@@ -256,6 +256,8 @@ class MediaTools(ToolGroup):
         routes=(
             'PUT /h3c/api/v1/projects/{project_id}/clips/{clip_id}/color-grade',
             'PUT /h3c/api/v1/projects/{project_id}/look-lut',
+            'POST /h3c/agent/projects/read',
+            'POST /h3c/agent/projects/save',
         ),
     )
     def h3_set_color_grade(
@@ -282,13 +284,15 @@ class MediaTools(ToolGroup):
             raise StudioError('clip_id is required when scope="clip".', code='invalid_arguments')
 
         if scope == 'sequence':
-            look_payload: dict[str, Any] | None = None
-            if not reset and lut_name is not None and lut_name.strip():
-                look_payload = {
-                    'lut_name': lut_name.strip(),
-                    'lut_intensity': 1.0 if lut_intensity is None else float(lut_intensity),
-                    'enabled': True if enabled is None else bool(enabled),
-                }
+            clear_lut = bool(reset) or (lut_name is not None and not lut_name.strip())
+            look_patch: dict[str, Any] = {}
+            if not clear_lut:
+                if lut_name is not None:
+                    look_patch['lut_name'] = lut_name.strip()
+                if lut_intensity is not None:
+                    look_patch['lut_intensity'] = float(lut_intensity)
+                if enabled is not None:
+                    look_patch['enabled'] = bool(enabled)
             if target.kind == 'managed':
                 rev = expected_revision.get('revision')
                 if type(rev) is not int or rev < 1:
@@ -297,15 +301,31 @@ class MediaTools(ToolGroup):
                 return self.client.json(
                     path,
                     method='PUT',
-                    body={'expected_revision': rev, 'look_lut': look_payload, 'reset': bool(reset)},
+                    body={
+                        'expected_revision': rev,
+                        'look_lut': None if clear_lut else look_patch,
+                        'reset': bool(clear_lut),
+                    },
                 )
             view = self.post('/h3c/agent/projects/read', {'target': target.wire()})
             doc = parse_json_object(view['document_json'])
             tl = doc.setdefault('timeline', {'version': 1, 'boxes': []})
-            if reset or look_payload is None:
+            if clear_lut:
                 tl.pop('look_lut', None)
             else:
-                tl['look_lut'] = look_payload
+                existing_raw = tl.get('look_lut')
+                if isinstance(existing_raw, str) and existing_raw.strip():
+                    merged_look: dict[str, Any] = {'lut_name': existing_raw.strip(), 'lut_intensity': 1.0, 'enabled': True}
+                elif isinstance(existing_raw, dict):
+                    merged_look = dict(existing_raw)
+                else:
+                    merged_look = {}
+                merged_look.update(look_patch)
+                if not isinstance(merged_look.get('lut_name'), str) or not merged_look['lut_name'].strip():
+                    raise StudioError('lut_name is required when setting a new sequence look_lut.', code='invalid_arguments')
+                merged_look.setdefault('lut_intensity', 1.0)
+                merged_look.setdefault('enabled', True)
+                tl['look_lut'] = merged_look
                 reqs = tl.setdefault('requires', [])
                 if 'clip-edits-1' not in reqs:
                     reqs.append('clip-edits-1')

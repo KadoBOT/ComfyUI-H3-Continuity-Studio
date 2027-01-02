@@ -311,6 +311,7 @@
       "status": "mcp_covered",
       "tools": [
         "h3_get_project",
+        "h3_set_color_grade",
         "h3_timeline_edit"
       ]
     },
@@ -324,6 +325,7 @@
       "status": "mcp_covered",
       "tools": [
         "h3_save_project",
+        "h3_set_color_grade",
         "h3_timeline_edit"
       ]
     },

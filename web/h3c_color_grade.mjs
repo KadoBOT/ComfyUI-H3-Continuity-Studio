@@ -48,9 +48,10 @@ function round6(v) {
 export function validateLutName(raw) {
   if (raw == null) return null;
   if (typeof raw !== 'string') return null;
+  if (/[\x00-\x1f\x7f]/.test(raw)) return null;
   const name = raw.trim();
   if (!name) return null;
-  if (name.includes('\0') || name.includes('/') || name.includes('\\') || name.includes('..')) return null;
+  if (name.includes('/') || name.includes('\\') || name.includes('..') || name.includes(':')) return null;
   if (name === '.' || name === '..' || name.startsWith('.')) return null;
   if (!name.toLowerCase().endsWith('.cube')) return null;
   if (name.length > 255) return null;
@@ -402,7 +403,8 @@ void main() {
     c *= uGain;
     c = c + uLift * (vec3(1.0) - c);
     c = clamp(c, 0.0, 1.0);
-    c = pow(max(c, vec3(0.0)), vec3(1.0) / max(uGamma, vec3(0.1)));
+    vec3 invGamma = vec3(1.0) / max(uGamma, vec3(0.1));
+    c = mix(vec3(0.0), pow(max(c, vec3(1e-7)), invGamma), greaterThan(c, vec3(0.0)));
     c = (c - 0.5) * uContrast + 0.5;
     float luma = dot(c, LUMA_709);
     c = vec3(luma) + (c - vec3(luma)) * uSaturation;
@@ -436,7 +438,7 @@ function compileShader(gl, type, src) {
 }
 
 export class WebGL2ColorGradeRenderer {
-  constructor(canvas) {
+  constructor(canvas, { onContextLost = null, onContextRestored = null } = {}) {
     this.canvas = canvas;
     this.gl = null;
     this.program = null;
@@ -447,7 +449,35 @@ export class WebGL2ColorGradeRenderer {
     this.clipLutKey = null;
     this.lookLutKey = null;
     this.webgl2Available = false;
+    this._onContextLostCb = typeof onContextLost === 'function' ? onContextLost : null;
+    this._onContextRestoredCb = typeof onContextRestored === 'function' ? onContextRestored : null;
+    this._handleContextLost = (ev) => {
+      ev?.preventDefault?.();
+      this.webgl2Available = false;
+      this.videoTex = null;
+      this.clipLutTex = null;
+      this.lookLutTex = null;
+      this.program = null;
+      this.clipLutKey = null;
+      this.lookLutKey = null;
+      this._onContextLostCb?.();
+    };
+    this._handleContextRestored = () => {
+      this.clipLutKey = null;
+      this.lookLutKey = null;
+      this._init();
+      this._onContextRestoredCb?.();
+    };
+    if (this.canvas && typeof this.canvas.addEventListener === 'function') {
+      this.canvas.addEventListener('webglcontextlost', this._handleContextLost, false);
+      this.canvas.addEventListener('webglcontextrestored', this._handleContextRestored, false);
+    }
     this._init();
+  }
+
+  invalidateLuts() {
+    this.clipLutKey = null;
+    this.lookLutKey = null;
   }
 
   _init() {
@@ -459,13 +489,14 @@ export class WebGL2ColorGradeRenderer {
         antialias: false,
         depth: false,
         stencil: false,
-        preserveDrawingBuffer: false,
+        preserveDrawingBuffer: true,
         premultipliedAlpha: false,
       });
     } catch {
       gl = null;
     }
     if (!gl || typeof gl.texImage3D !== 'function') return;
+    if (typeof gl.isContextLost === 'function' && gl.isContextLost()) return;
 
     const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
     const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
@@ -569,6 +600,10 @@ export class WebGL2ColorGradeRenderer {
 
   renderFrame(videoEl, { grade = null, clipLut = null, lookLut = null, lookLutIntensity = 1 } = {}) {
     if (!this.webgl2Available || !this.gl || !videoEl) return false;
+    if (typeof this.gl.isContextLost === 'function' && this.gl.isContextLost()) {
+      this.webgl2Available = false;
+      return false;
+    }
     const vw = Number(videoEl.videoWidth || videoEl.width || 0);
     const vh = Number(videoEl.videoHeight || videoEl.height || 0);
     if (vw <= 0 || vh <= 0) return false;
@@ -642,15 +677,22 @@ export class WebGL2ColorGradeRenderer {
   }
 
   destroy() {
-    if (!this.gl) return;
-    if (this.videoTex) this.gl.deleteTexture(this.videoTex);
-    if (this.clipLutTex) this.gl.deleteTexture(this.clipLutTex);
-    if (this.lookLutTex) this.gl.deleteTexture(this.lookLutTex);
-    if (this.program) this.gl.deleteProgram(this.program);
+    if (this.canvas && typeof this.canvas.removeEventListener === 'function') {
+      this.canvas.removeEventListener('webglcontextlost', this._handleContextLost, false);
+      this.canvas.removeEventListener('webglcontextrestored', this._handleContextRestored, false);
+    }
+    if (this.gl) {
+      if (this.videoTex) this.gl.deleteTexture(this.videoTex);
+      if (this.clipLutTex) this.gl.deleteTexture(this.clipLutTex);
+      if (this.lookLutTex) this.gl.deleteTexture(this.lookLutTex);
+      if (this.program) this.gl.deleteProgram(this.program);
+    }
     this.videoTex = null;
     this.clipLutTex = null;
     this.lookLutTex = null;
     this.program = null;
+    this.clipLutKey = null;
+    this.lookLutKey = null;
     this.gl = null;
     this.webgl2Available = false;
   }

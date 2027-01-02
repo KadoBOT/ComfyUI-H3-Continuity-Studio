@@ -2286,13 +2286,27 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                 check_cancel()
                             # Collect incoming B pre-roll trim handles before picks[0]
                             if in_tr is not None and not in_a_flushed and number in b_pre_needed:
-                                b_pre_handles[number] = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                b_handle_rgb = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                if grader is not None and (not grader.is_identity or grader.has_user_grade):
+                                    b_handle_rgb = grader.grade_in_space(
+                                        b_handle_rgb, space, color, frame_idx=0, total_frames=len(picks)
+                                    )
+                                b_pre_handles[number] = b_handle_rgb
                                 continue
                             if position >= len(picks):
                                 # Collect outgoing A post-roll trim handles after picks[-1]
                                 if a_post_needed and number <= a_post_max:
                                     if number in a_post_needed:
-                                        a_post_decoded[number] = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                        a_handle_rgb = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                        if grader is not None and (not grader.is_identity or grader.has_user_grade):
+                                            a_handle_rgb = grader.grade_in_space(
+                                                a_handle_rgb,
+                                                space,
+                                                color,
+                                                frame_idx=max(0, len(picks) - 1),
+                                                total_frames=len(picks),
+                                            )
+                                        a_post_decoded[number] = a_handle_rgb
                                     if number >= a_post_max:
                                         break
                                     continue
@@ -2307,6 +2321,10 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                     if rgb_cached is None:
                                         rgb_cached = _frame_to_rgb(frame, source_space, space, width, height, color)
                                     b0_rgb = rgb_cached
+                                    if grader is not None and (not grader.is_identity or grader.has_user_grade):
+                                        b0_rgb = grader.grade_in_space(
+                                            b0_rgb, space, color, frame_idx=0, total_frames=len(picks)
+                                        )
                                     tr_info = in_tr["tr"]
                                     for k, a_rgb in enumerate(in_tr["a_tail"]):
                                         progress = (k + 0.5) / max(1, in_total)

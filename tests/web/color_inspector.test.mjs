@@ -136,5 +136,65 @@ test('SequencePlayer applies CSS filter fallback when WebGL2 is unavailable', as
   player.setSegmentGrade('clip-1', { exposure: 0, contrast: 1, saturation: 1, enabled: true });
   assert.equal(activeSlot.style.filter, '');
 
+  // Authoritative updatePlaylist() clears stale live overrides (Undo/Redo/Project-switch/MCP)
+  player.setSegmentGrade('clip-1', { exposure: 2.0, enabled: true });
+  assert.match(activeSlot.style.filter, /brightness\(/);
+  player.updatePlaylist({
+    ...playlist,
+    segments: [{ ...playlist.segments[0], colorGrade: null }],
+  });
+  assert.equal(activeSlot.style.filter, '');
+
+  // Graded canvas is fed into _getScopeSources() when visible
+  player._gradeCanvas.hidden = false;
+  player._gradeCanvas.width = 320;
+  player._gradeCanvas.height = 180;
+  const scopeSources = player._getScopeSources();
+  assert.equal(scopeSources.length, 1);
+  assert.equal(scopeSources[0].video, player._gradeCanvas);
+
   player.destroy();
+});
+
+test('ColorInspector slider drag captures pre-drag undo snapshot once and allows clean undo', async () => {
+  setupDom();
+  const model = await import('../../web/h3c_timeline_model.mjs');
+  const { ColorInspector } = await import('../../web/h3c_color_inspector.mjs');
+
+  const state = model.parseState(JSON.stringify({
+    prompt: 'Shared',
+    boxes: [{ id: 'clip-1', frames: 39, prompt: 'Shot one' }],
+  }));
+
+  const snapshots = [];
+  const root = document.createElement('div');
+  document.body.append(root);
+  const editor = {
+    state,
+    selected: 0,
+    root,
+    instanceId: 'undo-test',
+    commit() {},
+    host: {
+      undoStep() {
+        snapshots.push(model.clipColorGrade(state, 0).exposure);
+      },
+    },
+  };
+
+  const inspector = new ColorInspector(editor, { instanceId: 'undo-test' });
+  root.append(inspector.root);
+  inspector.render({ locked: false });
+
+  const expInput = inspector._primaryInputs.exposure;
+  // Simulate drag: multiple input ticks followed by release change
+  expInput.value = '0.4';
+  expInput.dispatchEvent({ type: 'input', bubbles: true });
+  expInput.value = '0.9';
+  expInput.dispatchEvent({ type: 'input', bubbles: true });
+  expInput.value = '1.2';
+  expInput.dispatchEvent({ type: 'change', bubbles: true });
+
+  // Exactly 2 undo snapshots: pre-drag (0) and post-drag (1.2), zero per-tick spam
+  assert.deepEqual(snapshots, [0, 1.2]);
 });

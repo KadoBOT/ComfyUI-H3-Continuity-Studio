@@ -63,11 +63,13 @@ def validate_lut_name(raw: Any, label: str = "lut_name") -> str | None:
         return None
     if not isinstance(raw, str):
         raise ValueError(f"{label} must be a string or null")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"{label} must not contain control characters")
     name = raw.strip()
     if not name:
         return None
-    if "\x00" in name or "/" in name or "\\" in name or ".." in name:
-        raise ValueError(f"{label} must be a plain .cube filename without path separators or '..'")
+    if "/" in name or "\\" in name or ".." in name or ":" in name:
+        raise ValueError(f"{label} must be a plain .cube filename without path separators, ':', or '..'")
     if name in (".", "..") or name.startswith("."):
         raise ValueError(f"{label} must not start with '.'")
     if not name.lower().endswith(".cube"):
