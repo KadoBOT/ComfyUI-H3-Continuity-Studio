@@ -1,8 +1,8 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=9c4c93a4ede6';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f5e913307a62';
 import {LibraryManager} from './h3c_library_manager.mjs?v=68f0806d4025';
-import {MediaPoolDrawer} from './h3c_media_pool.mjs?v=1ac978ec32fb';
-import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=f339905e93ec';
+import {MediaPoolDrawer} from './h3c_media_pool.mjs?v=f6858ce6d6db';
+import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=ed3d70dc84d6';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -289,27 +289,27 @@ const CSS = `
 .h3cx-starter-template-title{font-size:12px;font-weight:600;color:#e8ecf5}
 .h3cx-starter-template-desc{font-size:11px;line-height:1.4;color:#a7b2c6}
 .h3cx-starter-template-meta{width:100%;margin-top:6px;padding-top:6px;border-top:1px solid #262c38;font-size:10.5px;line-height:1.35;color:#8e99ad}
-.h3cx-checklist{flex:0 0 auto;margin:0;padding:8px 12px;border-bottom:1px solid #2b3446;background:#161c27;color:#dbe6fa;font-size:12px}
+.h3cx-checklist{flex:0 0 auto;margin:0;padding:8px 12px;border-bottom:1px solid var(--h3c-border);background:var(--h3c-surface-low);color:var(--h3c-text);font-size:12px}
 .h3cx-checklist[hidden]{display:none}
 .h3cx-checklist-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .h3cx-checklist-title-wrap{display:inline-flex;align-items:center;gap:8px;min-width:0}
-.h3cx-checklist-title{font-size:12px;font-weight:600;color:#eef3ff}
-.h3cx-checklist-progress{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;background:#22304a;color:#9cc2ff;font-size:11px;font-weight:600}
-.h3cx-checklist-progress.is-complete{background:#1b3829;color:#8be2b1}
+.h3cx-checklist-title{font-size:12px;font-weight:600;color:var(--h3c-text-strong)}
+.h3cx-checklist-progress{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;background:var(--h3c-accent-surface);color:var(--h3c-accent-muted);font-size:11px;font-weight:600}
+.h3cx-checklist-progress.is-complete{background:var(--h3c-success-surface);color:var(--h3c-success-text)}
 .h3cx-checklist-controls{display:inline-flex;align-items:center;gap:4px}
 .h3cx-checklist-steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:8px}
 .h3cx-checklist-steps[hidden]{display:none}
-.h3cx-checklist-step{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:7px 9px;border:1px solid #2b3446;border-radius:6px;background:#11151d;min-width:0}
-.h3cx-checklist-step.is-done{border-color:#2c5640;background:#13211b}
+.h3cx-checklist-step{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:7px 9px;border:1px solid var(--h3c-border);border-radius:var(--h3c-control-radius);background:var(--h3c-surface-recessed);min-width:0}
+.h3cx-checklist-step.is-done{border-color:var(--h3c-success-border);background:var(--h3c-success-surface)}
 .h3cx-checklist-step-main{display:flex;align-items:flex-start;gap:7px;min-width:0;flex:1 1 auto}
-.h3cx-checklist-step-badge{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:18px;height:18px;margin-top:1px;border-radius:999px;border:1px solid #485874;color:#aebcd6;font-size:10.5px;font-weight:700}
-.h3cx-checklist-step.is-done .h3cx-checklist-step-badge{border-color:#3fa36d;background:#22543a;color:#c9f7dc}
+.h3cx-checklist-step-badge{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:18px;height:18px;margin-top:1px;border-radius:999px;border:1px solid var(--h3c-border-control);color:var(--h3c-text-muted);font-size:10.5px;font-weight:700}
+.h3cx-checklist-step.is-done .h3cx-checklist-step-badge{border-color:var(--h3c-success-border);background:var(--h3c-success-surface);color:var(--h3c-success-text)}
 .h3cx-checklist-step-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
-.h3cx-checklist-step-title{font-size:11.5px;font-weight:600;color:#e6edf9;line-height:1.25}
-.h3cx-checklist-step.is-done .h3cx-checklist-step-title{color:#bcefd0}
-.h3cx-checklist-step-hint{font-size:10.5px;line-height:1.3;color:#93a2bc}
+.h3cx-checklist-step-title{font-size:11.5px;font-weight:600;color:var(--h3c-text-strong);line-height:1.25}
+.h3cx-checklist-step.is-done .h3cx-checklist-step-title{color:var(--h3c-success-text)}
+.h3cx-checklist-step-hint{font-size:10.5px;line-height:1.3;color:var(--h3c-text-muted)}
 .h3cx-checklist-step-action{flex:0 0 auto;padding:3px 7px;font-size:11px;white-space:nowrap}
-.h3cx-sample-demo-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:6px 10px;border:1px solid #4f4628;border-radius:6px;background:#242014;color:#f4df9d;font-size:12px}
+.h3cx-sample-demo-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:6px 10px;border:1px solid var(--h3c-warning-border);border-radius:var(--h3c-control-radius);background:var(--h3c-warning-surface);color:var(--h3c-warning-text);font-size:12px}
 .h3cx-sample-demo-bar[hidden]{display:none}
 .h3cx-sample-demo-bar-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 @media (max-width:1024px){.h3cx-checklist-steps{grid-template-columns:repeat(2,minmax(0,1fr))}}

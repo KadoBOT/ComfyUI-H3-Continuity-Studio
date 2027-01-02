@@ -9,6 +9,7 @@ import { icon, decorateIcon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindTablist, createLiveAnnouncer } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { formatUserError, readJsonResponseSafe } from './h3c_copy.mjs?v=57ebc74834cd';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 
 export const MEDIA_POOL_DRAG_MIME = 'application/x-h3c-media-pool-asset';
 
@@ -33,9 +34,9 @@ const CSS = `
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: #171a20;
-  border-right: 1px solid #2c313c;
-  color: #dfe3ea;
+  background: var(--h3c-surface-low);
+  border-right: 1px solid var(--h3c-border);
+  color: var(--h3c-text);
   overflow: hidden;
 }
 .h3cx-media-pool[hidden] { display: none; }
@@ -45,7 +46,7 @@ const CSS = `
   justify-content: space-between;
   gap: 6px;
   padding: 8px 10px 6px;
-  border-bottom: 1px solid #252a34;
+  border-bottom: 1px solid var(--h3c-border-subtle);
   flex-shrink: 0;
 }
 .h3cmp-head-actions {
@@ -58,22 +59,22 @@ const CSS = `
   flex-direction: column;
   gap: 6px;
   padding: 8px 10px;
-  border-bottom: 1px solid #252a34;
+  border-bottom: 1px solid var(--h3c-border-subtle);
   flex-shrink: 0;
 }
 .h3cmp-search {
   width: 100%;
   min-height: 30px;
   padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid #353c4a;
-  background: #101217;
-  color: #dfe3ea;
+  border-radius: var(--h3c-control-radius);
+  border: 1px solid var(--h3c-border-control);
+  background: var(--h3c-surface-recessed);
+  color: var(--h3c-text);
   font-size: 13px;
 }
 .h3cmp-search:focus-visible {
-  outline: 2px solid #8fbcff;
-  outline-offset: 1px;
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
 }
 .h3cmp-filters {
   display: flex;
@@ -84,27 +85,27 @@ const CSS = `
   min-height: 26px;
   padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid #353c4a;
-  background: #1d212a;
-  color: #c2c9d6;
+  border: 1px solid var(--h3b-line);
+  background: var(--h3c-surface);
+  color: var(--h3c-text);
   font-size: 12px;
   cursor: pointer;
 }
 .h3cmp-pill[aria-selected="true"] {
-  background: #25406b;
-  border-color: #6ea8ff;
-  color: #f0f5ff;
+  background: var(--h3b-pressed);
+  border-color: var(--h3c-state-active-border);
+  color: var(--h3c-accent-text);
 }
 .h3cmp-pill:focus-visible {
-  outline: 2px solid #8fbcff;
-  outline-offset: 1px;
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
 }
 .h3cmp-bins {
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 8px 10px;
-  border-bottom: 1px solid #252a34;
+  border-bottom: 1px solid var(--h3c-border-subtle);
   max-height: 185px;
   overflow-y: auto;
   flex-shrink: 0;
@@ -120,7 +121,7 @@ const CSS = `
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #9aa3b2;
+  color: var(--h3c-text-muted);
 }
 .h3cmp-bin-form {
   display: flex;
@@ -135,9 +136,9 @@ const CSS = `
   min-height: 28px;
   padding: 3px 7px;
   border-radius: 5px;
-  border: 1px solid #3b4454;
-  background: #101217;
-  color: #dfe3ea;
+  border: 1px solid var(--h3c-border-control);
+  background: var(--h3c-surface-recessed);
+  color: var(--h3c-text);
   font-size: 12px;
 }
 .h3cmp-bin-tree {
@@ -151,28 +152,28 @@ const CSS = `
   gap: 4px;
   min-height: 28px;
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: var(--h3c-control-radius);
   border: 1px solid transparent;
   background: transparent;
-  color: #dfe3ea;
+  color: var(--h3c-text);
   cursor: pointer;
   text-align: left;
   width: 100%;
   font-size: 12.5px;
 }
-.h3cmp-bin-row:hover { background: #232833; }
+.h3cmp-bin-row:hover { background: var(--h3c-surface-hover); }
 .h3cmp-bin-row.is-active {
-  background: #223452;
-  border-color: #5d93e8;
-  color: #f3f7ff;
+  background: var(--h3b-pressed);
+  border-color: var(--h3c-state-active-border);
+  color: var(--h3c-accent-text);
 }
 .h3cmp-bin-row.is-drop-over {
-  background: #274470;
-  border-color: #8fbcff;
+  background: var(--h3c-accent-surface-hover);
+  border-color: var(--h3c-focus-color);
 }
 .h3cmp-bin-row:focus-visible {
-  outline: 2px solid #8fbcff;
-  outline-offset: 1px;
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
 }
 .h3cmp-bin-name {
   flex: 1 1 auto;
@@ -183,10 +184,10 @@ const CSS = `
 }
 .h3cmp-bin-count {
   font-size: 11px;
-  color: #9aa3b2;
+  color: var(--h3c-text-muted);
   padding: 0 5px;
   border-radius: 999px;
-  background: #101217;
+  background: var(--h3c-surface-recessed);
 }
 .h3cmp-bin-actions {
   display: flex;
@@ -205,8 +206,8 @@ const CSS = `
   gap: 6px;
 }
 .h3cmp-assets.is-drop-over {
-  background: #1c2a40;
-  outline: 2px dashed #72a4f5;
+  background: var(--h3c-accent-surface);
+  outline: 2px dashed var(--h3b-accent-hover-line);
   outline-offset: -4px;
 }
 .h3cmp-card {
@@ -215,11 +216,11 @@ const CSS = `
   gap: 5px;
   padding: 7px 8px;
   border-radius: 7px;
-  border: 1px solid #2c313c;
-  background: #1d2129;
+  border: 1px solid var(--h3c-border);
+  background: var(--h3c-surface-card);
   cursor: grab;
 }
-.h3cmp-card:hover { border-color: #465064; background: #222731; }
+.h3cmp-card:hover { border-color: var(--h3b-hover-line); background: var(--h3c-surface-elevated); }
 .h3cmp-card:active { cursor: grabbing; }
 .h3cmp-card-top {
   display: flex;
@@ -230,7 +231,7 @@ const CSS = `
 .h3cmp-card-title {
   font-size: 13px;
   font-weight: 500;
-  color: #e9edf4;
+  color: var(--h3c-text-strong);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -248,19 +249,19 @@ const CSS = `
   line-height: 1.2;
   padding: 2px 6px;
   border-radius: 999px;
-  border: 1px solid #394150;
-  background: #14171e;
-  color: #c5ccd8;
+  border: 1px solid var(--h3c-border-strong);
+  background: var(--h3c-surface-recessed);
+  color: var(--h3c-text);
 }
-.h3cmp-badge.is-video { border-color: #4c78c8; color: #b8d3ff; }
-.h3cmp-badge.is-audio { border-color: #3f8f72; color: #a7ebd0; }
-.h3cmp-badge.is-still { border-color: #8f6ec8; color: #d8c7ff; }
-.h3cmp-badge.is-cast { border-color: #b8833e; color: #f7d5a1; }
-.h3cmp-badge.is-used { border-color: #3b7c54; background: #162b1f; color: #a6ecc0; }
-.h3cmp-badge.is-unused { border-color: #444b59; color: #9ea7b8; }
+.h3cmp-badge.is-video { border-color: var(--h3b-accent-line); color: var(--h3c-accent-muted); }
+.h3cmp-badge.is-audio { border-color: var(--h3c-success-border); color: var(--h3c-success-text); }
+.h3cmp-badge.is-still { border-color: var(--h3c-purple-border); color: var(--h3c-purple-text); }
+.h3cmp-badge.is-cast { border-color: var(--h3c-warning-border); color: var(--h3c-warning-text); }
+.h3cmp-badge.is-used { border-color: var(--h3c-success-border); background: var(--h3c-success-surface); color: var(--h3c-success-text); }
+.h3cmp-badge.is-unused { border-color: var(--h3c-border-strong); color: var(--h3c-text-muted); }
 .h3cmp-card-meta {
   font-size: 11.5px;
-  color: #9ea7b8;
+  color: var(--h3c-text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -276,30 +277,31 @@ const CSS = `
   max-width: 110px;
   padding: 2px 5px;
   border-radius: 5px;
-  border: 1px solid #353c4a;
-  background: #101217;
-  color: #dfe3ea;
+  border: 1px solid var(--h3c-border-control);
+  background: var(--h3c-surface-recessed);
+  color: var(--h3c-text);
   font-size: 11.5px;
 }
 .h3cmp-status {
   padding: 6px 10px;
   font-size: 12px;
-  color: #a6b0c0;
-  border-top: 1px solid #252a34;
+  color: var(--h3c-text-muted);
+  border-top: 1px solid var(--h3c-border-subtle);
   flex-shrink: 0;
 }
-.h3cmp-status.is-error { color: #ffb4b4; }
+.h3cmp-status.is-error { color: var(--h3c-danger-text); }
 .h3cmp-empty {
   padding: 18px 10px;
   text-align: center;
-  color: #9aa3b2;
+  color: var(--h3c-text-muted);
   font-size: 12.5px;
-  border: 1px dashed #313846;
+  border: 1px dashed var(--h3c-border-strong);
   border-radius: 8px;
 }
 `;
 
 function ensureStyles() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head) return;
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
