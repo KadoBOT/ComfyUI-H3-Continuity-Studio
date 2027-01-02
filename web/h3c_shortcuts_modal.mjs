@@ -5,10 +5,10 @@ import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=614983894ecd';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=1555f94997c1';
-import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=76a8ce89d32c';
-import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=8fa84cf124c4';
-import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=0cd9f4a0b8ad';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=3aa9bc213720';
+import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=1069e3e567bb';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=3f92796cd3c9';
+import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=f54cb8ea325b';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import {
   DEFAULT_KEYMAP,
@@ -2066,7 +2066,12 @@ export function buildStudioCommands(studio) {
         const target = clips.find((c) => c.slot === selectedSlot) ?? clips[0];
         if (target && tracks.isAudioClipOnLockedTrack(editor?.state, target)) return false;
         const kfCount = Array.isArray(target?.volume_keyframes) ? target.volume_keyframes.length : 0;
-        return kfCount < AUDIO_VOLUME_KEYFRAMES_MAX;
+        if (kfCount >= AUDIO_VOLUME_KEYFRAMES_MAX) return false;
+        if (typeof editor?.audioLanes?._isPlayheadInClip === 'function') {
+          const playheadFrame = studio?.currentPlayheadFrame?.() ?? editor?.playheadFrame ?? 0;
+          if (!editor.audioLanes._isPlayheadInClip(target, playheadFrame)) return false;
+        }
+        return true;
       },
       run: (s) => {
         ensureViewerActive(s);
