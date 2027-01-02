@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8d5e03757ae6';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=80a562c00e50';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=4a4a6c17f938';
-import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=9f67666dd58a';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=d346f10b52b9';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=63f656db8fab';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -44,7 +44,7 @@ import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineCont
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=8d5e03757ae6';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=b6c337ab4125';
-import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=1ac978ec32fb';
+import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=49334e53127e';
 import {
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,

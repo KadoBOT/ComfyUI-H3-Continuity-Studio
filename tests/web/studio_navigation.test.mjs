@@ -135,11 +135,11 @@ test('test_mobile_more_page_buttons_have_icons_labels_and_round_trip_to_desktop'
   const originalSrSpans = actionButtons.map((btn) => findAll(btn, (n) => n.classList?.contains('h3ci-sr'))[0]);
   assert.ok(originalSrSpans.every(Boolean), 'Every projectActions button starts with a .h3ci-sr span');
 
-  // Workspace buttons in .h3cx-mobile-more: Story, Cast, References, Storyboard each have <svg> icon + .h3ci-caption label.
+  // Workspace buttons in .h3cx-mobile-more: Story, Cast, References, Storyboard, Media Pool, Generation History each have <svg> icon + .h3ci-caption label.
   const workspaceButtons = findAll(studio.mobileMore, (n) => n.tagName === 'BUTTON');
   assert.deepEqual(
     workspaceButtons.map((btn) => btn.textContent),
-    ['Story', 'Cast', 'References', 'Storyboard'],
+    ['Story', 'Cast', 'References', 'Storyboard', 'Media Pool', 'Generation History'],
   );
   for (const btn of workspaceButtons) {
     const svg = findAll(btn, (n) => n.tagName === 'SVG')[0];
@@ -156,7 +156,7 @@ test('test_mobile_more_page_buttons_have_icons_labels_and_round_trip_to_desktop'
   assert.equal(studio.projectActions.parentNode, studio.mobileMore);
   assert.equal(studio.mobileMore.contains(studio.projectActions), true);
   const allMoreButtons = findAll(studio.mobileMore, (n) => n.tagName === 'BUTTON');
-  assert.equal(allMoreButtons.length, 11, 'Mobile More holds 4 workspace + 7 project action buttons');
+  assert.equal(allMoreButtons.length, 13, 'Mobile More holds 6 Studio tools + 7 project action buttons');
 
   // Verify injected Studio CSS reveals .h3ci-sr and unifies .h3cx-project-actions .h3ct-button rows.
   const css = document.getElementById('h3cx-style')?.textContent ?? '';
@@ -935,7 +935,7 @@ test('Studio renames left sidebar to Slots, unifies Prepare/Pictures/RefMods in 
   const mobileNavLabels = findAll(studio.mobileNav, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
   assert.deepEqual(mobileNavLabels, ['Viewer', 'Clip', 'Slots', 'Timeline', 'More']);
   const mobileMoreWorkspaceLabels = findAll(studio.mobileMore, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
-  assert.deepEqual(mobileMoreWorkspaceLabels, ['Story', 'Cast', 'References', 'Storyboard']);
+  assert.deepEqual(mobileMoreWorkspaceLabels, ['Story', 'Cast', 'References', 'Storyboard', 'Media Pool', 'Generation History']);
 
   // 4. References sub-tab bar has Prepare, Pictures, Cached references with ARIA tablist/tabpanel semantics and keyboard nav
   assert.equal(studio.referencesTabs.getAttribute('role'), 'tablist');
@@ -1277,6 +1277,120 @@ test('layoutChanged and renderMobile re-sync library.hidden and inspector.hidden
   studio.renderMobile();
   assert.equal(studio.inspector.hidden, true, 'renderMobile() re-syncs inspector.hidden on desktop');
   assert.equal(studio.root.classList.contains('h3cx-inspector-hidden'), true);
+
+  studio.destroy();
+});
+
+test('Generation History docks in .h3cx-main, shares desktop right column with Inspector, enforces <900px mutual exclusion, and routes through mobile More', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  // Stub fetchHistory to avoid network calls in offline DOM tests
+  studio.genHistoryDrawer.fetchHistory = async () => {};
+
+  // 1. GenerationHistoryDrawer mounts inside .h3cx-main (not studio.root) and CSS omits root fixed overlay rules
+  assert.equal(studio.genHistoryDrawer.root.parentNode, studio.main, 'GenerationHistoryDrawer must mount inside .h3cx-main');
+  assert.equal(studio.root.children.includes(studio.genHistoryDrawer.root), false, 'GenerationHistoryDrawer must not be a direct child of Studio root');
+  const ghStyle = document.getElementById('h3cgh-style')?.textContent ?? '';
+  assert.doesNotMatch(ghStyle, /top:\s*44px/, 'GenerationHistoryDrawer CSS must not pin top: 44px');
+  assert.doesNotMatch(ghStyle, /z-index:\s*35/, 'GenerationHistoryDrawer CSS must not float with z-index: 35');
+
+  // 2. Desktop (>= 900px): Inspector and Generation History share the right column; Media Pool & Slots stay independent
+  globalThis.innerWidth = 1440;
+  studio.mobileMedia.matches = false;
+  studio.narrowMedia.matches = false;
+  studio.setMediaPoolVisible(true);
+  studio.setReferencesVisible(true);
+  studio.setInspectorVisible(true);
+  assert.equal(studio.mediaPoolVisible, true);
+  assert.equal(studio.referencesVisible, true);
+  assert.equal(studio.inspectorVisible, true);
+  assert.equal(studio.genHistoryVisible, false);
+
+  studio.toggleGenerationHistory();
+  assert.equal(studio.genHistoryVisible, true, 'Opening Generation History sets genHistoryVisible');
+  assert.equal(studio.inspectorVisible, false, 'Opening Generation History closes Inspector on desktop');
+  assert.equal(studio.mediaPoolVisible, true, 'Opening Generation History keeps Media Pool open on desktop');
+  assert.equal(studio.referencesVisible, true, 'Opening Generation History keeps Slots open on desktop');
+  assert.equal(studio.inspector.hidden, true);
+  assert.equal(studio.genHistoryDrawer.root.hidden, false);
+  assert.equal(studio.root.classList.contains('h3cx-inspector-hidden'), false, 'Right grid column remains active while Generation History is open');
+  assert.equal(studio.genHistoryToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(studio.genHistoryToggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(studio.inspectorToggle.getAttribute('aria-expanded'), 'false');
+
+  // Opening Inspector closes Generation History
+  studio.setInspectorVisible(true);
+  assert.equal(studio.inspectorVisible, true);
+  assert.equal(studio.genHistoryVisible, false);
+  assert.equal(studio.genHistoryDrawer.root.hidden, true);
+  assert.equal(studio.genHistoryToggle.getAttribute('aria-expanded'), 'false');
+
+  // Closing both collapses the right column
+  studio.setInspectorVisible(false);
+  assert.equal(studio.root.classList.contains('h3cx-inspector-hidden'), true);
+
+  // 3. Narrow viewport (< 900px): symmetric mutual exclusion across all 4 drawers
+  globalThis.innerWidth = 800;
+  studio.narrowMedia.matches = true;
+  studio.layoutChanged();
+  const openCount = () => [studio.mediaPoolVisible, studio.referencesVisible, studio.inspectorVisible, studio.genHistoryVisible].filter(Boolean).length;
+  assert.ok(openCount() <= 1, 'layoutChanged enforces at most one drawer open below 900px');
+
+  studio.setMediaPoolVisible(true);
+  assert.deepEqual([studio.mediaPoolVisible, studio.referencesVisible, studio.inspectorVisible, studio.genHistoryVisible], [true, false, false, false]);
+  studio.setReferencesVisible(true);
+  assert.deepEqual([studio.mediaPoolVisible, studio.referencesVisible, studio.inspectorVisible, studio.genHistoryVisible], [false, true, false, false]);
+  studio.setInspectorVisible(true);
+  assert.deepEqual([studio.mediaPoolVisible, studio.referencesVisible, studio.inspectorVisible, studio.genHistoryVisible], [false, false, true, false]);
+  studio.setGenerationHistoryVisible(true);
+  assert.deepEqual([studio.mediaPoolVisible, studio.referencesVisible, studio.inspectorVisible, studio.genHistoryVisible], [false, false, false, true]);
+  studio.setMediaPoolVisible(true);
+  assert.deepEqual([studio.mediaPoolVisible, studio.referencesVisible, studio.inspectorVisible, studio.genHistoryVisible], [true, false, false, false]);
+
+  // 4. Mobile (390x844): More menu opens Media Pool and Generation History full-width with More active and focus restored on close
+  globalThis.innerWidth = 390;
+  studio.mobileMedia.matches = true;
+  studio.narrowMedia.matches = true;
+  studio.setMediaPoolVisible(false);
+  studio.setMobilePage('more');
+  assert.equal(studio.root.dataset.mobilePage, 'more');
+  assert.equal(studio.mobileButtons.more.getAttribute('aria-pressed'), 'true');
+
+  const moreButtons = findAll(studio.mobileMore, (n) => n.tagName === 'BUTTON');
+  const mediaPoolBtn = moreButtons.find((b) => b.textContent === 'Media Pool');
+  const genHistoryBtn = moreButtons.find((b) => b.textContent === 'Generation History');
+  assert.ok(mediaPoolBtn, 'More view includes Media Pool button');
+  assert.ok(genHistoryBtn, 'More view includes Generation History button');
+
+  let mediaPoolFocused = false;
+  mediaPoolBtn.focus = () => { mediaPoolFocused = true; document.activeElement = mediaPoolBtn; };
+  mediaPoolBtn.click();
+  assert.equal(studio.mobilePage, 'media-pool');
+  assert.equal(studio.root.dataset.mobilePage, 'media-pool');
+  assert.equal(studio.mediaPoolDrawer.root.hidden, false);
+  assert.equal(studio.genHistoryDrawer.root.hidden, true);
+  assert.equal(studio.mobileButtons.more.getAttribute('aria-pressed'), 'true', 'More tab stays active while Media Pool page is open');
+
+  studio.mediaPoolDrawer.closeBtn.click();
+  assert.equal(studio.mobilePage, 'more', 'Closing Media Pool from More returns to More');
+  assert.equal(studio.mediaPoolVisible, false);
+  assert.equal(mediaPoolFocused, true, 'Closing Media Pool restores focus to Media Pool button in More');
+
+  let genHistoryFocused = false;
+  genHistoryBtn.focus = () => { genHistoryFocused = true; document.activeElement = genHistoryBtn; };
+  genHistoryBtn.click();
+  assert.equal(studio.mobilePage, 'gen-history');
+  assert.equal(studio.root.dataset.mobilePage, 'gen-history');
+  assert.equal(studio.genHistoryDrawer.root.hidden, false);
+  assert.equal(studio.mediaPoolDrawer.root.hidden, true);
+  assert.equal(studio.mobileButtons.more.getAttribute('aria-pressed'), 'true', 'More tab stays active while Generation History page is open');
+
+  studio.genHistoryDrawer.closeBtn.click();
+  assert.equal(studio.mobilePage, 'more', 'Closing Generation History from More returns to More');
+  assert.equal(studio.genHistoryVisible, false);
+  assert.equal(genHistoryFocused, true, 'Closing Generation History restores focus to Generation History button in More');
 
   studio.destroy();
 });

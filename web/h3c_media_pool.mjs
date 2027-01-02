@@ -796,7 +796,7 @@ export class MediaPoolDrawer {
     this.closeBtn = el('button', 'h3ct-button h3cx-sidebar-close');
     this.closeBtn.type = 'button';
     decorateIcon(this.closeBtn, 'close', 'Close Media Pool');
-    this.closeBtn.addEventListener('click', () => this.studio?.setMediaPoolVisible?.(false, { user: true }));
+    this.closeBtn.addEventListener('click', () => this.studio?.setMediaPoolVisible?.(false, { user: true, restoreFocus: true }));
 
     headActions.append(this.importBtn, this.syncBtn, this.closeBtn);
     head.append(title, headActions);

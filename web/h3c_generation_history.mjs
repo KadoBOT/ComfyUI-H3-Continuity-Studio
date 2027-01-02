@@ -15,19 +15,14 @@ const SEARCH_DEBOUNCE_MS = 180;
 
 const CSS = `
 .h3cgh-drawer {
-  position: absolute;
-  top: 44px;
-  right: 0;
-  bottom: 0;
-  width: min(440px, 92vw);
-  z-index: 35;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
   background: var(--h3c-surface-panel, #171a21);
   border-left: 1px solid var(--h3c-border, #2c313c);
-  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.48);
   color: var(--h3c-text, #dfe3ea);
-  min-height: 0;
+  overflow: hidden;
 }
 .h3cgh-drawer[hidden], .h3cgh-drawer [hidden] { display: none; }
 .h3cgh-header {
@@ -642,7 +637,10 @@ export class GenerationHistoryDrawer {
     this.fetchHistory({reset: true});
   }
 
-  open({returnFocusTo = null} = {}) {
+  open({returnFocusTo = null, _fromStudio = false} = {}) {
+    if (!_fromStudio && typeof this.studio?.setGenerationHistoryVisible === 'function') {
+      return this.studio.setGenerationHistoryVisible(true, {returnFocusTo});
+    }
     this._returnFocusEl = returnFocusTo ?? (typeof document !== 'undefined' ? document.activeElement : null);
     this.isOpen = true;
     this.root.hidden = false;
@@ -652,7 +650,11 @@ export class GenerationHistoryDrawer {
     return this.fetchHistory({reset: true});
   }
 
-  close({restoreFocus = false} = {}) {
+  close({restoreFocus = false, _fromStudio = false} = {}) {
+    if (!_fromStudio && typeof this.studio?.setGenerationHistoryVisible === 'function') {
+      this.studio.setGenerationHistoryVisible(false, {restoreFocus});
+      return;
+    }
     this._clearDebounce();
     this._abort?.abort?.();
     this._abort = null;
