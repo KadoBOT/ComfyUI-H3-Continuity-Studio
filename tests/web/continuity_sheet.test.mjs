@@ -275,10 +275,10 @@ const {
   formatSequenceTimecode,
   renderStoryboardReportHtml,
   sanitizeReportImageSrc,
-} = await import('../../web/h3c_continuity_sheet.mjs?v=1338fbbe12d1');
-const { CheckPanel } = await import('../../web/h3c_check.mjs?v=4d0d3af6d462');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=2ae698428a1e');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=978b4571161d');
+} = await import('../../web/h3c_continuity_sheet.mjs?v=99e424d01cdc');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=b68acb03a5f4');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=1e64ded53c16');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=cfc948a5f94f');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
@@ -966,14 +966,20 @@ test('ContinuitySheetModal Identity Consistency Matrix displays cast/location dr
       { id: 'c3', status: 'next' },
     ],
   };
+  const toasts = [];
   const editor = {
     state,
     status,
     selected: 0,
     readOnly: [],
     statusOf: (box) => status.boxes.find((b) => b.id === box.id) ?? null,
-    host: { project: { name: 'demo' }, context: () => 39, connected: () => ({ images: [] }) },
-    undoStep: () => { undoCount += 1; },
+    host: {
+      project: { name: 'demo' },
+      context: () => 39,
+      connected: () => ({ images: [] }),
+      undoStep: () => { undoCount += 1; },
+      showUndoToast: (msg) => { toasts.push(msg); },
+    },
     commit: () => { commitCount += 1; },
   };
 
@@ -1040,8 +1046,10 @@ test('ContinuitySheetModal Identity Consistency Matrix displays cast/location dr
   const pinBtn = findAll(modalOk.bodyEl, (n) => n.dataset?.action === 'apply-identity-anchors')[0];
   assert.ok(pinBtn, 'Renders 1-click Pin Anchors button');
   pinBtn.click();
-  assert.equal(undoCount, 1);
+  assert.equal(undoCount, 2);
   assert.equal(commitCount, 1);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /1 visual memory anchor.*Clip 3/);
   assert.equal(state.boxes[2].memory, 'selected');
   assert.deepEqual(state.boxes[2].memories, [{ box: 'c1', frame: 24, label: 'Mara root look' }]);
   assert.equal(pinBtn.textContent, 'Pinned');
@@ -1319,3 +1327,261 @@ test('exportStoryboardReportHtml beats serial latency on 50 clips (100 unique UR
   // Serial 100 * 15ms >= 1500ms; default concurrency 6 takes ~17 * 15ms (~260ms).
   assert.ok(elapsedMs < 900, `expected concurrent export (<900ms) to beat serial ~1500ms, got ${elapsedMs.toFixed(1)}ms`);
 });
+
+test('ContinuitySheetModal renders inline Retry button on matrix error and recovers on click', async () => {
+  setupContinuityDom();
+  const state = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 73, cut: true, prompt: 'Shot 1.' },
+      { id: 'c2', frames: 68, cut: false, prompt: 'Shot 2.' },
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      { id: 'c1', status: 'done', video: { file: 'c1.mp4', frames: 73, fps: 24 } },
+      { id: 'c2', status: 'done', video: { file: 'c2.mp4', frames: 68, fps: 24 } },
+    ],
+  };
+  const editor = {
+    state,
+    status,
+    selected: 0,
+    readOnly: [],
+    statusOf: (box) => status.boxes.find((b) => b.id === box.id) ?? null,
+    host: { project: { name: 'retry-proj' }, context: () => 39, connected: () => ({ images: [] }) },
+  };
+
+  let calls = 0;
+  let resolveSecond = null;
+  const modal = new ContinuitySheetModal(editor, {
+    fetchImpl: async (url) => {
+      assert.equal(url, '/h3c/timeline/identity-matrix');
+      calls += 1;
+      if (calls === 1) {
+        return { ok: false, status: 500, json: async () => ({ ok: false, error: 'Identity analyzer timed out.' }) };
+      }
+      await new Promise((resolve) => { resolveSecond = resolve; });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          drifted: false,
+          drift_onset_index: null,
+          flagged_indices: [],
+          cast_clusters: {
+            mara: {
+              cluster_kind: 'cast',
+              cluster_id: 'Mara',
+              clip_indices: [0, 1],
+              root_fidelity: [1.0, 0.96],
+              adjacent_fidelity: [1.0, 0.96],
+              quality_health: [0.98, 0.97],
+              cusum_curve: [0.0, 0.01],
+              drifted: false,
+            },
+          },
+          alerts: [],
+          recommendations: [],
+        }),
+      };
+    },
+  });
+
+  modal.open();
+  modal.viewMode = 'matrix';
+  await modal.loadIdentityMatrix();
+
+  assert.equal(calls, 1);
+  assert.match(modal.bodyEl.textContent, /Identity analyzer timed out\./);
+  const retryBtn = findAll(modal.bodyEl, (n) => n.tagName === 'BUTTON' && n.dataset?.action === 'retry-identity-matrix')[0];
+  assert.ok(retryBtn, 'renders inline Retry button inside error box');
+  assert.equal(retryBtn.textContent, 'Retry');
+  assert.equal(retryBtn.classList.contains('h3ccs-btn'), true);
+
+  let defaultPrevented = false;
+  let propagationStopped = false;
+  document.activeElement = retryBtn;
+  retryBtn.dispatchEvent({
+    type: 'click',
+    bubbles: true,
+    preventDefault() { defaultPrevented = true; },
+    stopPropagation() { propagationStopped = true; },
+  });
+  assert.equal(defaultPrevented, true);
+  assert.equal(propagationStopped, true);
+  assert.equal(document.activeElement, modal.dialog, 'activating focused Retry moves focus to dialog instead of document.body');
+  assert.equal(modal.identityMatrixLoading, true);
+  assert.equal(calls, 2);
+
+  resolveSecond();
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(modal.identityMatrixLoading, false);
+  assert.equal(modal.identityMatrixError, '');
+  assert.ok(modal.identityMatrix);
+  assert.match(modal.bodyEl.textContent, /Consistent/);
+  modal.close({ restoreFocus: false });
+});
+
+test('ContinuitySheetModal drops out-of-order, post-switch, and post-close identity matrix responses without clobbering state or loading', async () => {
+  setupContinuityDom();
+  const state = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 73, cut: true, prompt: 'Shot 1.' },
+      { id: 'c2', frames: 68, cut: false, prompt: 'Shot 2.' },
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      { id: 'c1', status: 'done' },
+      { id: 'c2', status: 'done' },
+    ],
+  };
+  let currentProjectId = 'proj-a';
+  let currentSequenceName = 'seq-a';
+  const editor = {
+    state,
+    status,
+    selected: 0,
+    readOnly: [],
+    statusOf: (box) => status.boxes.find((b) => b.id === box.id) ?? null,
+    // Matches production editor.host adapter shape (projectId & sequenceName functions, no story.title)
+    host: {
+      projectId: () => currentProjectId,
+      sequenceName: () => currentSequenceName,
+      context: () => 39,
+      connected: () => ({ images: [] }),
+    },
+  };
+
+  const pending = [];
+  const modal = new ContinuitySheetModal(editor, {
+    fetchImpl: () => new Promise((resolve, reject) => {
+      pending.push({ resolve, reject });
+    }),
+  });
+
+  modal.open();
+  modal.viewMode = 'matrix';
+
+  // 1) Out-of-order concurrent requests: req1 rejects after req2 starts; req2 stays loading and wins
+  const p1 = modal.loadIdentityMatrix();
+  const p2 = modal.loadIdentityMatrix();
+  assert.equal(pending.length, 2);
+  assert.equal(modal.identityMatrixLoading, true);
+
+  pending[0].reject(new Error('stale network failure'));
+  await p1;
+  assert.equal(modal.identityMatrixLoading, true, 'older rejection must not clear loading for newer request');
+  assert.equal(modal.identityMatrixError, '', 'older rejection must not write stale error');
+
+  pending[1].resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      drifted: false,
+      clips: [{ id: 'c1' }, { id: 'c2' }],
+      cast_clusters: {},
+      alerts: [],
+      recommendations: [],
+    }),
+  });
+  await p2;
+  assert.equal(modal.identityMatrixLoading, false);
+  assert.equal(modal.identityMatrixError, '');
+  assert.equal(modal.identityMatrix?.drifted, false);
+
+  // 2) Project switch while latest request is in flight: late Project A response is dropped AND loading is unwedged
+  const p3 = modal.loadIdentityMatrix();
+  assert.equal(pending.length, 3);
+  assert.equal(modal.identityMatrixLoading, true);
+
+  currentProjectId = 'proj-b';
+  currentSequenceName = 'seq-b';
+  pending[2].resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      drifted: true,
+      clips: [{ id: 'stale-a' }],
+      cast_clusters: {},
+      alerts: [],
+      recommendations: [],
+    }),
+  });
+  await p3;
+  assert.equal(modal.identityMatrix, null, 'stale Project A response must not leak into Project B');
+  assert.equal(modal.identityMatrixError, '');
+  assert.equal(modal.identityMatrixLoading, false, 'in-flight project switch on latest token must not wedge loading=true');
+  const refreshBtn = findAll(modal.bodyEl, (n) => n.dataset?.action === 'refresh-identity-matrix')[0];
+  assert.equal(refreshBtn?.disabled, false, 'Refresh Matrix button is re-enabled after unwedging');
+
+  // 3) Re-opening in viewMode === 'matrix' after mid-load close() auto-loads instead of showing false empty state
+  const p4 = modal.loadIdentityMatrix();
+  assert.equal(pending.length, 4);
+  assert.equal(modal.identityMatrixLoading, true);
+  modal.close({ restoreFocus: false });
+  assert.equal(modal.identityMatrixLoading, false);
+
+  pending[3].resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      drifted: true,
+      clips: [{ id: 'after-close' }],
+    }),
+  });
+  await p4;
+  assert.equal(modal.identityMatrix, null, 'response arriving after close must be dropped');
+  assert.equal(modal.identityMatrixError, '');
+
+  // Reopen while still in viewMode === 'matrix' -> automatically kicks off a fresh matrix load
+  modal.open();
+  assert.equal(pending.length, 5, 'reopening in matrix mode with empty cache auto-triggers loadIdentityMatrix()');
+  assert.equal(modal.identityMatrixLoading, true);
+  pending[4].resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      drifted: false,
+      clips: [{ id: 'proj-b-1' }],
+      cast_clusters: {},
+      alerts: [],
+      recommendations: [],
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(modal.identityMatrixLoading, false);
+  assert.equal(modal.identityMatrix?.clips?.[0]?.id, 'proj-b-1');
+
+  // 4) Switching projects while modal is closed and reopening in matrix mode clears old cache and auto-loads new project
+  modal.close({ restoreFocus: false });
+  currentProjectId = 'proj-c';
+  currentSequenceName = 'seq-c';
+  modal.open();
+  assert.equal(modal.identityMatrix, null);
+  assert.equal(pending.length, 6, 'reopening on new project in matrix mode auto-loads new project matrix');
+  assert.equal(modal.identityMatrixLoading, true);
+
+  // 5) resetForProject() closes without restoring focus, clears cached matrix/error/loading, and resets viewMode
+  const opener = document.createElement('button');
+  modal.opener = opener;
+  document.activeElement = modal.closeBtn;
+  modal.resetForProject();
+  assert.equal(modal.isOpen, false);
+  assert.equal(modal.viewMode, 'sheet');
+  assert.equal(modal.identityMatrix, null);
+  assert.equal(modal.identityMatrixError, '');
+  assert.equal(modal.identityMatrixLoading, false);
+  assert.notEqual(document.activeElement, opener, 'resetForProject must not restore focus to old opener');
+});
+

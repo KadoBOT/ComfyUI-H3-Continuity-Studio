@@ -1,7 +1,7 @@
 // Session-only edit snapshots. Files and running jobs are deliberately not part of an edit.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {preparationOf} from './h3c_reference_preparation.mjs?v=8aa9766feca9';
-import {CACHED_REF_COPY} from './h3c_copy.mjs?v=9c6375399648';
+import {preparationOf} from './h3c_reference_preparation.mjs?v=edebca5869ac';
+import {CACHED_REF_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
 
 export function editingSnapshot(timeline) {
   return dropReceipts(structuredClone(timeline));
@@ -269,3 +269,69 @@ export function historyShortcut(event) {
   const key = event.key.toLowerCase();
   return key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : key === 'y' && !event.shiftKey ? 'redo' : null;
 }
+
+export const UNDO_MUTATION_NOOP = Symbol.for('h3c.undoMutationNoop');
+
+export function isEditorReadOnly(editor) {
+  return Boolean(editor?.readOnly?.length || editor?.promptDraftsReady?.() === false);
+}
+
+/**
+ * Shared Studio undoable mutation lifecycle:
+ * guards read-only state, brackets mutation+commit with `host.undoStep`, and emits `host.showUndoToast`.
+ */
+export function commitWithUndoToast(editor, mutateFn, options = {}) {
+  const {
+    toast = '',
+    toastOptions,
+    shouldCommit = null,
+    afterCommit = null,
+    onReadOnly = null,
+    renderPanel,
+  } = options ?? {};
+
+  if (!editor) {
+    return {committed: false, readOnly: false, noOp: false, commitFailed: false, result: undefined, toastMessage: ''};
+  }
+  if (isEditorReadOnly(editor)) {
+    onReadOnly?.(editor);
+    return {committed: false, readOnly: true, noOp: false, commitFailed: false, result: undefined, toastMessage: ''};
+  }
+
+  editor.host?.undoStep?.();
+  const result = mutateFn(editor.state, editor);
+
+  const isNoOp = result === UNDO_MUTATION_NOOP
+    || (typeof shouldCommit === 'function' && !shouldCommit(result));
+  if (isNoOp) {
+    return {
+      committed: false,
+      readOnly: false,
+      noOp: true,
+      commitFailed: false,
+      result: result === UNDO_MUTATION_NOOP ? undefined : result,
+      toastMessage: '',
+    };
+  }
+
+  const commitResult = renderPanel === undefined ? editor.commit?.() : editor.commit?.(renderPanel);
+  if (commitResult === false) {
+    return {committed: false, readOnly: false, noOp: false, commitFailed: true, result, toastMessage: ''};
+  }
+
+  afterCommit?.(result, editor);
+  editor.host?.undoStep?.();
+
+  const rawToast = typeof toast === 'function' ? toast(result) : toast;
+  const toastMessage = String(rawToast ?? '').trim();
+  if (toastMessage) {
+    if (toastOptions && typeof toastOptions === 'object') {
+      editor.host?.showUndoToast?.(toastMessage, toastOptions);
+    } else {
+      editor.host?.showUndoToast?.(toastMessage);
+    }
+  }
+
+  return {committed: true, readOnly: false, noOp: false, commitFailed: false, result, toastMessage};
+}
+
