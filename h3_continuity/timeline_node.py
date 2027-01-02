@@ -2684,9 +2684,14 @@ def _resolve_edit_audio_pin(folder, parsed, manifest, bridge, before_idx, after_
     return {"waveform": wave.unsqueeze(0), "sample_rate": out_sr}, None
 
 
+def _is_calibrated_vae_wrapper(vae) -> bool:
+    """Return True when `vae` is a CalibratedVAEWrapper proxy around a Video VAE."""
+    return vae is not None and type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae")
+
+
 def _unwrap_vae(vae):
     """Return the underlying raw Video VAE if `vae` is a CalibratedVAEWrapper."""
-    while vae is not None and type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae"):
+    while _is_calibrated_vae_wrapper(vae):
         vae = vae._vae
     return vae
 
@@ -4256,7 +4261,42 @@ class H3C_Timeline(io.ComfyNode):
                     lora_stamps.append((lora_name, disk_cache.weight_fingerprint(lora_name, ("loras",))))
             if lora_stamps:
                 value += (("clip_loras", lora_stamps),)
-            if parsed.vae_calibrator_strength > 0.0:
+            vae_in = kwargs.get("vae")
+            if _is_calibrated_vae_wrapper(vae_in):
+                if parsed.vae_calibrator_strength > 0.0:
+                    eff_strength = parsed.vae_calibrator_strength
+                else:
+                    raw_in_strength = getattr(vae_in, "strength", 0.0)
+                    if isinstance(raw_in_strength, bool):
+                        return float("nan")
+                    eff_strength = float(raw_in_strength or 0.0)
+                    if not math.isfinite(eff_strength):
+                        return float("nan")
+                if eff_strength > 0.0:
+                    in_offset = int(getattr(vae_in, "abs_offset", 0) or 0)
+                    w_path = getattr(vae_in, "weight_path", None)
+                    w_name = getattr(vae_in, "weight_name", None)
+                    if w_path is not None:
+                        w_path_str = str(w_path)
+                        w_label = str(w_name) if w_name is not None else os.path.basename(w_path_str)
+                        w_fp = disk_cache.weight_fingerprint_for_path(w_path)
+                        cal_fp = ("vae_calibrator_wired", w_label, w_path_str, w_fp, eff_strength, in_offset)
+                    elif getattr(vae_in, "_calibrator", None) is not None:
+                        cal_fp = ("vae_calibrator_wired", w_name, id(vae_in._calibrator), eff_strength, in_offset)
+                    else:
+                        bundled_fp = disk_cache.bundled_weight_fingerprint(
+                            "vae_calibrator",
+                            continuity_resolution.vae_calibrator_path,
+                            continuity_resolution.vae_calibrator_filename,
+                            eff_strength,
+                        )
+                        if disk_cache._is_nan(bundled_fp):
+                            return float("nan")
+                        cal_fp = (bundled_fp, eff_strength, in_offset)
+                    if disk_cache._is_nan(cal_fp):
+                        return float("nan")
+                    value += (cal_fp,)
+            elif parsed.vae_calibrator_strength > 0.0:
                 cal_fp = disk_cache.bundled_weight_fingerprint(
                     "vae_calibrator",
                     continuity_resolution.vae_calibrator_path,
@@ -4412,7 +4452,47 @@ class H3C_Timeline(io.ComfyNode):
             nonlocal _cal_vae_cache
             if _cal_vae_cache is not None:
                 return _cal_vae_cache
-            if raw_vae is None or parsed.vae_calibrator_strength <= 0.0:
+            if raw_vae is None:
+                _cal_vae_cache = None
+                return _cal_vae_cache
+            if _is_calibrated_vae_wrapper(vae):
+                in_strength = float(getattr(vae, "strength", 0.0) or 0.0)
+                in_offset = int(getattr(vae, "abs_offset", 0) or 0)
+                in_calibrator = getattr(vae, "_calibrator", None)
+                in_weight_path = getattr(vae, "weight_path", None)
+                in_weight_name = getattr(vae, "weight_name", None)
+                if parsed.vae_calibrator_strength <= 0.0:
+                    _cal_vae_cache = vae if in_strength > 0.0 else raw_vae
+                    return _cal_vae_cache
+                if in_calibrator is not None:
+                    if in_strength == parsed.vae_calibrator_strength and vae._vae is raw_vae:
+                        _cal_vae_cache = vae
+                        return _cal_vae_cache
+                    import sys as _sys
+                    lc_mod = _sys.modules.get("h3_continuity.learned_continuity")
+                    if lc_mod is None:
+                        from . import learned_continuity as lc_mod
+                    _cal_vae_cache = lc_mod.CalibratedVAEWrapper(
+                        raw_vae,
+                        in_calibrator,
+                        strength=parsed.vae_calibrator_strength,
+                        abs_offset=in_offset,
+                        weight_path=in_weight_path,
+                        weight_name=in_weight_name,
+                    )
+                    return _cal_vae_cache
+                import sys as _sys
+                lc_mod = _sys.modules.get("h3_continuity.learned_continuity")
+                if lc_mod is None:
+                    from . import learned_continuity as lc_mod
+                _cal_vae_cache = lc_mod.wrap_vae_with_calibrator(
+                    raw_vae,
+                    strength=parsed.vae_calibrator_strength,
+                    abs_offset=in_offset,
+                    path=in_weight_path,
+                )
+                return _cal_vae_cache
+            if parsed.vae_calibrator_strength <= 0.0:
                 _cal_vae_cache = raw_vae
                 return _cal_vae_cache
             import sys as _sys
@@ -6501,7 +6581,7 @@ class H3C_Timeline(io.ComfyNode):
         overlap_meta = cont.overlap_meta
         base_ctx = int(base_entry.get("context_frames") or 0) if isinstance(base_entry, dict) else 0
 
-        cal_wrapper = vae if (type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae")) else None
+        cal_wrapper = vae if _is_calibrated_vae_wrapper(vae) else None
         raw_vae = _unwrap_vae(vae)
 
         base_video = None
