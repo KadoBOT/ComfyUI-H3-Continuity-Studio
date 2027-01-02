@@ -10,7 +10,7 @@ Open **Export ▾** in the Stage bar to choose an export workflow:
 | --- | --- | --- |
 | **Export master** / **Export video** | Background MP4 assembly | You want a single downloadable `<name>_full.mp4`, `<name>_sofar.mp4`, or `<name>_partial.mp4` ([Full video and projects](full-video-and-projects.md#the-full-video)). |
 | **Continuous Export** | Pre-flight check and continuous latent export | You want seamless latent-space video and BigVGAN Halo audio decoding without pixel-space seam blending. |
-| **Delivery & Audio Stems…** | **Export** dialog (**Video Delivery** tab) | You need mezzanine or archival codecs (`ProRes`, `DNxHR`, `FFV1`), ITU-R BS.1770-4 loudness targeting, lossless `WAV`/`FLAC` stems, or `[in_frame, out_frame)` range exports. |
+| **Delivery & Audio Stems…** | **Export** dialog (**Video Delivery** tab) | You need mezzanine or archival codecs (`ProRes`, `DNxHR`, `FFV1`), ITU-R BS.1770-4 loudness targeting, lossless `WAV`/`FLAC` stems, `[in_frame, out_frame)` range exports, or the sequential **Render Queue** to batch multiple deliveries. |
 | **Export FCPXML / EDL…** | **Export** dialog (**NLE Interchange** tab) | You want to hand off the editable timeline to DaVinci Resolve, Final Cut Pro, Premiere Pro, Avid, or an OpenTimelineIO pipeline. |
 | **Export Subtitles (SRT / VTT)…** | **Export** dialog (**Subtitles** tab) | You want sequence-aligned `SRT` or `WebVTT` sidecar captions or burned-in open captions. |
 
@@ -51,6 +51,7 @@ At the bottom of the **Video Delivery** tab, the **Render Queue** lets you queue
 - **Add to Queue:** Validates your current **Video Delivery** settings, **Export scope**, and enabled **Audio Stems** / **Subtitles** options, then appends a `Queued` job to the server-side queue without starting an encode immediately.
 - **Render All:** Starts the server's single-flight sequential worker to encode queued jobs one at a time in FIFO order (never running overlapping ffmpeg encodes). While the queue worker is active, single-click **Export video** is disabled to prevent contention; once a job finishes, direct download links appear inline on the job row.
 - **Job scope and persistence:** Each queued job snapshots its sequence name, delivery preset/overrides, mastering options, and **Export scope** (`Full timeline` or `[in_frame, out_frame)`) in Studio's server-side SQLite database. The **Render Queue** list displays jobs for the currently open sequence and hydrates automatically whenever you reopen the **Export** dialog or reload the browser, updating live over WebSocket (with automatic polling fallback while active).
+- **Persistent status pill:** While jobs are queued, running, or have finished/failed, Studio displays a persistent **Render Queue** status pill in the Stage bar with live progress, direct download links for completed jobs, and a one-click button to reopen the queue without keeping the **Export** dialog open.
 - **Cancel and Retry:**
   - **Cancel** on a `Queued` job removes it from the pending queue immediately and marks it `Cancelled`. **Cancel** on a `Running` job requests cooperative cancellation (`Cancelling…`) and marks it `Cancelled` once the active encode exits.
   - **Retry** on a `Failed` or `Cancelled` job resets it back to `Queued` and automatically schedules it on the sequential worker—if another job is already encoding (even on another sequence), the retried job runs automatically once the active encode finishes without needing another click.
@@ -76,6 +77,14 @@ Switch to the **Audio Stems** tab to configure mixing, lossless stem output, and
 
 !!! note "Loudness scope on stems"
     Loudness normalization applies to **Video Delivery** exports and the combined **mix** stem. Individual **generated** and **soundtrack** stems remain un-normalized so you keep full headroom for external DAW mixing.
+
+#### Room-Tone Matching
+
+By default (`room_tone_matching=true`), Studio applies scene-scoped **O(N) room-tone matching** and **equal-power boundary cross-bedding** to generated clip audio across same-scene cuts on video delivery, lossless audio stem, NLE interchange-with-stems (`include_stems=true`), and continuous-latent exports:
+
+- **Same-scene cuts:** Matches room-tone levels per scene in a single O(N) pass (at most once per clip) and cross-beds cut boundaries with equal-power smoothing so ambient noise floors do not jump between adjacent shots.
+- **`new_scene` boundary isolation:** Boundaries marked `new_scene` stay isolated with micro-declick instead of cross-bedding ambience across distinct scenes.
+- **Diagnostic opt-out:** Pass `room_tone_matching=false` via the HTTP API (`POST /h3c/timeline/video/build`, `POST /h3c/timeline/export/stems`, or `POST /h3c/api/v1/projects/{project_id}/export`) or MCP tools (`h3_timeline_build_video`, `h3_export_stems`, `h3_export_interchange`) when you want raw, un-matched clip audio for A/B diagnostics.
 
 ## NLE Interchange (`Export FCPXML / EDL…`)
 
@@ -107,12 +116,12 @@ Click **Export Subtitles (SRT / VTT)…** in the **Export ▾** menu (or open th
 
 ## Continuous Export
 
-**Continuous Export** (backed by **`H3C_ExportContinuousLatent`**) decodes contiguous same-scene runs directly from saved native `.safetensors` latents in **O(1) RAM** using chunked Video VAE streaming and BigVGAN Halo audio decoding—eliminating pixel-space seam blending and clip-to-clip audio loudness jumps. See [Continuous latent export & Halo AV decode](../continuity/long-chains.md#continuous-latent-export-halo-av-decode) for the underlying node architecture.
+**Continuous Export** (backed by **`H3C_ExportContinuousLatent`**) decodes contiguous same-scene runs directly from saved native `.safetensors` latents in **O(1) RAM** using chunked Video VAE streaming and BigVGAN Halo audio decoding—eliminating pixel-space seam blending and clip-to-clip audio loudness jumps, with scene-scoped [Room-Tone Matching](#room-tone-matching) and boundary cross-bedding enabled by default across same-scene cuts (while isolating `new_scene` boundaries). See [Continuous latent export & Halo AV decode](../continuity/long-chains.md#continuous-latent-export-halo-av-decode) for the underlying node architecture.
 
 In addition to H.264/HEVC MP4, `H3C_ExportContinuousLatent` supports the same delivery pipeline options as **Delivery & Audio Stems…**:
 
 - **Delivery profiles:** `H.264 MP4`, `HEVC MP4`, `ProRes 422 MOV`, `ProRes 422 HQ MOV`, `DNxHR MOV`, and `FFV1 MKV`.
-- **Loudness mastering:** ITU-R BS.1770-4 presets (`off`, `streaming_14` `-14 LUFS`, `podcast_16` `-16 LUFS`, `broadcast_24` `-24 LUFS`, or a custom LUFS target) plus audio bus routing, gains, and soft-knee clip protection.
+- **Loudness mastering & room-tone matching:** ITU-R BS.1770-4 presets (`off`, `streaming_14` `-14 LUFS`, `podcast_16` `-16 LUFS`, `broadcast_24` `-24 LUFS`, or a custom LUFS target) plus audio bus routing, gains, soft-knee clip protection, and default-on [Room-Tone Matching](#room-tone-matching).
 - **Lossless audio stems:** Aligned `WAV` or `FLAC` stems alongside the exported video.
 - **Subtitles & open captions:** Paired `.srt` / `.vtt` sidecar export and optional Pillow caption burn-in.
 - **Range export:** Half-open `[in_frame, out_frame)` slicing.
