@@ -5091,6 +5091,7 @@ class H3C_Timeline(io.ComfyNode):
             manifest=manifest, take_index=take_index,
         )
         memory_args = {}
+        prev_continuation_notes = []
         if video is not None:
             carry_tok = timing.tokens_for_frames(context) if (context >= 5 and context % 17 == 5) else int(video.shape[2])
             tail_window = max(carry_tok, min(12, int(video.shape[2])))
@@ -5100,7 +5101,7 @@ class H3C_Timeline(io.ComfyNode):
                 parsed.continuation_guide, folder, previous, box_mode=box.slots.mode, carried_video=carried_tail_video
             )
             if guide_note:
-                box.notes.append(guide_note)
+                prev_continuation_notes.append(guide_note)
             if parsed.continuation_guide is not False:
                 memory_args["carried_video"] = carried_tail_video
                 if isinstance(previous, dict) and previous.get("exit_motion") is not None:
@@ -5112,7 +5113,7 @@ class H3C_Timeline(io.ComfyNode):
                 if (not stacks.has_clip_edits(parsed, previous_index)
                         and box_checks.is_post_processed_video(previous)
                         and not store.has_guide_frame(folder, previous)):
-                    box.notes.append(
+                    prev_continuation_notes.append(
                         f"Warning: box {previous_index + 1} has no saved guide_frames on a post-processed/interpolated "
                         "video; falling back to finished _last.png, which may mismatch carried latents."
                     )
@@ -5324,20 +5325,68 @@ class H3C_Timeline(io.ComfyNode):
                     ext_prompt = str(ge_spec.get("prompt") or "").strip() or box.prompt
                     ext_box = copy.copy(box)
                     ext_box.prompt = ext_prompt
+                    ext_box.slots = copy.copy(box.slots)
+                    ext_memory_args = {
+                        k: memory_args[k]
+                        for k in ("memories", "memory_frames", "memory_pixels")
+                        if k in memory_args
+                    }
                     if ge_dir == "head":
                         ext_box.frames = run_total
                         ext_box.carried = 0
                         ext_box.generated = run_total
                         ext_box.fresh = True
+                        ext_box.slots.first = None
+                        ext_box.slots.last = None
                     else:
                         ext_box.frames = ge_new_frames
                         ext_box.carried = eff_anchor_ctx
                         ext_box.generated = run_total
                         ext_box.fresh = False
+                        ext_box.slots.first = None
+                        if "endpoint_images" in memory_args:
+                            tail_endpoints = {
+                                k: v for k, v in memory_args["endpoint_images"].items() if k != "first"
+                            }
+                            if tail_endpoints:
+                                ext_memory_args["endpoint_images"] = tail_endpoints
+                        ext_carry_tok = (
+                            timing.tokens_for_frames(eff_anchor_ctx)
+                            if (eff_anchor_ctx >= 5 and eff_anchor_ctx % 17 == 5)
+                            else int(prior_video.shape[2])
+                        )
+                        ext_tail_window = max(ext_carry_tok, min(12, int(prior_video.shape[2])))
+                        ext_tail_start = max(0, int(prior_video.shape[2]) - ext_tail_window)
+                        ext_carried_tail_video = (
+                            prior_video[:1, :, ext_tail_start:]
+                            if ext_tail_start % 5 == 0
+                            else prior_video[:1, :, -min(ext_carry_tok, int(prior_video.shape[2])):]
+                        )
+                        ext_use_guide, ext_guide_note = resolve_continuation_guide(
+                            parsed.continuation_guide,
+                            folder,
+                            prior_entry,
+                            box_mode=ext_box.slots.mode,
+                            carried_video=ext_carried_tail_video,
+                        )
+                        if ext_guide_note:
+                            box.notes.append(ext_guide_note)
+                        if parsed.continuation_guide is not False:
+                            ext_memory_args["carried_video"] = ext_carried_tail_video
+                            if isinstance(prior_entry, dict) and prior_entry.get("exit_motion") is not None:
+                                ext_memory_args["exit_motion"] = prior_entry.get("exit_motion")
+                        if ext_use_guide:
+                            ext_memory_args["continuation_image"] = store.load_continuation_frame(folder, prior_entry)
+                            if (box_checks.is_post_processed_video(prior_entry)
+                                    and not store.has_guide_frame(folder, prior_entry)):
+                                box.notes.append(
+                                    f"Warning: box {next_index + 1} has no saved guide_frames on a post-processed/interpolated "
+                                    "video; falling back to finished _last.png, which may mismatch carried latents."
+                                )
                     positive, latent = conditioning.encode(
                         ext_box, eff_clip, raw_vae, audio_vae, width, height, ref_image_size,
                         refs(next_index), effective_audios[next_index],
-                        skip_ref_audios=(pin_slot,) if pin_slot else (), **memory_args,
+                        skip_ref_audios=(pin_slot,) if pin_slot else (), **ext_memory_args,
                     )
                     if ge_dir == "head":
                         ext = generative_extend.build_head_precursor_latent(
@@ -5443,6 +5492,7 @@ class H3C_Timeline(io.ComfyNode):
                 )
 
         if not ge_active:
+            box.notes.extend(prev_continuation_notes)
             positive, latent = conditioning.encode(box, eff_clip, raw_vae, audio_vae, width, height, ref_image_size,
                                                    refs(next_index), effective_audios[next_index],
                                                    skip_ref_audios=(pin_slot,) if pin_slot else (), **memory_args)

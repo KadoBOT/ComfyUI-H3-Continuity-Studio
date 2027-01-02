@@ -1061,6 +1061,58 @@ def _resolve_builder_plan(
     )
 
 
+def _sanitize_anchor_keyframes(
+    positive: Any,
+    *,
+    direction: str,
+    anchor_context_frames: int,
+    generated_new_frames: int,
+    run_total_frames: int,
+) -> Any:
+    """Strip video `minimax_keyframes` landing inside frozen anchor ranges without mutating caller inputs.
+
+    - Tail extension freezes `[0, anchor_context_frames - 1]`.
+    - Head pre-extend freezes `[generated_new_frames, run_total_frames - 1]` and negative suffix indices such as `-1`.
+    - Preserves audio-only `cond_audio` keyframes (`latent is None and audio_latent is not None`).
+    """
+    if positive is None:
+        return None
+    out = []
+    for item in positive:
+        if not (isinstance(item, (list, tuple)) and len(item) >= 2 and isinstance(item[1], dict)):
+            out.append(item)
+            continue
+        embedding, meta = item[0], item[1]
+        keyframes = meta.get("minimax_keyframes")
+        if not keyframes:
+            out.append([embedding, meta])
+            continue
+        kept = []
+        for kf in keyframes:
+            if not isinstance(kf, dict):
+                kept.append(kf)
+                continue
+            if kf.get("latent") is None and kf.get("audio_latent") is not None:
+                kept.append(kf)
+                continue
+            rfi = kf.get("resolved_frame_index")
+            if isinstance(rfi, bool) or not isinstance(rfi, (int, float)):
+                kept.append(kf)
+                continue
+            eff_rfi = (run_total_frames + rfi) if rfi < 0 else rfi
+            if direction == "tail":
+                in_frozen = 0 <= eff_rfi < anchor_context_frames
+            else:
+                in_frozen = (generated_new_frames <= eff_rfi < run_total_frames) or rfi == -1
+            if not in_frozen:
+                kept.append(kf)
+        new_meta = {k: v for k, v in meta.items() if k != "minimax_keyframes"}
+        if kept:
+            new_meta["minimax_keyframes"] = kept
+        out.append([embedding, new_meta])
+    return out
+
+
 def build_tail_extend_latent(
     source_video: Any,
     source_audio: Any,
@@ -1124,13 +1176,19 @@ def build_tail_extend_latent(
         audio_continuation=plan.audio_continuation,
     )
 
-    positive_out = positive
-    if plan.carry_audio and plan.audio_continuation == "guide" and positive is not None:
+    positive_out = _sanitize_anchor_keyframes(
+        positive,
+        direction="tail",
+        anchor_context_frames=plan.anchor_context_frames,
+        generated_new_frames=plan.generated_new_frames,
+        run_total_frames=plan.run_total_frames,
+    )
+    if plan.carry_audio and plan.audio_continuation == "guide" and positive_out is not None:
         guide_audio, target_start_tick, _ = latents.extract_audio_guide(
             source_frames, src_a, plan.anchor_context_frames, audio_context_frames
         )
         positive_out = latents.inject_audio_guide(
-            positive, guide_audio, target_start_tick, max_ticks=plan.run_audio_ticks
+            positive_out, guide_audio, target_start_tick, max_ticks=plan.run_audio_ticks
         )
 
     eff_halo = min(plan.halo_ticks, source_ticks)
@@ -1226,13 +1284,19 @@ def build_head_pre_extend_latent(
     anchor_audio_ticks = ticks_for_frames(plan.anchor_context_frames)
     audio_anchor_start = audio_tail_start(plan.run_total_frames, plan.run_audio_ticks, plan.anchor_context_frames)
 
-    positive_out = positive
-    if plan.carry_audio and plan.audio_continuation == "guide" and positive is not None:
+    positive_out = _sanitize_anchor_keyframes(
+        positive,
+        direction="head",
+        anchor_context_frames=plan.anchor_context_frames,
+        generated_new_frames=plan.generated_new_frames,
+        run_total_frames=plan.run_total_frames,
+    )
+    if plan.carry_audio and plan.audio_continuation == "guide" and positive_out is not None:
         if source_ticks < anchor_audio_ticks:
             raise ValueError(f"{node}: source clip has only {source_ticks} audio ticks, fewer than {anchor_audio_ticks}.")
         guide_audio = src_a[:1, ..., :anchor_audio_ticks].clone()
         positive_out = latents.inject_audio_guide(
-            positive, guide_audio, target_start_tick=audio_anchor_start, max_ticks=plan.run_audio_ticks
+            positive_out, guide_audio, target_start_tick=audio_anchor_start, max_ticks=plan.run_audio_ticks
         )
 
     eff_halo = min(plan.halo_ticks, source_ticks)
