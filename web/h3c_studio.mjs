@@ -5168,13 +5168,17 @@ export class Studio {
           return runAsyncAction({button: restoreBtn, busyLabel: 'Restoring…', lock: projectLock}, async () => {
             try {
               const res = await host.projectStore.restoreCheckpoint(cp.id);
+              if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
               if (res?.project) {
                 host.saved?.cancelPending?.();
                 host.applyLoadedProject(res.project);
               }
               this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
               await this.refreshCheckpoints();
-            } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not restore checkpoint. Try again.'); }
+            } catch (err) {
+              if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+              this.projectActionNote.textContent = formatUserError(err, 'Could not restore checkpoint. Try again.');
+            }
           });
         });
         const deleteBtn = button('Delete', 'Delete this checkpoint', () => {
@@ -5249,15 +5253,27 @@ export class Studio {
     const expectedPid = host?.projectStore?.projectId;
     if (!expectedPid) {
       this._lastCheckpoints = [];
-      this._checkpointMutationButtons = [];
       if (this.checkpointFilterBar) {
         this.checkpointFilterBar.replaceChildren();
         this.checkpointFilterBar.hidden = true;
       }
+      const attached = Boolean(host.project || host.editor?.host?.projectAttached === true);
+      const projectLock = this._projectBusyLock();
+      const cpButtons = [];
       const renderUnboundInto = (container) => {
         if (!container) return;
         container.replaceChildren();
         const box = el('div', 'h3cx-checkpoint-empty');
+        if (attached) {
+          const msg = el(
+            'p',
+            'h3cx-note',
+            'Story Checkpoints apply to library-managed projects. This timeline is attached to an .h3c project file.',
+          );
+          box.append(msg);
+          container.append(box);
+          return;
+        }
         const msg = el(
           'p',
           'h3cx-note',
@@ -5275,18 +5291,22 @@ export class Studio {
           const saveProjectBtn = button(
             'Save project',
             'Save this story as a project so checkpoints can be created',
-            () => runAsyncAction({button: saveProjectBtn, busyLabel: 'Saving…'}, async () => {
+            () => runAsyncAction({button: saveProjectBtn, busyLabel: 'Saving…', lock: projectLock}, async () => {
               try {
                 await host.saved.flush();
+                if (host !== this.host) return;
                 this.refreshProjectTrigger?.();
                 await this.refreshCheckpoints();
               } catch (err) {
+                if (host !== this.host) return;
                 if (this.projectActionNote) {
                   this.projectActionNote.textContent = formatUserError(err, 'Could not save project. Try again.');
                 }
               }
             }),
           );
+          saveProjectBtn.disabled = projectLock.busy;
+          cpButtons.push(saveProjectBtn);
           actions.append(saveProjectBtn);
         }
         box.append(msg, actions);
@@ -5294,6 +5314,7 @@ export class Studio {
       };
       renderUnboundInto(this.checkpointList);
       if (this.storySavedList) renderUnboundInto(this.storySavedList);
+      this._checkpointMutationButtons = cpButtons;
       return;
     }
     try {

@@ -807,9 +807,112 @@ test('Studio refreshCheckpoints renders informative empty state with library/sav
 
   const saveProjBtn = findAll(studio.storySavedList, (n) => n.tagName === 'BUTTON' && /Save project/i.test(n.textContent))[0];
   assert.ok(saveProjBtn, 'Expected Save project button in unbound Story Checkpoints empty state');
-  saveProjBtn.click();
+  assert.ok(studio._checkpointMutationButtons.includes(saveProjBtn), 'Save project button must be registered in _checkpointMutationButtons');
+
+  // While projectLock is busy, Save project button is disabled and ignores clicks.
+  const projectLock = studio._projectBusyLock();
+  let releaseLock = null;
+  const holdLock = projectLock.run(() => new Promise((r) => { releaseLock = r; }));
+  await studio.refreshCheckpoints();
+  const busySaveBtn = findAll(studio.storySavedList, (n) => n.tagName === 'BUTTON' && /Save project/i.test(n.textContent))[0];
+  assert.equal(busySaveBtn.disabled, true, 'Save project button must be disabled while projectLock is busy');
+  releaseLock();
+  await holdLock;
+  await studio.refreshCheckpoints();
+
+  // Save project acquires projectLock and guards against host changes during flush.
+  let resolveFlush = null;
+  let triggerRefreshes = 0;
+  studio.refreshProjectTrigger = () => { triggerRefreshes += 1; };
+  host.saved.flush = async () => {
+    flushCalls += 1;
+    await new Promise((r) => { resolveFlush = r; });
+  };
+  const activeSaveBtn = findAll(studio.storySavedList, (n) => n.tagName === 'BUTTON' && /Save project/i.test(n.textContent))[0];
+  activeSaveBtn.click();
+  await Promise.resolve();
+  assert.equal(projectLock.busy, true, 'Save project must acquire projectLock');
+  // Switch studio.host mid-flush -> post-await host guard must skip refreshProjectTrigger.
+  studio.host = {...host, projectStore: {projectId: 'other_proj'}};
+  resolveFlush();
   await flushAsync();
+  assert.equal(projectLock.busy, false, 'projectLock must release after Save project completes');
   assert.equal(flushCalls, 1);
+  assert.equal(triggerRefreshes, 0, 'Post-await host guard must skip refreshProjectTrigger after host change');
+
+  // Attached .h3c project mode: omit Open library… and Save project buttons and explain checkpoints are library-only.
+  const attachedHost = {
+    ...host,
+    project: {path: '/tmp/sample.h3c'},
+    projectStore: {projectId: null},
+  };
+  studio.host = attachedHost;
+  await studio.refreshCheckpoints();
+  assert.match(studio.storySavedList.textContent, /library-managed projects/i);
+  assert.match(studio.checkpointList.textContent, /library-managed projects/i);
+  assert.equal(findAll(studio.storySavedList, (n) => n.tagName === 'BUTTON').length, 0, 'Attached mode must omit Open library and Save project buttons');
+  assert.equal(findAll(studio.checkpointList, (n) => n.tagName === 'BUTTON').length, 0);
+  assert.equal(studio._checkpointMutationButtons.length, 0);
+});
+
+test('Studio checkpoint Restore re-checks host and project identity after restoreCheckpoint resolves', async () => {
+  const checkpoints = [
+    {id: 'cp_stale', name: 'Old Snapshot', kind: 'manual', boxes: 1, created: '2026-12-30T19:00:00Z'},
+  ];
+  const tl = parseState(JSON.stringify({boxes: [{id: 'b1', prompt: 'Shot 1', frames: 65, seed: 1}]}));
+  let cancelCalls = 0;
+  let applyCalls = 0;
+  let resolveRestore = null;
+  const host = {
+    title: () => 'Original Story',
+    sequenceName: () => 'seq_orig',
+    projectPayload: () => ({title: 'Original Story', sequence: 'seq_orig', timeline: JSON.parse(serialize(tl))}),
+    editor: {
+      state: tl,
+      context: () => 39,
+      readOnly: [],
+      commit: () => {},
+      renderTrack: () => {},
+      inspectClip: () => {},
+      root: document.createElement('div'),
+    },
+    saved: {
+      flush: async () => {},
+      cancelPending: () => { cancelCalls += 1; },
+    },
+    applyLoadedProject: () => { applyCalls += 1; },
+    projectStore: {
+      projectId: 'proj_orig',
+      loadProject: async () => ({checkpoints}),
+      restoreCheckpoint: () => new Promise((resolve) => {
+        resolveRestore = () => resolve({project: {id: 'proj_orig', title: 'Original Story', revision: 7}});
+      }),
+      deleteCheckpoint: async () => ({ok: true}),
+    },
+  };
+
+  const studio = new Studio(host);
+  studio.host = host;
+  await studio.refreshCheckpoints(checkpoints);
+
+  const restoreBtn = findAll(studio.checkpointList, (n) => n.tagName === 'BUTTON' && n.textContent === 'Restore')[0];
+  restoreBtn.click();
+  await flushAsync();
+  const dialog = findAll(studio.root, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3cx-confirm-dialog'))[0];
+  assert.ok(dialog);
+  findAll(dialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Restore checkpoint')[0].click();
+  await flushAsync();
+  assert.ok(resolveRestore, 'Expected restoreCheckpoint to be in-flight');
+
+  // Switch project while restoreCheckpoint() is still in-flight.
+  host.projectStore.projectId = 'proj_switched';
+  studio.projectActionNote.textContent = 'Switched project';
+  resolveRestore();
+  await flushAsync();
+
+  assert.equal(cancelCalls, 0, 'Post-await identity guard must skip cancelPending after project switch');
+  assert.equal(applyCalls, 0, 'Post-await identity guard must skip applyLoadedProject after project switch');
+  assert.equal(studio.projectActionNote.textContent, 'Switched project', 'Post-await identity guard must not overwrite projectActionNote');
 });
 
 test('Backup settings and checkpoint CSS rules in web/h3c_studio.mjs use shared theme tokens with zero hardcoded hex literals and AA contrast', async () => {

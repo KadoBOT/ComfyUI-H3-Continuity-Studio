@@ -1562,4 +1562,168 @@ test('test_restoreCheckpoint_failure_preserves_pending_debounced_save', async ()
   client.dispose();
 });
 
+test('test_restoreCheckpoint_slow_success_suspends_debounced_save_and_auto_backup_with_zero_save_calls', async () => {
+  const calls = [];
+  let resolveRestore = null;
+  const fetchImpl = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({url, method, body});
+    if (url.endsWith('/checkpoints/cp1/restore')) {
+      return new Promise((resolve) => {
+        resolveRestore = () => resolve({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            ok: true,
+            project: {
+              id: 'proj-slow-ok',
+              title: 'Restored',
+              sequence: 'seq_ok',
+              revision: 10,
+              disk_sig: 'sig-10',
+              timeline: {boxes: [{id: 'cp-box', prompt: 'From checkpoint'}]},
+            },
+          }),
+        });
+      });
+    }
+    if (url.endsWith('/save')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({id: 'proj-slow-ok', revision: 99, disk_sig: 'sig-99'}),
+      };
+    }
+    if (url.endsWith('/checkpoints')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({checkpoint: {id: 'auto-1', kind: 'auto'}}),
+      };
+    }
+    return {ok: false, status: 404, text: async () => JSON.stringify({error: 'not found'})};
+  };
+
+  const client = new ProjectStoreClient({fetchImpl, debounceMs: 20});
+  client.bind('proj-slow-ok', 4, 'sig-4');
+  client.configureAutoBackup({enabled: true, intervalMs: 25});
+
+  const pendingSave = client.scheduleSave({
+    title: 'Stale pre-restore edit',
+    sequence: 'seq_ok',
+    timeline: {boxes: [{id: 'stale', prompt: 'Must not overwrite restored checkpoint'}]},
+  });
+
+  const restorePromise = client.restoreCheckpoint('cp1');
+
+  // Wait well past debounceMs and auto-backup interval while /restore is still in-flight.
+  await new Promise((r) => setTimeout(r, 65));
+  assert.equal(calls.filter((c) => c.url.endsWith('/save')).length, 0, 'Debounced /save must be suspended while /restore is in-flight');
+  assert.equal(calls.filter((c) => c.url.endsWith('/checkpoints')).length, 0, 'Auto-backup must be suspended while /restore is in-flight');
+
+  resolveRestore();
+  const restoreRes = await restorePromise;
+  const saveRes = await pendingSave;
+
+  // Wait again after restore completes to ensure no delayed stale save fires.
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(restoreRes.project.revision, 10);
+  assert.equal(saveRes?.cancelled, true, 'Successful restore must cancel suspended debounced save');
+  assert.equal(client.revision, 10);
+  assert.equal(client.diskSig, 'sig-10');
+  assert.equal(calls.filter((c) => c.url.endsWith('/save')).length, 0, 'Zero /save calls allowed when slow restore succeeds');
+  assert.equal(calls.filter((c) => c.url.endsWith('/checkpoints')).length, 0);
+  client.dispose();
+});
+
+test('test_restoreCheckpoint_slow_failure_suspends_then_resumes_debounced_and_queued_saves', async () => {
+  const calls = [];
+  let resolveRestore = null;
+  let resolveFirstSave = null;
+  let saveSeq = 0;
+  const fetchImpl = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({url, method, body});
+    if (url.endsWith('/checkpoints/cp1/restore')) {
+      return new Promise((resolve) => {
+        resolveRestore = () => resolve({
+          ok: false,
+          status: 500,
+          text: async () => JSON.stringify({error: 'restore timeout'}),
+        });
+      });
+    }
+    if (url.endsWith('/save')) {
+      saveSeq += 1;
+      const rev = 4 + saveSeq;
+      if (saveSeq === 1 && body?.title === 'In-flight first') {
+        return new Promise((resolve) => {
+          resolveFirstSave = () => resolve({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({id: 'proj-slow-fail', revision: rev, disk_sig: `sig-${rev}`, title: body?.title}),
+          });
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({id: 'proj-slow-fail', revision: rev, disk_sig: `sig-${rev}`, title: body?.title}),
+      };
+    }
+    return {ok: false, status: 404, text: async () => JSON.stringify({error: 'not found'})};
+  };
+
+  // Part A: Debounced save timer fires while slow /restore is in-flight, then resumes after /restore fails.
+  const client = new ProjectStoreClient({fetchImpl, debounceMs: 20});
+  client.bind('proj-slow-fail', 4, 'sig-4');
+
+  const pendingDebounced = client.scheduleSave({
+    title: 'Deferred debounced edit',
+    sequence: 'seq_fail',
+    timeline: {boxes: [{id: 'b1', prompt: 'Resume me'}]},
+  });
+  const restorePromiseA = client.restoreCheckpoint('cp1');
+
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(calls.filter((c) => c.url.endsWith('/save')).length, 0, 'Debounced /save must wait while /restore is in-flight');
+
+  resolveRestore();
+  await assert.rejects(() => restorePromiseA, /restore timeout/i);
+
+  const resumedDebounced = await pendingDebounced;
+  assert.notEqual(resumedDebounced?.cancelled, true);
+  assert.equal(resumedDebounced.revision, 5);
+  assert.equal(client.revision, 5);
+  assert.equal(calls.filter((c) => c.url.endsWith('/save')).length, 1);
+
+  // Part B: Queued follow-up save (_drainQueuedSave) is suspended while slow /restore is in-flight, then resumes on failure.
+  calls.length = 0;
+  saveSeq = 0;
+  client.bind('proj-slow-fail', 4, 'sig-4');
+  const firstSave = client.saveNow({title: 'In-flight first', sequence: 'seq_fail', timeline: {boxes: [{id: 'b1'}]}});
+  const queuedSave = client.saveNow({title: 'Queued follow-up', sequence: 'seq_fail', timeline: {boxes: [{id: 'b2'}]}});
+  const restorePromiseB = client.restoreCheckpoint('cp1');
+
+  // First save finishes while /restore is still in-flight; queued follow-up must NOT dispatch yet.
+  resolveFirstSave();
+  const firstRes = await firstSave;
+  assert.equal(firstRes.revision, 5);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(calls.filter((c) => c.url.endsWith('/save')).length, 1, 'Queued follow-up save must be suspended while /restore is in-flight');
+
+  // Fail /restore -> queued follow-up save immediately resumes and succeeds.
+  resolveRestore();
+  await assert.rejects(() => restorePromiseB, /restore timeout/i);
+  const queuedRes = await queuedSave;
+  assert.notEqual(queuedRes?.cancelled, true);
+  assert.equal(queuedRes.revision, 6);
+  assert.equal(calls.filter((c) => c.url.endsWith('/save')).length, 2);
+  assert.equal(calls.filter((c) => c.url.endsWith('/save'))[1].body.title, 'Queued follow-up');
+  client.dispose();
+});
+
 
