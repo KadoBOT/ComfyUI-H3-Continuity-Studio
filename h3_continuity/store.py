@@ -588,17 +588,30 @@ def placed(manifest, count):
 
 def free_stem_for(folder, manifest, base_stem, *, extra_used=()):
     """Return `base_stem`, or `base_stem-2`, `-3`... when any manifest entry or file in `folder` already uses it."""
-    used = set(_stems(manifest))
-    if extra_used:
-        used.update(s for s in extra_used if isinstance(s, str) and s)
-    names = os.listdir(folder) if os.path.isdir(folder) else []
-    candidate, number = base_stem, 1
-    while candidate in used or any(
-        name == candidate or name.startswith((candidate + ".", candidate + "_")) for name in names
+    if (
+        not isinstance(base_stem, str)
+        or not base_stem
+        or base_stem in (".", "..")
+        or base_stem.startswith(".")
+        or "/" in base_stem
+        or "\\" in base_stem
+        or "\x00" in base_stem
+        or os.path.basename(base_stem) != base_stem
     ):
+        raise ValueError(f"Invalid stem: {base_stem!r}")
+    used = {s.lower() for s in _stems(manifest) if isinstance(s, str) and s}
+    if extra_used:
+        used.update(s.lower() for s in extra_used if isinstance(s, str) and s)
+    names = [name.lower() for name in (os.listdir(folder) if os.path.isdir(folder) else [])]
+    candidate, number = base_stem, 1
+    while True:
+        cand_lower = candidate.lower()
+        if cand_lower not in used and not any(
+            name == cand_lower or name.startswith((cand_lower + ".", cand_lower + "_")) for name in names
+        ):
+            return candidate
         number += 1
         candidate = f"{base_stem}-{number}"
-    return candidate
 
 
 def free_stem(folder, manifest, index):
@@ -668,16 +681,20 @@ def restore_takes(folder, relatives):
         if not os.path.isdir(take_dir):
             continue
         try:
-            for name in list(os.listdir(take_dir)):
-                src = os.path.join(take_dir, name)
-                dst = os.path.join(folder, name)
+            entries = list(os.listdir(take_dir))
+        except OSError:
+            continue
+        for name in entries:
+            src = os.path.join(take_dir, name)
+            dst = os.path.join(folder, name)
+            try:
                 if os.path.exists(dst):
-                    try:
-                        os.remove(src)
-                    except OSError:
-                        pass
+                    os.remove(src)
                 else:
-                    shutil.move(src, dst)
+                    _replace_with_retry(src, dst)
+            except OSError:
+                pass
+        try:
             if not os.listdir(take_dir):
                 os.rmdir(take_dir)
         except OSError:
@@ -707,12 +724,13 @@ class SaveTransaction:
         self.staged_paths = []
         self.takes_before = len((manifest or {}).get("takes") or [])
         self.committed = False
-        self._extra_archived_relatives = []
 
     def allocate_stem(self, base_or_index):
         """Allocate and track a collision-free stem for an arbitrary prefix (`bridge@`, `layer@`, `patch@`,
         `replace@`, `seg_`) or 1-based segment index."""
-        base_stem = stem(base_or_index) if isinstance(base_or_index, int) else str(base_or_index)
+        if isinstance(base_or_index, bool):
+            raise ValueError(f"Invalid stem: {base_or_index!r}")
+        base_stem = stem(base_or_index) if isinstance(base_or_index, int) else base_or_index
         allocated = free_stem_for(self.folder, self.manifest, base_stem, extra_used=self.stems)
         return self.track_stem(allocated)
 
@@ -730,15 +748,12 @@ class SaveTransaction:
         if path in self.staged_paths:
             self.staged_paths.remove(path)
 
-    def record_archived_take(self, relative):
-        if relative and relative not in self._extra_archived_relatives:
-            self._extra_archived_relatives.append(relative)
-
     def commit(self, manifest=None):
-        """Persist `manifest` atomically and mark the transaction committed."""
+        """Persist `manifest` atomically and mark the transaction committed before releasing held files."""
         target = self.manifest if manifest is None else manifest
-        write_manifest(self.folder, target)
+        write_manifest(self.folder, target, release_held_files=False)
         self.committed = True
+        flush_held(self.folder, target)
         return target
 
     def mark_committed(self):
@@ -753,9 +768,6 @@ class SaveTransaction:
                 rel = item["folder"]
                 if rel not in relatives:
                     relatives.append(rel)
-        for rel in self._extra_archived_relatives:
-            if rel not in relatives:
-                relatives.append(rel)
         if relatives:
             restore_takes(self.folder, relatives)
         for stem_name in reversed(self.stems):

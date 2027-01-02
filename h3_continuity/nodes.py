@@ -1418,9 +1418,11 @@ class H3C_SaveSegment(io.ComfyNode):
                             store.save_memory_frames(folder, entry, images)
                 store.save_segment(folder, entry, video, audio_latent, waveform)
                 if segment.regeneration:
-                    manifest = regeneration.commit(folder, entry, segment.regeneration, now)
-                    archived = [sequence.index, *(item["number"] for item in approved["affected"])]
+                    manifest = regeneration.commit(
+                        folder, entry, segment.regeneration, now, on_committed=tx.mark_committed
+                    )
                     tx.mark_committed()
+                    archived = [sequence.index, *(item["number"] for item in approved["affected"])]
                 else:
                     if segment.box_order is not None:
                         waiting = []
@@ -2014,7 +2016,7 @@ class H3C_SaveSegment(io.ComfyNode):
 
             # Write all new files to the free stem before archiving any earlier take.
             if staged_mp4 is not None:
-                os.replace(staged_mp4, os.path.join(folder, stem + ".mp4"))
+                store._replace_with_retry(staged_mp4, os.path.join(folder, stem + ".mp4"))
                 active_tx.untrack_staged(staged_mp4)
                 staged_mp4 = None
             base_first = os.path.join(base_dir, base_entry["stem"] + "_first.png")
@@ -2116,127 +2118,118 @@ class H3C_SaveSegment(io.ComfyNode):
             staged_last_rgb = None
             overlap_src = flatten_meta.get("overlap_source")
             overlap_meta = flatten_meta.get("overlap_meta")
-            new_stem = None
-            takes_before = None
             try:
-                if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
-                    src_mp4 = os.path.join(stack_dir, stack_video["file"])
-                    if not os.path.isfile(src_mp4):
-                        raise ValueError(f"H3 Save Segment: flattened stack video {stack_video['file']!r} is missing")
-                    fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
-                    os.close(fd)
-                    shutil.copy2(src_mp4, staged_mp4)
-                    frame_total = int(stack_video.get("frames") or record.get("played") or frames)
-                    last_idx = max(0, frame_total - 1)
-                    edge_frames = media.read_frames(staged_mp4, [0, last_idx])
-                    staged_first_rgb = edge_frames[0]
-                    staged_last_rgb = edge_frames[last_idx]
+                with store.SaveTransaction(folder, manifest) as tx:
+                    if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
+                        src_mp4 = os.path.join(stack_dir, stack_video["file"])
+                        if not os.path.isfile(src_mp4):
+                            raise ValueError(f"H3 Save Segment: flattened stack video {stack_video['file']!r} is missing")
+                        fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
+                        os.close(fd)
+                        tx.track_staged(staged_mp4)
+                        shutil.copy2(src_mp4, staged_mp4)
+                        frame_total = int(stack_video.get("frames") or record.get("played") or frames)
+                        last_idx = max(0, frame_total - 1)
+                        edge_frames = media.read_frames(staged_mp4, [0, last_idx])
+                        staged_first_rgb = edge_frames[0]
+                        staged_last_rgb = edge_frames[last_idx]
 
-                if out_ctx > 0 and isinstance(overlap_src, str) and os.path.isfile(overlap_src):
-                    ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
-                    os.close(ofd)
-                    shutil.copy2(overlap_src, staged_overlap)
+                    if out_ctx > 0 and isinstance(overlap_src, str) and os.path.isfile(overlap_src):
+                        ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
+                        os.close(ofd)
+                        tx.track_staged(staged_overlap)
+                        shutil.copy2(overlap_src, staged_overlap)
 
-                new_stem = store.free_stem(folder, manifest, sequence.index)
-                width, height = latents.pixel_size(video)
-                entry = {
-                    "index": sequence.index,
-                    "stem": new_stem,
-                    "frames": frames,
-                    "context_frames": out_ctx,
-                    "carried_audio": bool(out_ctx > 0 and flatten_meta.get("carried_audio")),
-                    "latent_width": width,
-                    "latent_height": height,
-                    "video": None,
-                    "audio_sample_rate": sample_rate,
-                    "description": description or segment.description or "",
-                    "created": created,
-                    "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
-                }
-                if out_ctx > 0 and flatten_meta.get("carried_from"):
-                    entry["carried_from"] = flatten_meta["carried_from"]
-                if out_ctx > 0 and flatten_meta.get("carried_audio") and flatten_meta.get("audio_carried_from"):
-                    entry["audio_carried_from"] = flatten_meta["audio_carried_from"]
-                if out_ctx > 0 and flatten_meta.get("audio_pin") is not None:
-                    entry["audio_pin"] = copy.deepcopy(flatten_meta["audio_pin"])
-                raw_v_aliases = flatten_meta.get("lineage_aliases")
-                if isinstance(raw_v_aliases, list):
-                    v_aliases = [a for a in raw_v_aliases if isinstance(a, str) and a and a != created]
-                    if v_aliases:
-                        entry["lineage_aliases"] = v_aliases
-                raw_a_aliases = flatten_meta.get("audio_lineage_aliases")
-                if isinstance(raw_a_aliases, list):
-                    a_aliases = [
-                        copy.deepcopy(a)
-                        for a in raw_a_aliases
-                        if isinstance(a, dict)
-                        and isinstance(a.get("created"), str)
-                        and a["created"]
-                        and a["created"] != created
-                    ]
-                    if a_aliases:
-                        entry["audio_lineage_aliases"] = a_aliases
-                if "played" in record and record["played"] is not None:
-                    entry["played"] = int(record["played"])
+                    new_stem = tx.allocate_stem(sequence.index)
+                    width, height = latents.pixel_size(video)
+                    entry = {
+                        "index": sequence.index,
+                        "stem": new_stem,
+                        "frames": frames,
+                        "context_frames": out_ctx,
+                        "carried_audio": bool(out_ctx > 0 and flatten_meta.get("carried_audio")),
+                        "latent_width": width,
+                        "latent_height": height,
+                        "video": None,
+                        "audio_sample_rate": sample_rate,
+                        "description": description or segment.description or "",
+                        "created": created,
+                        "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
+                    }
+                    if out_ctx > 0 and flatten_meta.get("carried_from"):
+                        entry["carried_from"] = flatten_meta["carried_from"]
+                    if out_ctx > 0 and flatten_meta.get("carried_audio") and flatten_meta.get("audio_carried_from"):
+                        entry["audio_carried_from"] = flatten_meta["audio_carried_from"]
+                    if out_ctx > 0 and flatten_meta.get("audio_pin") is not None:
+                        entry["audio_pin"] = copy.deepcopy(flatten_meta["audio_pin"])
+                    raw_v_aliases = flatten_meta.get("lineage_aliases")
+                    if isinstance(raw_v_aliases, list):
+                        v_aliases = [a for a in raw_v_aliases if isinstance(a, str) and a and a != created]
+                        if v_aliases:
+                            entry["lineage_aliases"] = v_aliases
+                    raw_a_aliases = flatten_meta.get("audio_lineage_aliases")
+                    if isinstance(raw_a_aliases, list):
+                        a_aliases = [
+                            copy.deepcopy(a)
+                            for a in raw_a_aliases
+                            if isinstance(a, dict)
+                            and isinstance(a.get("created"), str)
+                            and a["created"]
+                            and a["created"] != created
+                        ]
+                        if a_aliases:
+                            entry["audio_lineage_aliases"] = a_aliases
+                    if "played" in record and record["played"] is not None:
+                        entry["played"] = int(record["played"])
 
-                if images is not None:
-                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                                 run_record.of(cls, segment), check_cancel=check_interrupted)
-                elif staged_mp4 is not None:
-                    dst_file = new_stem + ".mp4"
-                    dst_mp4 = os.path.join(folder, dst_file)
-                    os.replace(staged_mp4, dst_mp4)
-                    staged_mp4 = None
-                    store.save_first_frame(folder, entry, torch.from_numpy(staged_first_rgb.astype("float32") / 255.0))
-                    store.save_last_frame(folder, entry, torch.from_numpy(staged_last_rgb.astype("float32") / 255.0))
-                    entry["video"] = {k: v for k, v in stack_video.items() if k != "overlap"} | {"file": dst_file}
+                    if images is not None:
+                        _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                                     run_record.of(cls, segment), check_cancel=check_interrupted)
+                    elif staged_mp4 is not None:
+                        dst_file = new_stem + ".mp4"
+                        dst_mp4 = os.path.join(folder, dst_file)
+                        store._replace_with_retry(staged_mp4, dst_mp4)
+                        tx.untrack_staged(staged_mp4)
+                        staged_mp4 = None
+                        store.save_first_frame(folder, entry, torch.from_numpy(staged_first_rgb.astype("float32") / 255.0))
+                        store.save_last_frame(folder, entry, torch.from_numpy(staged_last_rgb.astype("float32") / 255.0))
+                        entry["video"] = {k: v for k, v in stack_video.items() if k != "overlap"} | {"file": dst_file}
 
-                if staged_overlap is not None and isinstance(entry.get("video"), dict):
-                    dst_overlap_file = new_stem + store.OVERLAP_SUFFIX
-                    dst_overlap_path = os.path.join(folder, dst_overlap_file)
-                    os.replace(staged_overlap, dst_overlap_path)
-                    staged_overlap = None
-                    if isinstance(overlap_meta, dict):
-                        entry["video"]["overlap"] = {**overlap_meta, "file": dst_overlap_file}
-                    else:
-                        entry["video"]["overlap"] = {
-                            "file": dst_overlap_file,
-                            "fps": entry["video"].get("fps") or timing.FPS,
-                            "color_space": entry["video"].get("color_space") or "sRGB",
-                            "codec": entry["video"].get("codec") or "H.264",
-                        }
-
-                store.save_segment(folder, entry, video, audio_latent, waveform)
-
-                takes_before = len(manifest.get("takes") or [])
-                archived = store.archive_box(folder, manifest, box_id, now)
-                patch_ids = set(record.get("patch_ids") or [])
-                if patch_ids and manifest.get("patches"):
-                    kept_patches = []
-                    for p_entry in manifest["patches"]:
-                        if p_entry.get("patch") in patch_ids:
-                            rel = store.move_take(folder, p_entry["stem"], now)
-                            manifest.setdefault("takes", []).append(
-                                {"patch": p_entry["patch"], "archived": created, "folder": rel}
-                            )
+                    if staged_overlap is not None and isinstance(entry.get("video"), dict):
+                        dst_overlap_file = new_stem + store.OVERLAP_SUFFIX
+                        dst_overlap_path = os.path.join(folder, dst_overlap_file)
+                        store._replace_with_retry(staged_overlap, dst_overlap_path)
+                        tx.untrack_staged(staged_overlap)
+                        staged_overlap = None
+                        if isinstance(overlap_meta, dict):
+                            entry["video"]["overlap"] = {**overlap_meta, "file": dst_overlap_file}
                         else:
-                            kept_patches.append(p_entry)
-                    manifest["patches"] = kept_patches
+                            entry["video"]["overlap"] = {
+                                "file": dst_overlap_file,
+                                "fps": entry["video"].get("fps") or timing.FPS,
+                                "color_space": entry["video"].get("color_space") or "sRGB",
+                                "codec": entry["video"].get("codec") or "H.264",
+                            }
 
-                manifest["segments"].append(entry)
-                manifest["segments"].sort(key=lambda e: e["index"])
-                store.write_manifest(folder, manifest)
-            except BaseException:
-                if takes_before is not None:
-                    archived_relatives = [
-                        t["folder"] for t in (manifest.get("takes") or [])[takes_before:]
-                        if isinstance(t, dict) and t.get("folder")
-                    ]
-                    if archived_relatives:
-                        store.restore_takes(folder, archived_relatives)
-                if new_stem:
-                    store.remove_stem_files(folder, new_stem)
-                raise
+                    store.save_segment(folder, entry, video, audio_latent, waveform)
+
+                    archived = store.archive_box(folder, manifest, box_id, now)
+                    patch_ids = set(record.get("patch_ids") or [])
+                    if patch_ids and manifest.get("patches"):
+                        kept_patches = []
+                        for p_entry in manifest["patches"]:
+                            if p_entry.get("patch") in patch_ids:
+                                rel = store.move_take(folder, p_entry["stem"], now)
+                                manifest.setdefault("takes", []).append(
+                                    {"patch": p_entry["patch"], "archived": created, "folder": rel}
+                                )
+                            else:
+                                kept_patches.append(p_entry)
+                        manifest["patches"] = kept_patches
+
+                    manifest["segments"].append(entry)
+                    manifest["segments"].sort(key=lambda e: e["index"])
+                    tx.commit(manifest)
             finally:
                 if staged_mp4 and os.path.exists(staged_mp4):
                     os.remove(staged_mp4)

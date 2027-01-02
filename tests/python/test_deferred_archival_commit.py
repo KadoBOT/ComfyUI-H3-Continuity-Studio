@@ -1548,6 +1548,258 @@ class RegenerationCommitBaseExceptionRollbackTests(unittest.TestCase):
         self.assertEqual(_folder_snapshot(self.folder), self.initial_files)
         self.assertEqual(_snapshot_manifest(self.folder), self.initial_manifest)
 
+    def test_post_commit_base_exception_in_flush_held_does_not_rollback_regeneration(self):
+        import datetime as _dt
+
+        doc = document([box("a", 22, "clip a"), box("b", 22, "clip b")])
+        new_entry = _write_native_segment(
+            self.folder, "seg_0001-2", frames=22, index=1, box_id="a", created="2026-12-03T11:00:00"
+        )
+        recovery = {
+            "timeline": doc,
+            "settings": {},
+            "box": "a",
+            "receipt": "rcpt",
+        }
+        fake_validation = {
+            "affected": [{"id": "b", "number": 2}],
+            "bridges": [],
+        }
+
+        with (
+            mock.patch.object(regeneration, "validate", return_value=fake_validation),
+            mock.patch.object(store, "flush_held", side_effect=_InterruptBaseException("interrupt in flush")),
+        ):
+            with self.assertRaises(_InterruptBaseException):
+                regeneration.commit(self.folder, new_entry, recovery, _dt.datetime.now())
+
+        saved = store.load_manifest(self.folder)
+        self.assertEqual([seg["stem"] for seg in saved["segments"]], ["seg_0001-2"])
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "seg_0001-2.mp4")))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "seg_0001-2.safetensors")))
+        self.assertFalse(os.path.exists(os.path.join(self.folder, "seg_0001.mp4")))
+        self.assertEqual(len(saved.get("takes", [])), 2)
+
+    def test_execute_regeneration_post_commit_base_exception_in_flush_held_keeps_live_take(self):
+        doc = document([box("a", 22, "clip a"), box("b", 22, "clip b")])
+        recovery = {
+            "timeline": doc,
+            "settings": {},
+            "box": "a",
+            "receipt": "rcpt",
+        }
+        fake_validation = {
+            "affected": [{"id": "b", "number": 2}],
+            "bridges": [],
+        }
+        seq_ref = nodes.SequenceRef("seq", self.folder, 1, None, None, None)
+        plan = nodes.SegmentPlan(
+            seq_ref,
+            0,
+            0,
+            22,
+            (2, 2),
+            None,
+            None,
+            box_order=["a", "b"],
+            timeline={"box": "a", "seed": 99},
+            regeneration=recovery,
+        )
+        v_lat, a_lat = _make_latents(22, fill=0.7)
+
+        with (
+            mock.patch.object(latents, "split_h3_latent", return_value=(v_lat, a_lat)),
+            mock.patch.object(regeneration, "validate", return_value=fake_validation),
+            mock.patch.object(nodes, "_notify", lambda _n: None),
+            mock.patch("h3_continuity.timeline_api.service.authorize_sequence", lambda *a, **k: None),
+            mock.patch.object(store, "flush_held", side_effect=_InterruptBaseException("interrupt in flush")),
+        ):
+            with self.assertRaises(_InterruptBaseException):
+                nodes.H3C_SaveSegment.execute(
+                    plan,
+                    {},
+                    24.0,
+                    False,
+                    16,
+                    images=_make_images(22, shade=0.6),
+                    audio=None,
+                )
+
+        saved = store.load_manifest(self.folder)
+        self.assertEqual([seg["stem"] for seg in saved["segments"]], ["seg_0001-2"])
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "seg_0001-2.mp4")))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "seg_0001-2.safetensors")))
+        self.assertFalse(os.path.exists(os.path.join(self.folder, "seg_0001.mp4")))
+
+
+class ReviewRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="h3c-review-reg-")
+        self.folder = os.path.join(self.root, "seq")
+        os.makedirs(self.folder, exist_ok=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_bridge_take_promotion_archives_active_free_stem_bridge_without_orphaning(self):
+        from h3_continuity import takes
+
+        seg_a = _write_native_segment(self.folder, "seg_0001", frames=22, index=1, box_id="a")
+        seg_b = _write_native_segment(self.folder, "seg_0002", frames=22, index=2, box_id="b")
+        manifest = {"version": 1, "name": "seq", "segments": [seg_a, seg_b], "bridges": [], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        def _save_bridge(seed):
+            seq_ref = nodes.SequenceRef("seq", self.folder, 2, None, None, None)
+            plan = nodes.SegmentPlan(
+                seq_ref,
+                0,
+                0,
+                22,
+                (4, 4),
+                None,
+                None,
+                box_order=["a", "b"],
+                timeline={"bridge": "b", "box": "b", "seed": seed, "played": 22, "splice": {"b": "k1"}},
+            )
+            v_lat, a_lat = _make_latents(22, fill=0.1 * seed)
+            with (
+                mock.patch.object(nodes, "_notify", lambda _n: None),
+                mock.patch("h3_continuity.timeline_api.service.authorize_sequence", lambda *a, **k: None),
+            ):
+                nodes.H3C_SaveSegment.save_bridge(
+                    plan,
+                    v_lat,
+                    a_lat,
+                    22,
+                    24.0,
+                    16,
+                    _make_images(22, shade=0.1 * seed),
+                    None,
+                    48000,
+                    f"bridge seed {seed}",
+                    [],
+                )
+
+        _save_bridge(1)
+        _save_bridge(2)
+
+        after_second = store.load_manifest(self.folder)
+        self.assertEqual([b["stem"] for b in after_second["bridges"]], ["bridge@b-2"])
+        self.assertEqual(len(after_second["takes"]), 1)
+        take1_folder = after_second["takes"][0]["folder"]
+        self.assertTrue(take1_folder.startswith("takes/bridge@b_"))
+
+        saved_list = takes.saved_takes(self.folder)
+        take1 = next(item for item in saved_list if item["folder"] == take1_folder)
+        seq_stub = SimpleNamespace(
+            folder=self.folder,
+            manifest=after_second,
+            in_use=lambda kind, bid: (
+                next((item for item in after_second.get("bridges", []) if item.get("box") == bid), None)
+                if kind == "bridge"
+                else None
+            ),
+            reload=lambda **kw: None,
+        )
+
+        takes._put_back(seq_stub, "bridge", "b", take1)
+
+        after_promote = store.load_manifest(self.folder)
+        self.assertEqual([b["stem"] for b in after_promote["bridges"]], ["bridge@b"])
+        self.assertEqual(after_promote["bridges"][0]["timeline"]["seed"], 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "bridge@b.mp4")))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "bridge@b.safetensors")))
+        # Prior active bridge@b-2 must be archived in takes/ and NOT orphaned in the root folder.
+        self.assertFalse(os.path.exists(os.path.join(self.folder, "bridge@b-2.mp4")))
+        self.assertFalse(os.path.exists(os.path.join(self.folder, "bridge@b-2.safetensors")))
+        self.assertEqual(len(after_promote["takes"]), 1)
+        self.assertEqual(after_promote["takes"][0]["bridge"], "b")
+        take2_folder = after_promote["takes"][0]["folder"]
+        self.assertTrue(take2_folder.startswith("takes/bridge@b-2_"))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, take2_folder, "bridge@b-2.mp4")))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, take2_folder, "bridge@b-2.safetensors")))
+
+    def test_save_transaction_post_commit_base_exception_in_flush_held_keeps_committed_take(self):
+        import datetime as _dt
+
+        seg1 = _write_native_segment(self.folder, "seg_0001", frames=22, index=1, box_id="a")
+        manifest = {"version": 1, "name": "seq", "segments": [seg1], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        with mock.patch.object(store, "flush_held", side_effect=_InterruptBaseException("interrupt in flush")):
+            with self.assertRaises(_InterruptBaseException):
+                with store.SaveTransaction(self.folder, manifest) as tx:
+                    new_stem = tx.allocate_stem(1)
+                    self.assertEqual(new_stem, "seg_0001-2")
+                    new_entry = _write_native_segment(self.folder, new_stem, frames=22, index=1, box_id="a")
+                    store.archive_box(self.folder, manifest, "a", _dt.datetime.now())
+                    manifest["segments"].append(new_entry)
+                    tx.commit(manifest)
+
+        saved = store.load_manifest(self.folder)
+        self.assertEqual([seg["stem"] for seg in saved["segments"]], ["seg_0001-2"])
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "seg_0001-2.mp4")))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "seg_0001-2.safetensors")))
+        self.assertFalse(os.path.exists(os.path.join(self.folder, "seg_0001.mp4")))
+        self.assertEqual(len(saved.get("takes", [])), 1)
+
+    def test_free_stem_for_confinement_and_case_insensitive_collisions_and_bool_rejection(self):
+        manifest = {
+            "version": 1,
+            "name": "seq",
+            "segments": [{"index": 1, "stem": "Bridge@B"}],
+            "takes": [],
+        }
+        for bad in ("", ".", "..", ".hidden", "a/b", "a\\b", "a\x00b", None, 123):
+            with self.assertRaises(ValueError):
+                store.free_stem_for(self.folder, manifest, bad)
+
+        tx = store.SaveTransaction(self.folder, manifest)
+        for bad_bool in (True, False):
+            with self.assertRaises(ValueError):
+                tx.allocate_stem(bad_bool)
+
+        # Manifest case-insensitive collision: Bridge@B blocks bridge@b -> bridge@b-2
+        self.assertEqual(store.free_stem_for(self.folder, manifest, "bridge@b"), "bridge@b-2")
+
+        # Disk case-insensitive collision: BRIDGE@B-2.mp4 blocks bridge@b-2 -> bridge@b-3
+        with open(os.path.join(self.folder, "BRIDGE@B-2.mp4"), "wb") as f:
+            f.write(b"x")
+        self.assertEqual(store.free_stem_for(self.folder, manifest, "bridge@b"), "bridge@b-3")
+
+        # extra_used case-insensitive collision: BRIDGE@B-3 blocks bridge@b-3 -> bridge@b-4
+        self.assertEqual(
+            store.free_stem_for(self.folder, manifest, "bridge@b", extra_used=("BRIDGE@B-3",)),
+            "bridge@b-4",
+        )
+
+    def test_restore_takes_continues_after_per_file_oserror_and_uses_replace_with_retry(self):
+        take_rel = "takes/seg_0001_20261203-120000"
+        take_dir = os.path.join(self.folder, take_rel)
+        os.makedirs(take_dir, exist_ok=True)
+        for fname in ("seg_0001.mp4", "seg_0001.safetensors", "seg_0001_first.png"):
+            with open(os.path.join(take_dir, fname), "wb") as f:
+                f.write(b"data")
+
+        real_replace = store._replace_with_retry
+        calls = []
+
+        def _flaky_replace(src, dst):
+            calls.append((os.path.basename(src), os.path.basename(dst)))
+            if os.path.basename(src) == "seg_0001.mp4":
+                raise OSError("locked by viewer")
+            return real_replace(src, dst)
+
+        with mock.patch.object(store, "_replace_with_retry", side_effect=_flaky_replace):
+            store.restore_takes(self.folder, [take_rel])
+
+        self.assertEqual(len(calls), 3)
+        # The locked file remains in take_dir, while the other two were restored to root.
+        self.assertTrue(os.path.isfile(os.path.join(take_dir, "seg_0001.mp4")))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "seg_0001.safetensors")))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "seg_0001_first.png")))
+
 
 if __name__ == "__main__":
     unittest.main()
