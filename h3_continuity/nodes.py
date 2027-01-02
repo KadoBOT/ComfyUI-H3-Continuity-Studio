@@ -3300,7 +3300,7 @@ def _video_transitions(parts, timeline):
     for idx in range(1, len(parts)):
         prev_entry, _, _, prev_inserted = parts[idx - 1]
         entry, _, _, inserted = parts[idx]
-        if inserted or prev_inserted or "box" in entry or "box" in prev_entry:
+        if prev_entry is None or entry is None or inserted or prev_inserted or "box" in entry or "box" in prev_entry:
             continue
         box_id = (entry.get("timeline") or {}).get("box")
         tr = tr_by_box.get(box_id) if box_id else None
@@ -3681,15 +3681,68 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                 manifest, spliced, replaced, timeline=timeline, layout_spliced=layout_spliced
             )
             ordered = _slice_parts_to_range(virtual_parts, in_frame, out_frame)
+            total_vframes = sum(p[2] for p in virtual_parts)
             audio_pad = ct.audio_range_pad(getattr(timeline, "cut_transitions", None)) if timeline is not None else 0
             if audio_pad > 0:
-                total_vframes = sum(p[2] for p in virtual_parts)
                 pad_in, pad_out = ct.padded_audio_range(in_frame, out_frame, total_vframes, pad=audio_pad)
                 audio_ordered = _slice_parts_to_range(virtual_parts, pad_in, pad_out, allow_missing=True)
                 audio_trim = (in_frame - pad_in, out_frame - in_frame)
             else:
                 audio_ordered = None
                 audio_trim = None
+            video_ordered = ordered
+            video_output_trim = None
+            video_clock_origin = None
+            visual_pad = ct.visual_range_pad(getattr(timeline, "cut_transitions", None)) if timeline is not None else 0
+            if visual_pad > 0:
+                vpad_in, vpad_out = ct.padded_visual_range(in_frame, out_frame, total_vframes, pad=visual_pad)
+                raw_vparts = _slice_parts_to_range(virtual_parts, vpad_in, vpad_out, allow_missing=True)
+                part_spans = []
+                cur = vpad_in
+                for part in raw_vparts:
+                    part_spans.append((cur, cur + part[2], part))
+                    cur += part[2]
+                in_range_idxs = [
+                    i for i, (p_start, p_end, _) in enumerate(part_spans)
+                    if p_end > in_frame and p_start < out_frame
+                ]
+                if in_range_idxs:
+                    def _has_video_media(part):
+                        entry = part[0]
+                        if not isinstance(entry, dict) or not isinstance(entry.get("video"), dict):
+                            return False
+                        vfile = entry["video"].get("file")
+                        return bool(vfile) and os.path.isfile(os.path.join(folder, vfile))
+
+                    lo_i = in_range_idxs[0]
+                    while lo_i > 0 and _has_video_media(part_spans[lo_i - 1][2]):
+                        lo_i -= 1
+                    hi_i = in_range_idxs[-1]
+                    while hi_i + 1 < len(part_spans) and _has_video_media(part_spans[hi_i + 1][2]):
+                        hi_i += 1
+                    cand_vparts = [p for _, _, p in part_spans[lo_i:hi_i + 1]]
+                    eff_pad_in = part_spans[lo_i][0]
+                    eff_pad_out = part_spans[hi_i][1]
+                    if (eff_pad_in < in_frame or eff_pad_out > out_frame) and any(
+                        item is not None for item in _video_transitions(cand_vparts, timeline)
+                    ):
+                        from fractions import Fraction
+                        video_ordered = cand_vparts
+                        first_clip_tl_start = eff_pad_in
+                        first_clip_full_first = 0
+                        vcur = 0
+                        for vpart in virtual_parts:
+                            vcount = vpart[2]
+                            if vcur <= eff_pad_in < vcur + vcount:
+                                first_clip_tl_start = vcur
+                                first_clip_full_first = vpart[1]
+                                break
+                            vcur += vcount
+                        video_output_trim = (eff_pad_in, in_frame, out_frame)
+                        clip0_clock = Fraction(first_clip_tl_start, timing.FPS)
+                        video_clock_origin = (
+                            (clip0_clock, first_clip_full_first) if first_clip_full_first else clip0_clock
+                        )
             movie_offset = _leading_movie_frames(virtual_parts, in_frame)
             soundtrack_parts = audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None
             full_soundtrack_parts = _virtual_audio_parts(manifest, virtual_parts, timeline=timeline) if soundtrack else None
@@ -3701,6 +3754,9 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             )
         else:
             ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
+            video_ordered = ordered
+            video_output_trim = None
+            video_clock_origin = None
             audio_ordered = None
             audio_trim = None
             movie_offset = 0
@@ -3720,10 +3776,11 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                 soundtrack_clip_spans = None
     except ValueError as error:
         return None, _not_rebuilt(error)
-    raw_seams = _video_seams(folder, ordered)
+    raw_seams = _video_seams(folder, video_ordered)
     has_active_seams = any(item is not None for item in raw_seams)
-    raw_transitions = _video_transitions(ordered, timeline)
+    raw_transitions = _video_transitions(video_ordered, timeline)
     has_active_transitions = any(item is not None for item in raw_transitions)
+    ordered_transitions = raw_transitions if video_ordered is ordered else _video_transitions(ordered, timeline)
     deferred_audio = None
     gen_audio = None
     slot_audios = {}
@@ -3773,7 +3830,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             clip_spans=clip_spans,
         )
     window_scenes = (
-        sequence_mastering.window_scenes_for_ordered_parts(ordered, timeline=timeline)
+        sequence_mastering.window_scenes_for_ordered_parts(video_ordered, timeline=timeline)
         if sequence_mastering.is_video_active(mastering_opts)
         else None
     )
@@ -3781,7 +3838,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
     seam_boundaries = export_seams.boundaries_from_ordered_parts(
         ordered,
         timeline=timeline,
-        transitions=raw_transitions if has_active_transitions else None,
+        transitions=ordered_transitions if any(item is not None for item in ordered_transitions) else None,
     )
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
             "segment_indices": [seg["index"] for seg in segments] if has_range else None,
@@ -3794,7 +3851,9 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "has_active_transitions": has_active_transitions, "cut_transitions": ct_fp,
             "loop_trim": bool(loop_trim), "delivery": spec, "timeline": timeline,
             "active_bridges": active_bridge_ids,
-            "windows": _video_windows(folder, ordered),
+            "windows": _video_windows(folder, video_ordered),
+            "output_trim": video_output_trim,
+            "clock_origin": video_clock_origin,
             "seam_boundaries": seam_boundaries,
             "seams": raw_seams if blend_seams else None,
             "transitions": raw_transitions if has_active_transitions else None,
@@ -4000,6 +4059,10 @@ def _finish_full_video(plan):
         kwargs["transitions"] = transitions
     if caption_renderer is not None:
         kwargs["caption_burn_in"] = caption_renderer
+    if plan.get("output_trim") is not None:
+        kwargs["output_trim"] = plan["output_trim"]
+    if plan.get("clock_origin") is not None:
+        kwargs["clock_origin"] = plan["clock_origin"]
     if plan.get("check_cancel") is not None:
         kwargs["check_cancel"] = plan["check_cancel"]
     staged = None
