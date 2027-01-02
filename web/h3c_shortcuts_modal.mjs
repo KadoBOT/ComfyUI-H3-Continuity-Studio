@@ -33,7 +33,7 @@ import {
   resolvePrefsInput,
   saveShortcutPrefs,
   shortcutsDialogNote,
-} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
+} from './h3c_shortcuts.mjs?v=6344eb6fa4ac';
 
 const STYLE_ID = 'h3c-shortcuts-modal-style';
 export const DEFAULT_SEAM_LOOP_LEAD_SEC = 1.5;
@@ -1693,6 +1693,19 @@ export function buildStudioCommands(studio) {
       keywords: 'loop repeat cycle range playback',
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.toggleLoop?.(); },
+    },
+    {
+      id: 'toggle-audio-scrub',
+      category: 'Playback & Shuttle',
+      label: 'Toggle audio scrubbing',
+      description: 'Audition short audio grains while dragging the paused playhead or stepping frames',
+      shortcuts: [['Shift', 'S']],
+      modifierKeys: ['Alt', 'Shift', 'U'],
+      characterKey: true,
+      action: 'toggleAudioScrub',
+      keywords: 'audio scrub scrubbing audition sound grain playhead drag step mute',
+      isEnabled: () => true,
+      run: (s) => { ensureViewerActive(s); s.toggleAudioScrubbing?.(undefined, { announce: true }); },
     },
 
     // 2. Seam & Continuity
