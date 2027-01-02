@@ -13,7 +13,7 @@ from collections import OrderedDict
 
 from safetensors import SafetensorError, safe_open
 
-from . import atomic_io, bridges, layers, replacement, store, timeline as rules, timeline_node
+from . import atomic_io, bridges, generation_history, layers, replacement, store, timeline as rules, timeline_node
 from . import nodes as continuity
 from . import timeline as rules
 from .timing import tokens_for_frames
@@ -733,6 +733,13 @@ def rate(body):
         parsed, folder, known, context = timeline_node.read_request(body)
         with continuity.sequence_lock(folder):
             mark(folder, body.get("created"), body.get("rating"), body.get("tag", ""))
+            generation_history.record_take_rating(
+                os.path.basename(folder),
+                folder,
+                body.get("created"),
+                body.get("rating"),
+                body.get("tag", ""),
+            )
             return {"ok": True}
     except ERRORS as error:
         return {"ok": False, "error": str(error)}
@@ -788,6 +795,7 @@ def use(body, *, managed_owner=None):
                 return {"ok": False, "error": "Send the Timeline with this take's seed."}
             replaced = sequence.in_use(kind, box_id)
             _put_back(sequence, kind, box_id, take)
+            generation_history.sync_sequence(sequence.name, sequence.folder)
             result = {"ok": True, "created": incoming.get("created")}
             if kind == "box" and (incoming.get("imported") or (replaced and replaced.get("imported"))):
                 is_imp = bool(incoming.get("imported"))
@@ -1318,6 +1326,10 @@ def reconcile(body):
                         new_manifest.pop(track_key, None)
                     store.write_manifest(folder, new_manifest)
                     manifest = new_manifest
+                    generation_history.sync_sequence(
+                        str(body.get("name") or manifest.get("name") or ""),
+                        folder,
+                    )
                 except Exception:
                     store.undo_moves(folder, all_moves, None)
                     for rel in reversed(created_archives):
@@ -1364,6 +1376,7 @@ def clear(body):
                 _mark_vacated(manifest, box_id)
                 store.write_manifest(sequence.folder, manifest)
                 sequence.reload()
+                generation_history.sync_sequence(sequence.name, sequence.folder)
             elif box_id not in (manifest.get("vacated") or []):
                 _mark_vacated(manifest, box_id)
                 store.write_manifest(sequence.folder, manifest)
@@ -1422,6 +1435,8 @@ def _delete_current(sequence, box_id, protected, apply):
             shutil.rmtree(os.path.join(sequence.folder, staged), ignore_errors=True)
         sequence.reload()
         _invalidate_disk_bytes_cache(sequence.folder)
+        if created:
+            generation_history.remove_entries(sequence.name, created_ids=[created])
     return {"ok": True, "count": 1, "bytes": total_bytes, "protected_by_checkpoints": 0}
 
 
@@ -1499,6 +1514,17 @@ def _remove(sequence, chosen):
             store.write_manifest(sequence.folder, manifest)
             sequence.reload()
             _invalidate_disk_bytes_cache(sequence.folder)
+            removed_set = set(removed)
+            removed_created = [
+                str((t.get("entry") or {}).get("created") or "").strip()
+                for t in chosen
+                if t.get("folder") in removed_set and (t.get("entry") or {}).get("created")
+            ]
+            generation_history.remove_entries(
+                sequence.name,
+                created_ids=removed_created,
+                take_folders=removed,
+            )
 
 
 def _invalidate_disk_bytes_cache(folder):
