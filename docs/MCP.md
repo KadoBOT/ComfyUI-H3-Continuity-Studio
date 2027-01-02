@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (82 tools)
+## Tool catalog (85 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -619,8 +619,8 @@ The host `/h3c/agent/catalog` lists all eight canonical `skills/*` packages, com
 
 | Client / path | Verified | Skills activation |
 | --- | --- | --- |
-| Python MCP SDK 2.3.0 (`h3c-mcp` v0.2.0) | Real stdio tools (82), resources, 3 MCP Prompts, offline startup resilience, `ImageContent` frame/still viewing, and SEP-2640 Skills `skills/list` + `skills/get`. | Extension conformance passes with an extension-aware SDK client. |
-| Antigravity (`mcp_config.json` stdio) | Registered `h3-continuity` launcher verified both online (`--check` + stdio `initialize`/`list_tools`/`list_prompts` against live ComfyUI) and offline (starts cleanly and serves all 82 tools + 3 prompts when ComfyUI is unreachable). | Reads `skill://` resources via `h3_read_guidance` or installed filesystem pack. |
+| Python MCP SDK 2.3.0 (`h3c-mcp` v0.2.0) | Real stdio tools (85), resources, 3 MCP Prompts, offline startup resilience, `ImageContent` frame/still viewing, and SEP-2640 Skills `skills/list` + `skills/get`. | Extension conformance passes with an extension-aware SDK client. |
+| Antigravity (`mcp_config.json` stdio) | Registered `h3-continuity` launcher verified both online (`--check` + stdio `initialize`/`list_tools`/`list_prompts` against live ComfyUI) and offline (starts cleanly and serves all 85 tools + 3 prompts when ComfyUI is unreachable). | Reads `skill://` resources via `h3_read_guidance` or installed filesystem pack. |
 | Codex CLI 0.166.0 | Process-local app-server initialized the adapter and discovered tools plus fixture resource. | Automatic activation unverified; use `h3_read_guidance` or `skills/install.py`. |
 | Claude Code 2.1.316 | Isolated configuration registered the stdio launcher; `mcp list` reported Connected and `mcp get` resolved it. | Automatic activation unverified; use `h3_read_guidance` or `skills/install.py`. |
 | `uv` + isolated wheel/venv | Both `--check` launchers work from another cwd with spaces in paths; wheel imports without ComfyUI/torch. | Skill source remains the configured host. |
