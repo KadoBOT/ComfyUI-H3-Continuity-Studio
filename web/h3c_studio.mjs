@@ -16,15 +16,15 @@ import { addPictures } from './h3c_pictures.mjs?v=c28d6184c9bd';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=8a87ff4cab02';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=01be8a889839';
-import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=79df25f4bfda';
+import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=108685bf3792';
 import {
   ComparePlayer,
   describeCandidate,
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=1e178a8a621d';
+} from './h3c_compare_player.mjs?v=539fd616ba46';
 import {historyShortcut} from './h3c_history.mjs?v=1a2630e754ae';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -35,7 +35,7 @@ import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=fca3522a5751';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=340223ee95c9';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=75995297abf4';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d3da7e713b25';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=8fe42c50a90e';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=84a1477bf77b';
