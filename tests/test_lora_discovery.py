@@ -604,6 +604,308 @@ class ContinuityWeightsDiscoveryTest(unittest.TestCase):
                 self.assertEqual(listed[0]["filename"], fname)
                 self.assertTrue(listed[0]["available"])
 
+    def test_bundled_symlink_and_path_traversal_rejected_in_list_continuity_weights(self):
+        import os
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            weights_dir = base / "weights"
+            weights_dir.mkdir()
+            outside = base / "outside.safetensors"
+            outside_bytes = b"outside-weight-bytes"
+            outside_sha = hashlib.sha256(outside_bytes).hexdigest()
+            outside.write_bytes(outside_bytes)
+
+            outside_dir = base / "outside_dir"
+            outside_dir.mkdir()
+            (outside_dir / "nested.safetensors").write_bytes(outside_bytes)
+
+            leaf_link = weights_dir / "linked.safetensors"
+            dir_link = weights_dir / "linked_dir"
+            symlinks_supported = True
+            try:
+                os.symlink(outside, leaf_link)
+                os.symlink(outside_dir, dir_link, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                symlinks_supported = False
+
+            manifest = {
+                "manifest_version": 1,
+                "artifacts": {
+                    "traversal": {
+                        "filename": "../outside.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "size_bytes": len(outside_bytes),
+                        "sha256": outside_sha,
+                    },
+                    "absolute_lora": {
+                        "filename": str(outside),
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "size_bytes": len(outside_bytes),
+                        "sha256": outside_sha,
+                    },
+                    "absolute_adapter": {
+                        "filename": str(outside_dir / "nested.safetensors"),
+                        "kind": "seam_adapter",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "size_bytes": len(outside_bytes),
+                        "sha256": outside_sha,
+                    },
+                },
+            }
+            if symlinks_supported:
+                manifest["artifacts"]["linked.safetensors"] = {
+                    "filename": "linked.safetensors",
+                    "kind": "dit_lora",
+                    "version": "v1",
+                    "storage": "bundled",
+                    "size_bytes": len(outside_bytes),
+                    "sha256": outside_sha,
+                }
+                manifest["artifacts"]["linked_dir/nested.safetensors"] = {
+                    "filename": "linked_dir/nested.safetensors",
+                    "kind": "vae_calibrator",
+                    "version": "v1",
+                    "storage": "bundled",
+                    "size_bytes": len(outside_bytes),
+                    "sha256": outside_sha,
+                }
+            (weights_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            resolver_calls: list[str] = []
+
+            def _tracking_resolver(name: str) -> str | None:
+                resolver_calls.append(name)
+                return str(outside)
+
+            items = weights_manifest.list_continuity_weights(
+                weights_dir=weights_dir,
+                installed_loras=["../outside.safetensors", str(outside), "linked.safetensors"],
+                lora_path_resolver=_tracking_resolver,
+            )
+            by_name = {item["filename"]: item for item in items}
+
+            self.assertEqual(resolver_calls, [])
+            self.assertFalse(by_name["../outside.safetensors"]["available"])
+            self.assertFalse(by_name["../outside.safetensors"]["sha256_verified"])
+            self.assertFalse(by_name["../outside.safetensors"]["installed_in_loras"])
+            self.assertFalse(by_name["../outside.safetensors"]["installed_sha256_verified"])
+            self.assertFalse(by_name[str(outside)]["available"])
+            self.assertFalse(by_name[str(outside)]["sha256_verified"])
+            self.assertFalse(by_name[str(outside)]["installed_in_loras"])
+            self.assertFalse(by_name[str(outside)]["installed_sha256_verified"])
+            self.assertFalse(by_name[str(outside_dir / "nested.safetensors")]["available"])
+            self.assertFalse(by_name[str(outside_dir / "nested.safetensors")]["sha256_verified"])
+            if symlinks_supported:
+                self.assertFalse(by_name["linked.safetensors"]["available"])
+                self.assertFalse(by_name["linked.safetensors"]["sha256_verified"])
+                self.assertFalse(by_name["linked.safetensors"]["installed_in_loras"])
+                self.assertFalse(by_name["linked.safetensors"]["installed_sha256_verified"])
+                self.assertFalse(by_name["linked_dir/nested.safetensors"]["available"])
+                self.assertFalse(by_name["linked_dir/nested.safetensors"]["sha256_verified"])
+
+    def test_bundled_junction_rejected_via_mock_on_all_platforms(self):
+        import os
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            weights_dir = Path(tmp) / "weights"
+            weights_dir.mkdir()
+            payload = b"regular-weight-bytes"
+            payload_sha = hashlib.sha256(payload).hexdigest()
+
+            leaf_file = weights_dir / "junction_leaf.safetensors"
+            leaf_file.write_bytes(payload)
+            junction_dir = weights_dir / "junction_dir"
+            junction_dir.mkdir()
+            nested_file = junction_dir / "nested.safetensors"
+            nested_file.write_bytes(payload)
+
+            manifest = {
+                "manifest_version": 1,
+                "artifacts": {
+                    "junction_leaf.safetensors": {
+                        "filename": "junction_leaf.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "size_bytes": len(payload),
+                        "sha256": payload_sha,
+                    },
+                    "junction_dir/nested.safetensors": {
+                        "filename": "junction_dir/nested.safetensors",
+                        "kind": "vae_calibrator",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "size_bytes": len(payload),
+                        "sha256": payload_sha,
+                    },
+                },
+            }
+            (weights_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            blocked = {
+                Path(os.path.abspath(leaf_file)),
+                Path(os.path.abspath(junction_dir)),
+            }
+            real_is_link = weights_manifest._is_link_or_junction
+            resolver_calls: list[str] = []
+
+            def _tracking_resolver(name: str) -> str | None:
+                resolver_calls.append(name)
+                return str(leaf_file)
+
+            with mock.patch.object(
+                weights_manifest,
+                "_is_link_or_junction",
+                side_effect=lambda p: Path(os.path.abspath(p)) in blocked or real_is_link(p),
+            ):
+                items = weights_manifest.list_continuity_weights(
+                    weights_dir=weights_dir,
+                    installed_loras=["junction_leaf.safetensors"],
+                    lora_path_resolver=_tracking_resolver,
+                )
+
+            by_name = {item["filename"]: item for item in items}
+            self.assertEqual(resolver_calls, [])
+            self.assertFalse(by_name["junction_leaf.safetensors"]["available"])
+            self.assertFalse(by_name["junction_leaf.safetensors"]["sha256_verified"])
+            self.assertFalse(by_name["junction_leaf.safetensors"]["installed_in_loras"])
+            self.assertFalse(by_name["junction_leaf.safetensors"]["installed_sha256_verified"])
+            self.assertFalse(by_name["junction_dir/nested.safetensors"]["available"])
+            self.assertFalse(by_name["junction_dir/nested.safetensors"]["sha256_verified"])
+
+    def test_bundled_dit_lora_verifies_installed_models_loras_copy(self):
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            weights_dir = base / "weights"
+            loras_dir = base / "models_loras"
+            weights_dir.mkdir()
+            loras_dir.mkdir()
+
+            lora_name = "h3_seam_continuity_lora_v1.safetensors"
+            adapter_name = "h3_seam_transition_adapter_v1.safetensors"
+            valid_bytes = b"valid-seam-lora-bytes"
+            corrupt_bytes = b"corrupted-seam-lora-bytes"
+            adapter_bytes = b"valid-adapter-bytes"
+            valid_sha = hashlib.sha256(valid_bytes).hexdigest()
+            adapter_sha = hashlib.sha256(adapter_bytes).hexdigest()
+
+            (weights_dir / lora_name).write_bytes(valid_bytes)
+            (weights_dir / adapter_name).write_bytes(adapter_bytes)
+            manifest = {
+                "manifest_version": 1,
+                "artifacts": {
+                    lora_name: {
+                        "filename": lora_name,
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "compatible_nodes": ["H3C_ContinuationModel", "H3C_ClipLoraRouter"],
+                        "size_bytes": len(valid_bytes),
+                        "sha256": valid_sha,
+                    },
+                    adapter_name: {
+                        "filename": adapter_name,
+                        "kind": "seam_adapter",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "compatible_nodes": ["H3C_ContinuityProtection"],
+                        "size_bytes": len(adapter_bytes),
+                        "sha256": adapter_sha,
+                    },
+                },
+            }
+            (weights_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            # 1. Not installed in models/loras/
+            not_installed = {
+                item["filename"]: item
+                for item in weights_manifest.list_continuity_weights(
+                    weights_dir=weights_dir,
+                    installed_loras=[],
+                    lora_path_resolver=lambda name: None,
+                )
+            }
+            self.assertTrue(not_installed[lora_name]["available"])
+            self.assertTrue(not_installed[lora_name]["sha256_verified"])
+            self.assertFalse(not_installed[lora_name]["installed_in_loras"])
+            self.assertFalse(not_installed[lora_name]["installed_sha256_verified"])
+            self.assertNotIn("installed_in_loras", not_installed[adapter_name])
+            self.assertNotIn("installed_sha256_verified", not_installed[adapter_name])
+
+            # 2. Valid copy in models/loras/ (including subfolder path)
+            installed_copy = loras_dir / "h3" / lora_name
+            installed_copy.parent.mkdir(parents=True, exist_ok=True)
+            installed_copy.write_bytes(valid_bytes)
+            valid_items = {
+                item["filename"]: item
+                for item in weights_manifest.list_continuity_weights(
+                    weights_dir=weights_dir,
+                    installed_loras=[f"h3/{lora_name}"],
+                    lora_path_resolver=lambda name: str(installed_copy) if lora_name in name else None,
+                )
+            }
+            self.assertTrue(valid_items[lora_name]["available"])
+            self.assertTrue(valid_items[lora_name]["sha256_verified"])
+            self.assertTrue(valid_items[lora_name]["installed_in_loras"])
+            self.assertTrue(valid_items[lora_name]["installed_sha256_verified"])
+
+            # 3. Corrupted copy in models/loras/ keeps bundled available/sha256_verified True,
+            #    but marks installed_sha256_verified False.
+            installed_copy.write_bytes(corrupt_bytes)
+            corrupt_items = {
+                item["filename"]: item
+                for item in weights_manifest.list_continuity_weights(
+                    weights_dir=weights_dir,
+                    installed_loras=[f"h3/{lora_name}"],
+                    lora_path_resolver=lambda name: str(installed_copy) if lora_name in name else None,
+                )
+            }
+            self.assertTrue(corrupt_items[lora_name]["available"])
+            self.assertTrue(corrupt_items[lora_name]["sha256_verified"])
+            self.assertTrue(corrupt_items[lora_name]["installed_in_loras"])
+            self.assertFalse(corrupt_items[lora_name]["installed_sha256_verified"])
+
+            # 4. Resolver returning None or raising OSError never crashes and sets installed_sha256_verified False
+            none_resolved = {
+                item["filename"]: item
+                for item in weights_manifest.list_continuity_weights(
+                    weights_dir=weights_dir,
+                    installed_loras=[lora_name],
+                    lora_path_resolver=lambda name: None,
+                )
+            }
+            self.assertTrue(none_resolved[lora_name]["installed_in_loras"])
+            self.assertFalse(none_resolved[lora_name]["installed_sha256_verified"])
+
+            def _boom(_name):
+                raise OSError("resolver failed")
+
+            err_resolved = {
+                item["filename"]: item
+                for item in weights_manifest.list_continuity_weights(
+                    weights_dir=weights_dir,
+                    installed_loras=[lora_name],
+                    lora_path_resolver=_boom,
+                )
+            }
+            self.assertTrue(err_resolved[lora_name]["installed_in_loras"])
+            self.assertFalse(err_resolved[lora_name]["installed_sha256_verified"])
+
 
 if __name__ == "__main__":
     unittest.main()
