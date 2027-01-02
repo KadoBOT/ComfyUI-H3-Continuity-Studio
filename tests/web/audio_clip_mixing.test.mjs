@@ -54,8 +54,8 @@ enhanceDom();
 
 const model = await import('../../web/h3c_timeline_model.mjs');
 const {AudioLanes} = await import('../../web/h3c_audio_lanes.mjs');
-const {addAudioClipKeyframeAtPlayhead} = await import('../../web/h3c_audio_mix_overlay.mjs');
-const {ExpandedTimeline} = await import('../../web/h3c_expanded_timeline.mjs');
+const {addAudioClipKeyframe, addAudioClipKeyframeAtPlayhead, resolveAudioKeyframeLocalSec} = await import('../../web/h3c_audio_mix_overlay.mjs');
+const {ExpandedTimeline, computeExpandedSpans} = await import('../../web/h3c_expanded_timeline.mjs');
 const {closeHandleStepper, getActiveHandleStepper} = await import('../../web/h3c_accessible_handle.mjs');
 const {
   buildSequencePlaylist,
@@ -1954,19 +1954,30 @@ test('AudioLanes inspector Source in (s) input shifts, prunes, and deletes volum
   assert.equal(Object.hasOwn(clip, 'volume_keyframes'), false, 'deletes volume_keyframes when all are pruned');
 });
 
-test('Audio Inspector + Add keyframe button and lane header +◆ button insert clamped playhead keyframes, evaluate curve gain, and disable on read-only or max', async () => {
+test('Audio Inspector + Add keyframe button and lane header +◆ button guard out-of-clip playhead, insert playhead keyframes, evaluate curve gain, and disable on read-only or max', async () => {
   const {editor, lanes, state} = makeEditor([
     {slot: 'audio4', title: 'Music', file: {type: 'input', filename: 'music.wav'}, start: 1.0, source_start: 0, duration: 4.0, source_duration: 12, in_full_video: true, gain_db: -4.5},
   ]);
   const clip = state.audio_clips[0];
 
-  // With kfCount === 0: + Add keyframe is enabled, hint is visible, Clear button is absent, and lane header +◆ is enabled
+  // Playhead at frame 0 (0s < clip.start 1.0s): + Add keyframe is disabled with tooltip and does not clamp to 0s
+  editor.playheadFrame = 0;
+  lanes.renderSettings();
+  const addKfBtnBefore = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.ok(addKfBtnBefore, 'Audio Inspector renders + Add keyframe button when kfCount === 0');
+  assert.equal(addKfBtnBefore.textContent, '+ Add keyframe');
+  assert.equal(addKfBtnBefore.disabled, true, '+ Add keyframe disabled when playhead is before clip.start');
+  assert.match(addKfBtnBefore.title ?? '', /playhead inside/i, 'disabled + Add keyframe explains playhead must be inside clip');
+  assert.equal(lanes.addKeyframeAtPlayhead('audio4'), false, 'out-of-clip playhead returns false without clamping');
+  assert.equal(clip.volume_keyframes, undefined);
+
+  // Move playhead inside clip (frame 24 -> 1.0s === clip.start): + Add keyframe enables
+  editor.playheadFrame = 24;
+  lanes.renderSettings();
   const addKfBtn0 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
   const hint0 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-mix-hint'));
   const clearBtn0 = all(lanes.settings).find((n) => n.tagName === 'BUTTON' && /^Clear \d+ kf$/.test(n.textContent ?? ''));
   const laneKfBtn0 = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add') && n.dataset.audioSlot === 'audio4');
-  assert.ok(addKfBtn0, 'Audio Inspector renders + Add keyframe button when kfCount === 0');
-  assert.equal(addKfBtn0.textContent, '+ Add keyframe');
   assert.equal(addKfBtn0.disabled, false);
   assert.ok(hint0 && /Alt\/Option-click curve/i.test(hint0.textContent), 'Audio Inspector shows Alt/Option-click curve hint');
   assert.equal(clearBtn0, undefined, 'Clear N kf button is hidden when kfCount === 0');
@@ -1974,8 +1985,7 @@ test('Audio Inspector + Add keyframe button and lane header +◆ button insert c
   assert.equal(laneKfBtn0.disabled, false);
   assert.match(laneKfBtn0.getAttribute('aria-label') ?? '', /Add volume keyframe at playhead/i);
 
-  // Playhead before clip.start (frame 0 -> 0s < start 1.0s) clamps cleanly to 0s and uses clip base gain_db (-4.5)
-  editor.playheadFrame = 0;
+  // Clicking + Add keyframe at clip.start (1.0s -> local 0s) uses clip base gain_db (-4.5)
   addKfBtn0.fire('click', {stopPropagation() {}});
   assert.equal(clip.volume_keyframes.length, 1);
   assert.equal(clip.volume_keyframes[0].t_sec, 0);
@@ -1991,7 +2001,7 @@ test('Audio Inspector + Add keyframe button and lane header +◆ button insert c
   const gainBar1 = all(clipEl).find((n) => n.dataset?.mixHandle === 'gain');
   assert.equal(gainBar1?.hidden, true, 'flat gainBar hidden when keyframes exist');
 
-  // Add second keyframe via lane header +◆ button with playhead past clip end (frame 240 -> 10s > 1+4=5s -> clamps to 4.0s)
+  // Add second keyframe via lane header +◆ button inside clip
   model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 0, gain_db: -6}, {t_sec: 4, gain_db: 2}]});
   lanes.renderLanes(800);
   lanes.renderSettings();
@@ -2004,12 +2014,17 @@ test('Audio Inspector + Add keyframe button and lane header +◆ button insert c
   assert.ok(midKf, 'keyframe inserted at local playhead time 2.0s');
   assert.equal(midKf.gain_db, -2, 'uses evaluated curve gain (-2 dB) at playhead time');
 
-  // Playhead past clip end clamps cleanly to clip.duration (4.0s)
+  // Playhead past clip end (frame 240 -> 10s > 1+4=5s) disables + Add keyframe and does not clamp or add
   editor.playheadFrame = 240;
+  lanes.renderSettings();
   const addKfBtnAfter = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
-  addKfBtnAfter.fire('click', {stopPropagation() {}});
-  assert.equal(clip.volume_keyframes.length, 4);
-  assert.ok(clip.volume_keyframes.some((k) => Math.abs(k.t_sec - 4.0) < 1e-3), 'clamps playhead past clip end to clip.duration');
+  assert.equal(addKfBtnAfter.disabled, true, '+ Add keyframe disabled when playhead is past clip end');
+  assert.match(addKfBtnAfter.title ?? '', /playhead inside/i);
+  assert.equal(lanes.addKeyframeAtPlayhead('audio4'), false, 'playhead past clip end does not clamp or add');
+  assert.equal(clip.volume_keyframes.length, 3);
+
+  // Move playhead back inside clip before read-only / max checks
+  editor.playheadFrame = 72;
 
   // Disabled when editor is read-only
   editor.readOnly = ['future-feature'];
@@ -2220,7 +2235,8 @@ test('addKeyframeAtPlayhead maps box_windows clips via resolveWindows segSpanSta
     `expected delegated AudioLanes addKeyframeAtPlayhead to produce t_sec=1.0s, got ${expClip.volume_keyframes[0].t_sec}`,
   );
 
-  // Verify _bridgeScrub inside an inserted bridge maps to exact output frame within the bridge
+  // Verify _bridgeScrub inside an inserted bridge:
+  // (a) a through_bridges clip plays during the bridge and maps to exact output frame within the bridge
   const spanState = model.parseState(JSON.stringify({
     boxes: [
       {id: 'b1', frames: 96, exact: true},
@@ -2239,6 +2255,7 @@ test('addKeyframeAtPlayhead maps box_windows clips via resolveWindows segSpanSta
         duration: 6.0,
         source_duration: 10.0,
         in_full_video: true,
+        through_bridges: true,
         gain_db: 0,
       },
     ],
@@ -2259,6 +2276,7 @@ test('addKeyframeAtPlayhead maps box_windows clips via resolveWindows segSpanSta
     Math.abs(spanState.audio_clips[0].volume_keyframes[0].t_sec - 3.0) < 1e-3,
     `expected bridge scrub midpoint to map to t_sec=3.0s, got ${spanState.audio_clips[0].volume_keyframes[0].t_sec}`,
   );
+  spanExp.destroy();
 
   // Verify null clipStartSec and null playheadFrame in addAudioClipKeyframeAtPlayhead fall back cleanly
   const nullFallbackState = model.parseState(JSON.stringify({
@@ -2552,11 +2570,14 @@ test('Compact AudioLanes maps box_windows mix overlays and playhead keyframes in
   const frzBars = all(frzLanes.lanes).filter((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset?.audioSlot === 'audio4');
   const frzKfNode = all(frzBars[0]).find((n) => n.classList?.contains('h3ct-audio-kf-node'));
   assert.equal(frzKfNode?.style.left, '25.00%', 'frozen box excludes reverse so t_sec=1.0 stays at 25.00%');
+  // Playhead at existing t_sec=1.0 deduplicates (does not stack), while 1.5s maps forward (not reversed 2.5s)
   frzEd.playheadFrame = 24;
+  assert.equal(frzLanes.addKeyframeAtPlayhead('audio4'), false, 'coincident t_sec=1.0 deduplicates');
+  frzEd.playheadFrame = 36;
   assert.equal(frzLanes.addKeyframeAtPlayhead('audio4'), true);
   assert.ok(
-    frzState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 1.0) < 1e-3),
-    `expected frozen box playhead at 1.0s to map forward to t_sec=1.0s, got ${JSON.stringify(frzState.audio_clips[0].volume_keyframes)}`,
+    frzState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 1.5) < 1e-3),
+    `expected frozen box playhead at 1.5s to map forward to t_sec=1.5s, got ${JSON.stringify(frzState.audio_clips[0].volume_keyframes)}`,
   );
 
   // 4. Output-adjacent but source-discontinuous segments must NOT suppress boundary keyframe via touchesPrevSegment
@@ -2776,5 +2797,550 @@ test('ExpandedTimeline Shift-drag (mode === source) rebases, prunes, and deletes
     globalThis.window.removeEventListener = prevWinRemove;
     globalThis.window.dispatchEvent = prevWinDispatch;
   }
+});
+
+test('Audio Settings disables Gain (dB) with "Controlled by keyframes" hint when keyframes exist and re-enables on Clear N kf', () => {
+  const {editor, lanes, state} = makeEditor([
+    {
+      slot: 'audio4',
+      title: 'Music',
+      file: {type: 'input', filename: 'music.wav'},
+      start: 0,
+      source_start: 0,
+      duration: 6,
+      source_duration: 10,
+      in_full_video: true,
+      gain_db: -3,
+    },
+  ]);
+  const clip = state.audio_clips[0];
+  lanes.selected = 'audio4';
+  lanes.renderSettings();
+
+  // Without keyframes: Gain (dB) is enabled and no "Controlled by keyframes" hint
+  const gainInput0 = all(lanes.settings).find((n) => n.dataset?.mixInput === 'gain_db');
+  const kfHint0 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-gain-kf-hint'));
+  assert.ok(gainInput0, 'Gain (dB) input rendered');
+  assert.equal(gainInput0.disabled, false, 'Gain (dB) enabled when volume_keyframes is empty');
+  assert.equal(kfHint0, undefined, 'no Controlled by keyframes hint when volume_keyframes is empty');
+
+  // Add a volume keyframe -> Gain (dB) disables with hint and ignores programmatic change events
+  editor.playheadFrame = 48; // 2.0s
+  assert.equal(lanes.addKeyframeAtPlayhead('audio4'), true);
+  const commitsBefore = editor.commits;
+  const undoStepsBefore = editor.undoSteps;
+  const gainInput1 = all(lanes.settings).find((n) => n.dataset?.mixInput === 'gain_db');
+  const kfHint1 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-gain-kf-hint'));
+  assert.equal(gainInput1.disabled, true, 'Gain (dB) disabled when volume_keyframes is non-empty');
+  assert.ok(kfHint1 && kfHint1.textContent === 'Controlled by keyframes', 'renders "Controlled by keyframes" hint');
+
+  gainInput1.value = '12';
+  gainInput1.dispatchEvent({type: 'change'});
+  assert.equal(clip.gain_db, -3, 'static gain_db unchanged while keyframes exist');
+  assert.equal(editor.commits, commitsBefore, 'no commit on blocked Gain (dB) change');
+  assert.equal(editor.undoSteps, undoStepsBefore, 'no silent undo step on blocked Gain (dB) change');
+
+  // Clear all keyframes -> Gain (dB) re-enables and hint disappears
+  const clearBtn = all(lanes.settings).find((n) => n.dataset?.handleKey === 'audio-settings-kf-clear-audio4');
+  assert.ok(clearBtn, 'Clear 1 kf button rendered');
+  clearBtn.fire('click', {stopPropagation() {}});
+  const gainInput2 = all(lanes.settings).find((n) => n.dataset?.mixInput === 'gain_db');
+  const kfHint2 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-gain-kf-hint'));
+  assert.equal(gainInput2.disabled, false, 'Gain (dB) re-enabled after clearing keyframes');
+  assert.equal(kfHint2, undefined, 'Controlled by keyframes hint removed after clearing keyframes');
+});
+
+test('normalizeVolumeKeyframes deduplicates coincident timestamps within 1e-4s keeping the last entry', () => {
+  const result = model.normalizeVolumeKeyframes([
+    {t_sec: 1.0, gain_db: -6},
+    {t_sec: 1.00004, gain_db: -2},
+    {t_sec: 1.0001, gain_db: 3},
+    {t_sec: 2.0001, gain_db: -9},
+    {t_sec: 2.0, gain_db: -1},
+    {t_sec: 2.001, gain_db: 4},
+  ], 10);
+  assert.deepEqual(result, [
+    {t_sec: 1.0001, gain_db: 3},
+    {t_sec: 2, gain_db: -1},
+    {t_sec: 2.001, gain_db: 4},
+  ]);
+});
+
+test('repeated addAudioClipKeyframeAtPlayhead and addAudioClipKeyframe deduplicate within 1e-4s, highlight existing node, and commit only one undo step', () => {
+  const {editor, lanes, state} = makeEditor([
+    {
+      slot: 'audio4',
+      title: 'Score',
+      file: {type: 'input', filename: 'score.wav'},
+      start: 0,
+      source_start: 0,
+      duration: 6,
+      source_duration: 10,
+      in_full_video: true,
+      gain_db: -6,
+    },
+  ]);
+  const clip = state.audio_clips[0];
+  lanes.selected = 'audio4';
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+  editor.playheadFrame = 48; // 2.0s
+
+  assert.equal(addAudioClipKeyframeAtPlayhead(editor, 'audio4', {highlightContainer: lanes.lanes}), true);
+  assert.equal(clip.volume_keyframes.length, 1);
+  assert.equal(editor.commits, 1);
+  assert.equal(editor.undoSteps, 2);
+
+  // Clear highlight class, then call twice more at the same playhead frame
+  const existingNode = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-node') && n.dataset?.audioSlot === 'audio4');
+  assert.ok(existingNode, 'keyframe diamond node rendered');
+  existingNode.classList.remove('is-highlight');
+
+  assert.equal(addAudioClipKeyframeAtPlayhead(editor, 'audio4', {highlightContainer: lanes.lanes}), false);
+  assert.equal(addAudioClipKeyframeAtPlayhead(editor, 'audio4', {highlightContainer: lanes.lanes}), false);
+  assert.equal(clip.volume_keyframes.length, 1, 'three calls at same playhead produce exactly one keyframe');
+  assert.equal(editor.commits, 1, 'duplicate calls do not commit');
+  assert.equal(editor.undoSteps, 2, 'duplicate calls do not push extra undo steps');
+  assert.equal(existingNode.classList.contains('is-highlight'), true, 'duplicate call highlights existing diamond node');
+
+  // Direct addAudioClipKeyframe within 1e-4s also deduplicates
+  existingNode.classList.remove('is-highlight');
+  assert.equal(addAudioClipKeyframe(editor, 'audio4', 2.00005, 0, {highlightContainer: lanes.lanes}), false);
+  assert.equal(clip.volume_keyframes.length, 1);
+  assert.equal(existingNode.classList.contains('is-highlight'), true);
+});
+
+test('addAudioClipKeyframeAtPlayhead rejects out-of-clip playhead without clamping and AudioLanes.syncPlayheadState toggles button live', () => {
+  const {editor, lanes, state} = makeEditor([
+    {
+      slot: 'audio4',
+      title: 'Clip Span',
+      file: {type: 'input', filename: 'span.wav'},
+      start: 2.0,
+      source_start: 0,
+      duration: 3.0, // [2.0s .. 5.0s]
+      source_duration: 10,
+      in_full_video: true,
+      gain_db: -4,
+    },
+  ]);
+  const clip = state.audio_clips[0];
+  lanes.selected = 'audio4';
+  editor.playheadFrame = 0; // 0.0s < 2.0s
+  lanes.renderSettings();
+
+  const btn = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.equal(btn.disabled, true, 'disabled when playhead is before clip start');
+  assert.equal(addAudioClipKeyframeAtPlayhead(editor, 'audio4', {playheadFrame: 0}), false);
+  assert.equal(addAudioClipKeyframeAtPlayhead(editor, 'audio4', {playheadFrame: 168}), false); // 7.0s > 5.0s
+  assert.equal(clip.volume_keyframes, undefined, 'does not clamp to 0 or clipDur');
+
+  // Moving playhead inside clip via syncPlayheadState enables button in-place
+  editor.playheadFrame = 72; // 3.0s inside [2.0s .. 5.0s]
+  lanes.syncPlayheadState();
+  assert.equal(btn.disabled, false, 'syncPlayheadState enables + Add keyframe when playhead enters clip');
+
+  // Moving playhead past clip end disables button in-place again
+  editor.playheadFrame = 144; // 6.0s > 5.0s
+  lanes.syncPlayheadState();
+  assert.equal(btn.disabled, true, 'syncPlayheadState disables + Add keyframe when playhead leaves clip');
+  assert.match(btn.title ?? '', /playhead inside/i);
+});
+
+test('baseFrameToOutputFrame and Compact Timeline match ExpandedTimeline playhead keyframe timestamps after kept join bridges', () => {
+  const makeBridgeState = (extraClip = {}) => model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'b1', frames: 96, exact: true},
+      {id: 'b2', frames: 96, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 48, kept: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        title: 'After Bridge',
+        file: {type: 'input', filename: 'after.wav'},
+        start: 4.0,
+        source_start: 0,
+        duration: 4.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        gain_db: -2,
+        ...extraClip,
+      },
+    ],
+  }));
+
+  // 1. Direct model.baseFrameToOutputFrame check
+  const s0 = makeBridgeState();
+  assert.equal(model.baseFrameToOutputFrame(s0, 48), 48, 'before bridge unchanged');
+  assert.equal(model.baseFrameToOutputFrame(s0, 96), 144, 'at bridge boundary shifts by 48 frames');
+  assert.equal(model.baseFrameToOutputFrame(s0, 120), 168, 'after bridge shifts by 48 frames');
+
+  // 2. Compare Compact Timeline (AudioLanes) vs ExpandedTimeline at baseFrame 120 (5.0s base -> 7.0s output -> 1.0s local)
+  const compactState = makeBridgeState();
+  const compactEditor = {
+    state: compactState,
+    playheadFrame: 120,
+    readOnly: [],
+    selected: 0,
+    host: {
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl,
+      context: () => 39,
+      undoStep: () => {},
+    },
+    commit() { compactLanes.renderLanes(800); compactLanes.renderSettings(); },
+    inspect() {},
+    inspectClip() {},
+  };
+  const compactLanes = new AudioLanes(compactEditor);
+  compactLanes.span = model.totalFrames(compactState);
+  compactLanes.renderLanes(800);
+  compactLanes.renderSettings();
+
+  const expState = makeBridgeState();
+  const expEditor = {
+    state: expState,
+    playheadFrame: 120,
+    readOnly: [],
+    selected: 0,
+    status: {ok: true, boxes: []},
+    host: {
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl,
+      context: () => 39,
+      undoStep: () => {},
+      settings: () => ({width: 960, height: 540}),
+    },
+    commit() { exp.render(); },
+    promptDraftsReady: () => true,
+  };
+  const exp = new ExpandedTimeline(expEditor, {onClose: () => {}});
+  exp.active = true;
+  exp.render();
+  exp.placePlayhead(120);
+
+  assert.equal(compactLanes.addKeyframeAtPlayhead('audio1'), true);
+  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1'), true);
+  assert.equal(
+    compactState.audio_clips[0].volume_keyframes[0].t_sec,
+    expState.audio_clips[0].volume_keyframes[0].t_sec,
+    'Compact Timeline and Expanded Timeline produce identical t_sec after kept join bridge',
+  );
+  assert.ok(Math.abs(compactState.audio_clips[0].volume_keyframes[0].t_sec - 1.0) < 1e-3);
+
+  // 3. Also verify a clip spanning across the bridge (start=2.0, duration=6.0) at baseFrame 120 -> output 7.0s -> t_sec=3.0s
+  const spanCompactState = makeBridgeState({start: 2.0, duration: 6.0});
+  compactEditor.state = spanCompactState;
+  compactLanes.renderLanes(800);
+  compactLanes.renderSettings();
+
+  const spanExpState = makeBridgeState({start: 2.0, duration: 6.0});
+  expEditor.state = spanExpState;
+  exp.render();
+  exp.placePlayhead(120);
+
+  assert.equal(compactLanes.addKeyframeAtPlayhead('audio1'), true);
+  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1'), true);
+  assert.equal(
+    spanCompactState.audio_clips[0].volume_keyframes[0].t_sec,
+    spanExpState.audio_clips[0].volume_keyframes[0].t_sec,
+    'Compact and Expanded produce identical t_sec for a clip spanning a kept join bridge',
+  );
+  assert.ok(Math.abs(spanCompactState.audio_clips[0].volume_keyframes[0].t_sec - 3.0) < 1e-3);
+  exp.destroy();
+});
+
+test('PR #787 review: segment gaps (inserted bridge gap, box_windows silence gap, empty segments) report inRange: false and disable keyframe buttons', () => {
+  // (a) Direct resolveAudioKeyframeLocalSec: empty segments array is out-of-range
+  const dummyClip = {start: 0, duration: 6, source_start: 0};
+  assert.equal(
+    resolveAudioKeyframeLocalSec(dummyClip, {playheadFrame: 24, clipStartSec: 0, maxDuration: 6, segments: []}).inRange,
+    false,
+    'explicitly empty segments array must report inRange: false',
+  );
+
+  // (b) Inserted-bridge gap (non-through_bridges clip pauses during 48f bridge at 4.0s..6.0s)
+  const bridgeGapState = model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'b1', frames: 96, exact: true},
+      {id: 'b2', frames: 96, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 48, kept: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        title: 'Paused Across Bridge',
+        file: {type: 'input', filename: 'paused.wav'},
+        start: 2.0,
+        source_start: 0,
+        duration: 6.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        gain_db: 0,
+      },
+    ],
+  }));
+  const expEditor = {
+    state: bridgeGapState,
+    playheadFrame: 96,
+    readOnly: [],
+    selected: 0,
+    status: {ok: true, boxes: []},
+    host: {
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl,
+      context: () => 39,
+      undoStep: () => {},
+      settings: () => ({width: 960, height: 540}),
+    },
+    commit() { exp.render(); },
+    promptDraftsReady: () => true,
+  };
+  const exp = new ExpandedTimeline(expEditor, {onClose: () => {}});
+  exp.active = true;
+  exp.render();
+  // Scrub halfway into the 48-frame inserted bridge (output 5.0s, inside gap [4.0s, 6.0s])
+  exp._bridgeScrub = {before: 'b2', frac: 0.5};
+  exp.placePlayhead(96);
+  const expKfBtnGap = all(exp.audioRail).find((n) => n.classList?.contains('h3ct-audio-kf-add') && n.dataset?.audioSlot === 'audio1');
+  assert.equal(expKfBtnGap?.disabled, true, 'Expanded lane header +◆ disabled inside inserted bridge gap');
+  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1'), false, 'cannot insert keyframe inside inserted bridge gap');
+  assert.equal(bridgeGapState.audio_clips[0].volume_keyframes, undefined);
+
+  // Move out of bridge gap into post-bridge segment (base frame 120 -> output 7.0s)
+  exp._bridgeScrub = null;
+  exp.placePlayhead(120);
+  assert.equal(expKfBtnGap?.disabled, false, 'Expanded lane header +◆ re-enables once playhead enters post-bridge segment');
+  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1'), true);
+  assert.ok(Math.abs(bridgeGapState.audio_clips[0].volume_keyframes[0].t_sec - 3.0) < 1e-3);
+  exp.destroy();
+
+  // (c) box_windows silence gap between two boxes (b1: 0..2s, silence 2..6s, b2: 6..8s)
+  const {editor, lanes} = makeEditor([
+    {
+      slot: 'audio4',
+      title: 'Box Gap Audio',
+      file: {type: 'input', filename: 'gap.wav'},
+      start: 0,
+      source_start: 0,
+      duration: 8,
+      source_duration: 10,
+      in_full_video: true,
+      gain_db: -2,
+      box_windows: {
+        by_box: {
+          b1: {offset: 0, source_start: 0, duration: 2},
+          b2: {offset: 2, source_start: 2, duration: 2},
+        },
+      },
+    },
+  ]);
+  lanes.selected = 'audio4';
+  editor.playheadFrame = 72; // 3.0s: inside silence gap between b1 [0..2s] and b2 [6..8s]
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+  const addBtnGap = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  const laneBtnGap = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add') && n.dataset?.audioSlot === 'audio4');
+  assert.equal(addBtnGap.disabled, true, 'Audio Settings + Add keyframe disabled inside box_windows silence gap');
+  assert.equal(laneBtnGap.disabled, true, 'Compact lane header +◆ disabled inside box_windows silence gap');
+  assert.equal(lanes.addKeyframeAtPlayhead('audio4'), false, 'addKeyframeAtPlayhead rejects box_windows silence gap');
+  assert.equal(editor.state.audio_clips[0].volume_keyframes, undefined);
+
+  // Move playhead into b2 segment (frame 168 = 7.0s -> 1.0s into b2 -> local 2 + 1 = 3.0s)
+  editor.playheadFrame = 168;
+  lanes.syncPlayheadState();
+  assert.equal(addBtnGap.disabled, false, 'syncPlayheadState re-enables Audio Settings + Add keyframe in b2 segment');
+  assert.equal(laneBtnGap.disabled, false, 'syncPlayheadState re-enables Compact lane header +◆ in b2 segment');
+  assert.equal(lanes.addKeyframeAtPlayhead('audio4'), true);
+  assert.ok(Math.abs(editor.state.audio_clips[0].volume_keyframes[0].t_sec - 3.0) < 1e-3);
+});
+
+test('PR #787 review: baseFrameToOutputFrame handles non-exact off-grid, retimed, trimmed, and disabled-adjacent boxes consistently with computeExpandedSpans', () => {
+  // (a) Non-exact off-grid box (frames: 50 -> playedFrames snaps up to 56 on 17k+5 fresh grid) before inserted bridge
+  const offGridState = model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'b1', frames: 50}, // non-exact -> visibleFrames = 56
+      {id: 'b2', frames: 96, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 48, kept: true},
+    ],
+  }));
+  const offGridSpans = computeExpandedSpans(offGridState);
+  const b1Vis = model.visibleFrames(offGridState, 0);
+  assert.equal(b1Vis, 56, 'off-grid non-exact box frames=50 snaps to 56 on 17k+5 fresh grid');
+  assert.equal(offGridSpans.bridgeSpans.b2.baseFrame, b1Vis, 'computeExpandedSpans places bridge at visibleFrames(b1)');
+  assert.equal(model.baseFrameToOutputFrame(offGridState, 50), 50, 'raw box.frames=50 is still before snapped bridge boundary 56');
+  assert.equal(model.baseFrameToOutputFrame(offGridState, b1Vis - 1), b1Vis - 1, 'before snapped bridge boundary is unshifted');
+  assert.equal(model.baseFrameToOutputFrame(offGridState, b1Vis), b1Vis + 48, 'at snapped bridge boundary shifts by bridge frames');
+
+  // (b) Trimmed & retimed box before inserted bridge (96f trimmed to [12, 84] = 72f at 2x speed -> 36 visible frames)
+  const retimedState = model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'b1', frames: 96, exact: true, trim_in: 12, trim_out: 84, speed: 2.0},
+      {id: 'b2', frames: 96, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 24, kept: true},
+    ],
+  }));
+  const retimedVis = model.visibleFrames(retimedState, 0);
+  assert.equal(retimedVis, 36);
+  const retimedSpans = computeExpandedSpans(retimedState);
+  assert.equal(retimedSpans.bridgeSpans.b2.baseFrame, 36);
+  assert.equal(model.baseFrameToOutputFrame(retimedState, 35), 35, 'before retimed/trimmed bridge boundary is unshifted');
+  assert.equal(model.baseFrameToOutputFrame(retimedState, 36), 60, 'at retimed/trimmed bridge boundary shifts by 24 frames');
+
+  // (c) Disabled-adjacent bridge is ignored (no shift when either preceding or target box is disabled)
+  const disabledPrevState = model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'b1', frames: 96, exact: true, disabled: true},
+      {id: 'b2', frames: 96, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 48, kept: true},
+    ],
+  }));
+  assert.equal(model.baseFrameToOutputFrame(disabledPrevState, 120), 120, 'bridge after disabled box adds 0 frames');
+
+  const disabledTargetState = model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'b1', frames: 96, exact: true},
+      {id: 'b2', frames: 96, exact: true, cut: true, disabled: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 48, kept: true},
+    ],
+  }));
+  assert.equal(model.baseFrameToOutputFrame(disabledTargetState, 120), 120, 'bridge before disabled box adds 0 frames');
+});
+
+test('PR #787 review: tracks-mode unlocked clip spanning an inserted bridge maps post-bridge keyframes without +bridgeDur shift and matches ExpandedTimeline', () => {
+  const makeTracksBridgeState = () => model.parseState(JSON.stringify({
+    tracks: [
+      {id: 'v1', kind: 'video', name: 'V1'},
+      {id: 'a1', kind: 'audio', name: 'A1'},
+    ],
+    boxes: [
+      {id: 'b1', track: 'v1', start: 0, frames: 96, exact: true},
+      {id: 'b2', track: 'v1', start: 96, frames: 96, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 48, kept: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        track: 'a1',
+        title: 'Spanning Tracks Clip',
+        file: {type: 'input', filename: 'tracks-span.wav'},
+        start: 1.0, // base 1s..7s (spans bridge at 4s)
+        source_start: 0,
+        duration: 6.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        gain_db: -1,
+      },
+    ],
+  }));
+
+  const compactState = makeTracksBridgeState();
+  const compactEditor = {
+    state: compactState,
+    playheadFrame: 120, // base 5.0s -> 4.0s local into clip (1.0s..7.0s)
+    readOnly: [],
+    selected: 0,
+    host: {
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl,
+      context: () => 39,
+      undoStep: () => {},
+    },
+    commit() { compactLanes.renderLanes(800); compactLanes.renderSettings(); },
+    inspect() {},
+    inspectClip() {},
+  };
+  const compactLanes = new AudioLanes(compactEditor);
+  compactLanes.span = model.totalFrames(compactState);
+  compactLanes.renderLanes(800);
+  compactLanes.renderSettings();
+
+  const expState = makeTracksBridgeState();
+  const expEditor = {
+    state: expState,
+    playheadFrame: 120,
+    readOnly: [],
+    selected: 0,
+    status: {ok: true, boxes: []},
+    host: {
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl,
+      context: () => 39,
+      undoStep: () => {},
+      settings: () => ({width: 960, height: 540}),
+    },
+    commit() { exp.render(); },
+    promptDraftsReady: () => true,
+  };
+  const exp = new ExpandedTimeline(expEditor, {onClose: () => {}});
+  exp.active = true;
+  exp.render();
+  exp.placePlayhead(120);
+
+  // Post-bridge at base 5.0s (frame 120) -> local t_sec = 4.0s (NOT shifted to 6.0s!)
+  assert.equal(compactLanes.addKeyframeAtPlayhead('audio1'), true);
+  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1'), true);
+  assert.ok(Math.abs(compactState.audio_clips[0].volume_keyframes[0].t_sec - 4.0) < 1e-3,
+    `Compact tracks-mode post-bridge keyframe should be 4.0s, got ${compactState.audio_clips[0].volume_keyframes[0].t_sec}`);
+  assert.equal(compactState.audio_clips[0].volume_keyframes[0].t_sec, expState.audio_clips[0].volume_keyframes[0].t_sec);
+
+  // Last bridgeDur seconds of clip (base 6.5s = frame 156 -> local 5.5s) is accepted, not rejected!
+  compactEditor.playheadFrame = 156;
+  exp.placePlayhead(156);
+  assert.equal(compactLanes.addKeyframeAtPlayhead('audio1'), true, 'last bridgeDur seconds accepted in Compact Timeline');
+  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1'), true, 'last bridgeDur seconds accepted in Expanded Timeline');
+  assert.ok(Math.abs(compactState.audio_clips[0].volume_keyframes[1].t_sec - 5.5) < 1e-3);
+  assert.equal(compactState.audio_clips[0].volume_keyframes[1].t_sec, expState.audio_clips[0].volume_keyframes[1].t_sec);
+
+  // Scrubbing inside the bridge gap in Expanded Timeline is rejected
+  exp._bridgeScrub = {before: 'b2', frac: 0.5};
+  exp.placePlayhead(96);
+  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1'), false, 'bridge gap rejected in tracks mode');
+  exp.destroy();
+});
+
+test('PR #787 review: syncPlayheadState updates settingsKey in place so subsequent renderSettings skips DOM rebuild', () => {
+  const {editor, lanes} = makeEditor([
+    {
+      slot: 'audio4',
+      title: 'SyncKey',
+      file: {type: 'input', filename: 'sync.wav'},
+      start: 2.0,
+      source_start: 0,
+      duration: 3.0,
+      source_duration: 10.0,
+      in_full_video: true,
+    },
+  ]);
+  lanes.selected = 'audio4';
+  editor.playheadFrame = 0; // outside clip
+  lanes.renderSettings();
+  const initialBtn = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.equal(initialBtn.disabled, true);
+
+  // Move inside clip and sync in place
+  editor.playheadFrame = 72; // 3.0s inside [2..5s]
+  lanes.syncPlayheadState();
+  assert.equal(initialBtn.disabled, false);
+
+  // Next renderSettings() must skip rebuilding DOM (same button element instance)
+  lanes.renderSettings();
+  const afterBtn = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.strictEqual(afterBtn, initialBtn, 'renderSettings() reused existing DOM because syncPlayheadState updated settingsKey');
 });
 
