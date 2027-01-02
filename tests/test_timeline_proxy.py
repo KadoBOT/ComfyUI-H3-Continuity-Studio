@@ -306,6 +306,32 @@ class ProxyMediaTests(unittest.TestCase):
                 self.media.transcode_proxy_video(src, missing_dst, "half")
             self.assertFalse(os.path.exists(missing_seq))
 
+    def test_transcode_proxy_video_standalone_output_dir_and_symlink_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = os.path.join(tmpdir, "seg_0001.mp4")
+            _make_synthetic_mp4(src, width=192, height=128, frames=6, fps=24, with_audio=False)
+
+            # Standalone direct caller with sequence_folder=None and non-existent non-.proxies output dir
+            standalone_dst = os.path.join(tmpdir, "standalone_out", "nested", "seg_0001_proxy.mp4")
+            info = self.media.transcode_proxy_video(src, standalone_dst, "half")
+            self.assertTrue(os.path.isfile(standalone_dst))
+            self.assertEqual(info["frames"], 6)
+
+            # Symlinked .proxies directory must be rejected before creating subdirs or writing outside
+            outside_dir = os.path.join(tmpdir, "outside")
+            os.makedirs(outside_dir, exist_ok=True)
+            seq_dir = os.path.join(tmpdir, "seq_a")
+            os.makedirs(seq_dir, exist_ok=True)
+            proxies_link = os.path.join(seq_dir, ".proxies")
+            try:
+                os.symlink(outside_dir, proxies_link, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("Symlinks not supported in this environment")
+            escaped_dst = os.path.join(proxies_link, "half", "seg_0001_0123456789abcdef.mp4")
+            with self.assertRaises(ValueError):
+                self.media.transcode_proxy_video(src, escaped_dst, "half", sequence_folder=seq_dir)
+            self.assertEqual(os.listdir(outside_dir), [])
+
 
 @unittest.skipUnless(_HAS_AV and _HAS_AIOHTTP, "PyAV, numpy, and aiohttp are required for route tests")
 class TimelineProxyRouteTests(unittest.IsolatedAsyncioTestCase):
@@ -770,6 +796,226 @@ class TimelineProxyRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(os.path.isfile(seg1_new_path))
             finally:
                 self.routes._end_proxy_transcode(folder_key, cache_key)
+
+    async def test_prune_proxy_cache_rejects_symlinks_and_junctions(self) -> None:
+        outside_dir = os.path.join(self.tmpdir.name, "outside_target")
+        os.makedirs(outside_dir, exist_ok=True)
+        outside_matching = os.path.join(outside_dir, "seg_1_0123456789abcdef.mp4")
+        outside_other = os.path.join(outside_dir, "other_0123456789abcdef.mp4")
+        with open(outside_matching, "wb") as f:
+            f.write(b"x" * 2048)
+        with open(outside_other, "wb") as f:
+            f.write(b"y" * 2048)
+
+        # (a) Symlinked .proxies root
+        seq_a = os.path.join(self.seq_root, "seq_link_root")
+        os.makedirs(seq_a, exist_ok=True)
+        try:
+            os.symlink(outside_dir, os.path.join(seq_a, ".proxies"), target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks not supported in this environment")
+        self.routes._prune_proxy_cache(seq_a, "half", "seg_1", keep_path=None, max_bytes=1)
+        self.assertTrue(os.path.isfile(outside_matching))
+        self.assertTrue(os.path.isfile(outside_other))
+
+        # (b) Symlinked .proxies/<scale> dir + symlinked file + symlinked subdir inside .proxies
+        seq_b = os.path.join(self.seq_root, "seq_link_scale")
+        proxies_b = os.path.join(seq_b, ".proxies")
+        quarter_b = os.path.join(proxies_b, "quarter")
+        os.makedirs(quarter_b, exist_ok=True)
+        os.symlink(outside_dir, os.path.join(proxies_b, "half"), target_is_directory=True)
+        os.symlink(outside_dir, os.path.join(proxies_b, "escaped_sub"), target_is_directory=True)
+        file_link_match = os.path.join(quarter_b, "seg_1_fedcba9876543210.mp4")
+        file_link_lru = os.path.join(quarter_b, "other_fedcba9876543210.mp4")
+        os.symlink(outside_matching, file_link_match)
+        os.symlink(outside_other, file_link_lru)
+
+        self.routes._prune_proxy_cache(seq_b, "half", "seg_1", keep_path=None, max_bytes=1)
+        self.routes._prune_proxy_cache(seq_b, "quarter", "seg_1", keep_path=None, max_bytes=1)
+        self.assertTrue(os.path.isfile(outside_matching))
+        self.assertTrue(os.path.isfile(outside_other))
+        self.assertTrue(os.path.islink(file_link_match))
+        self.assertTrue(os.path.islink(file_link_lru))
+
+        # (c) Simulated Windows NTFS junction on a real directory (via os.path.isjunction)
+        seq_c = os.path.join(self.seq_root, "seq_junction")
+        half_c = os.path.join(seq_c, ".proxies", "half")
+        os.makedirs(half_c, exist_ok=True)
+        junction_file = os.path.join(half_c, "seg_1_0123456789abcdef.mp4")
+        with open(junction_file, "wb") as f:
+            f.write(b"z" * 2048)
+
+        real_isjunction = getattr(os.path, "isjunction", lambda _p: False)
+        with mock.patch.object(
+            os.path,
+            "isjunction",
+            side_effect=lambda p: os.path.normcase(os.path.abspath(p)) == os.path.normcase(os.path.abspath(half_c))
+            or real_isjunction(p),
+            create=True,
+        ):
+            self.routes._prune_proxy_cache(seq_c, "half", "seg_1", keep_path=None, max_bytes=1)
+        self.assertTrue(os.path.isfile(junction_file))
+
+        # (d) Route defense-in-depth rejects symlinked .proxies dir without writing outside
+        os.symlink(outside_dir, os.path.join(self.seq_folder, ".proxies"), target_is_directory=True)
+        with mock.patch.object(self.routes.continuity, "sequences_root", return_value=self.seq_root):
+            async with self.client.get(
+                "/h3c/timeline/proxy?subfolder=h3_sequences/demo_seq&filename=seg_0001.mp4&scale=half"
+            ) as resp:
+                self.assertEqual(resp.status, 500)
+                payload = await resp.json()
+                self.assertFalse(payload["ok"])
+        self.assertEqual(sorted(os.listdir(outside_dir)), sorted(["seg_1_0123456789abcdef.mp4", "other_0123456789abcdef.mp4"]))
+
+    async def test_prune_proxy_cache_preserves_temp_files_and_skips_permission_error(self) -> None:
+        half_dir = os.path.join(self.seq_folder, ".proxies", "half")
+        os.makedirs(half_dir, exist_ok=True)
+
+        temp_file = os.path.join(half_dir, ".proxy_inprogress_abc123.mp4")
+        oldest_file = os.path.join(half_dir, "seg_a_0000000000000001.mp4")
+        middle_file = os.path.join(half_dir, "seg_b_0000000000000002.mp4")
+        newest_file = os.path.join(half_dir, "seg_c_0000000000000003.mp4")
+
+        for path, size in ((temp_file, 4096), (oldest_file, 1000), (middle_file, 1000), (newest_file, 1000)):
+            with open(path, "wb") as f:
+                f.write(b"0" * size)
+
+        now_ns = time.time_ns()
+        os.utime(temp_file, ns=(now_ns - 40_000_000_000, now_ns - 40_000_000_000))
+        os.utime(oldest_file, ns=(now_ns - 30_000_000_000, now_ns - 30_000_000_000))
+        os.utime(middle_file, ns=(now_ns - 20_000_000_000, now_ns - 20_000_000_000))
+        os.utime(newest_file, ns=(now_ns - 10_000_000_000, now_ns - 10_000_000_000))
+
+        real_remove = os.remove
+
+        def _remove_with_windows_lock(path):
+            if os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(oldest_file)):
+                raise PermissionError(13, "The process cannot access the file because it is being used by another process", path)
+            return real_remove(path)
+
+        # Cap at 2000 bytes: total non-temp is 3000 bytes.
+        # oldest_file raises PermissionError and is skipped; middle_file is evicted instead to reach <= 2000 bytes.
+        # temp_file (.proxy_*.mp4) is ignored and preserved.
+        with mock.patch("os.remove", side_effect=_remove_with_windows_lock):
+            self.routes._prune_proxy_cache(self.seq_folder, "half", "seg_z", keep_path=newest_file, max_bytes=2000)
+
+        self.assertTrue(os.path.isfile(temp_file))
+        self.assertTrue(os.path.isfile(oldest_file))
+        self.assertFalse(os.path.exists(middle_file))
+        self.assertTrue(os.path.isfile(newest_file))
+
+    async def test_sequence_read_lock_matches_sequence_lock_when_sequences_root_is_symlink(self) -> None:
+        link_root = os.path.join(self.tmpdir.name, "h3_sequences_symlink")
+        try:
+            os.symlink(self.seq_root, link_root, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks not supported in this environment")
+
+        # Reproduce nodes._rw_lock keying: normcase(abspath(folder)) — NOT realpath
+        class _RWLock:
+            def __init__(self):
+                self._cond = threading.Condition()
+                self._readers = 0
+                self._writer = False
+
+            @contextlib.contextmanager
+            def read_context(self):
+                with self._cond:
+                    while self._writer:
+                        self._cond.wait()
+                    self._readers += 1
+                try:
+                    yield
+                finally:
+                    with self._cond:
+                        self._readers -= 1
+                        if self._readers == 0:
+                            self._cond.notify_all()
+
+            @contextlib.contextmanager
+            def write_context(self):
+                with self._cond:
+                    while self._writer or self._readers > 0:
+                        self._cond.wait()
+                    self._writer = True
+                try:
+                    yield
+                finally:
+                    with self._cond:
+                        self._writer = False
+                        self._cond.notify_all()
+
+        locks: dict[str, _RWLock] = {}
+        locks_guard = threading.Lock()
+        observed_read_folders: list[str] = []
+
+        def _rw_lock(folder):
+            key = os.path.normcase(os.path.abspath(os.fspath(folder)))
+            with locks_guard:
+                lock = locks.get(key)
+                if lock is None:
+                    lock = _RWLock()
+                    locks[key] = lock
+                return lock
+
+        def _read_lock(folder):
+            observed_read_folders.append(folder)
+            return _rw_lock(folder).read_context()
+
+        entered = threading.Event()
+        release = threading.Event()
+        real_transcode = self.media.transcode_proxy_video
+
+        def _pausing_transcode(source_path, output_path, scale, **kwargs):
+            entered.set()
+            release.wait(timeout=5.0)
+            return real_transcode(source_path, output_path, scale, **kwargs)
+
+        expected_writer_folder = self.routes.store.sequence_dir(link_root, "demo_seq")
+        self.assertNotEqual(
+            os.path.normcase(os.path.abspath(expected_writer_folder)),
+            os.path.normcase(os.path.realpath(expected_writer_folder)),
+        )
+
+        with (
+            mock.patch.object(self.routes.continuity, "sequences_root", return_value=link_root),
+            mock.patch.object(self.routes.continuity, "sequence_read_lock", side_effect=_read_lock),
+            mock.patch.object(self.media, "transcode_proxy_video", side_effect=_pausing_transcode),
+        ):
+            url = "/h3c/timeline/proxy?subfolder=h3_sequences/demo_seq&filename=seg_0001.mp4&scale=half"
+            req_task = asyncio.create_task(self.client.get(url))
+
+            deadline = time.monotonic() + 5.0
+            while not entered.is_set() and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            self.assertTrue(entered.is_set())
+
+            writer_acquired = threading.Event()
+
+            def _writer():
+                with _rw_lock(expected_writer_folder).write_context():
+                    writer_acquired.set()
+
+            writer_thread = threading.Thread(target=_writer)
+            writer_thread.start()
+            await asyncio.sleep(0.05)
+            # Writer using store.sequence_dir(sequences_root(), seq_name) must block on the SAME lock key
+            self.assertFalse(writer_acquired.is_set())
+
+            release.set()
+            resp = await req_task
+            self.assertEqual(resp.status, 200)
+            await resp.read()
+            resp.release()
+
+            writer_thread.join(timeout=5.0)
+            self.assertTrue(writer_acquired.is_set())
+
+        self.assertTrue(observed_read_folders)
+        expected_key = os.path.normcase(os.path.abspath(expected_writer_folder))
+        for seen in observed_read_folders:
+            self.assertEqual(os.path.normcase(os.path.abspath(seen)), expected_key)
+        self.assertEqual(list(locks.keys()), [expected_key])
 
 
 class ProxyBusyAndDuplicateTests(unittest.TestCase):

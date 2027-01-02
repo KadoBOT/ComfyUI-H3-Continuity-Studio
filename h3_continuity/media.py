@@ -2597,7 +2597,19 @@ def proxy_dimensions(width: int, height: int, scale: str) -> tuple[int, int]:
     return out_w, out_h
 
 
-def _proxy_parent_sequence_dir(out_dir: str, sequence_folder: str | None = None) -> str:
+def _is_link_or_junction(path: str) -> bool:
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
+        try:
+            return bool(isjunction(path))
+        except OSError:
+            return True
+    return False
+
+
+def _proxy_parent_sequence_dir(out_dir: str, sequence_folder: str | None = None) -> str | None:
     if sequence_folder:
         return os.path.abspath(sequence_folder)
     cur = os.path.abspath(out_dir)
@@ -2606,7 +2618,30 @@ def _proxy_parent_sequence_dir(out_dir: str, sequence_folder: str | None = None)
         return parent
     if os.path.basename(parent) == ".proxies":
         return os.path.dirname(parent)
-    return cur
+    return None
+
+
+def _assert_proxy_output_contained(seq_dir: str, out_dir: str, output_path: str) -> None:
+    seq_real = os.path.realpath(seq_dir)
+    seq_abs = os.path.abspath(seq_dir)
+    cur = os.path.abspath(out_dir)
+    while True:
+        if os.path.normcase(cur) == os.path.normcase(seq_abs):
+            break
+        if _is_link_or_junction(cur):
+            raise ValueError(f"Proxy output directory cannot be a symlink or junction: {cur}")
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    if _is_link_or_junction(output_path):
+        raise ValueError(f"Proxy output path cannot be a symlink or junction: {output_path}")
+    out_real = os.path.realpath(out_dir)
+    try:
+        if os.path.commonpath([seq_real, out_real]) != seq_real:
+            raise ValueError(f"Proxy output directory escapes sequence folder: {out_dir}")
+    except ValueError as exc:
+        raise ValueError(f"Proxy output directory escapes sequence folder: {out_dir}") from exc
 
 
 def transcode_proxy_video(
@@ -2635,8 +2670,10 @@ def transcode_proxy_video(
 
     out_dir = os.path.dirname(os.path.abspath(output_path))
     seq_dir = _proxy_parent_sequence_dir(out_dir, sequence_folder)
-    if not os.path.isdir(seq_dir):
-        raise FileNotFoundError(f"Proxy sequence folder not found: {seq_dir}")
+    if seq_dir is not None:
+        if not os.path.isdir(seq_dir):
+            raise FileNotFoundError(f"Proxy sequence folder not found: {seq_dir}")
+        _assert_proxy_output_contained(seq_dir, out_dir, output_path)
     os.makedirs(out_dir, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".proxy_", suffix=".mp4")
     os.close(fd)
@@ -2727,8 +2764,10 @@ def transcode_proxy_video(
 
         if before_commit is not None:
             before_commit()
-        if not os.path.isdir(seq_dir):
-            raise FileNotFoundError(f"Proxy sequence folder not found: {seq_dir}")
+        if seq_dir is not None:
+            if not os.path.isdir(seq_dir):
+                raise FileNotFoundError(f"Proxy sequence folder not found: {seq_dir}")
+            _assert_proxy_output_contained(seq_dir, out_dir, output_path)
         if not os.path.isfile(source_path):
             raise FileNotFoundError(f"Proxy source video not found: {source_path}")
         atomic_io.replace_with_retry(tmp_path, output_path)
