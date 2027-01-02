@@ -467,7 +467,9 @@ def evaluate_seam_adapter(
             gt_before_psnr.append(compute_psnr(px_pert[:, :, sf:], px_true[:, :, sf:]))
             gt_after_psnr.append(compute_psnr(px_fix[:, :, sf:], px_true[:, :, sf:]))
 
-    pairs_all = list(cont_pairs or [])
+    from tools.training.dataset import is_partial_patch_pair
+
+    pairs_all = [p for p in (cont_pairs or []) if not is_partial_patch_pair(p)]
     eval_pairs = [p for p in pairs_all if p.get("split") == "test"]
     used_train_pair_fallback = False
     if not eval_pairs and pairs_all:
@@ -663,19 +665,26 @@ def _load_eval_splits(
     path = Path(dataset_path)
     if not path.exists():
         raise FileNotFoundError(f"Dataset path not found: {path}")
+    from tools.training.dataset import is_partial_patch_clip, is_partial_patch_pair
     from tools.training.train import _load_dataset_splits
 
     train_clips, test_clips, train_pairs, test_pairs, dataset_summary = _load_dataset_splits(
         path,
         recipe=recipe,
     )
-    used_train_clips_fallback = (not test_clips) and bool(train_clips)
-    selected_clips = test_clips if test_clips else train_clips
+    full_test_clips = [c for c in test_clips if not is_partial_patch_clip(c)]
+    full_train_clips = [c for c in train_clips if not is_partial_patch_clip(c)]
+    used_train_clips_fallback = (not full_test_clips) and bool(full_train_clips)
+    selected_clips = full_test_clips if full_test_clips else full_train_clips
     test_latents = [c["video"] for c in selected_clips]
-    cont_pairs = [p for p in test_pairs if p.get("lineage_verified", True)]
+    cont_pairs = [
+        p for p in test_pairs if p.get("lineage_verified", True) and not is_partial_patch_pair(p)
+    ]
     used_train_pairs_fallback = False
     if not cont_pairs:
-        cont_pairs = [p for p in train_pairs if p.get("lineage_verified", True)]
+        cont_pairs = [
+            p for p in train_pairs if p.get("lineage_verified", True) and not is_partial_patch_pair(p)
+        ]
         used_train_pairs_fallback = bool(cont_pairs)
 
     summary = dict(dataset_summary)
@@ -758,8 +767,10 @@ def prepare_dit_eval_items(
     if eval_items:
         return eval_items
 
+    from tools.training.dataset import is_partial_patch_pair
+
     for p in continuation_pairs:
-        if not p.get("lineage_verified", True):
+        if not p.get("lineage_verified", True) or is_partial_patch_pair(p):
             continue
         z = p["curr_window"]
         c_tok = int(p.get("ctx_tok", 0))
@@ -904,8 +915,10 @@ def evaluate_dit_lora_dataset(
     seam_span_cfg = int(tr.get("seam_span_tokens", 4))
     max_tokens = int(recipe.dataset.get("max_tokens", 22))
 
+    from tools.training.dataset import is_partial_patch_clip
+
     eval_items = prepare_dit_eval_items(
-        [c["video"] for c in test_clips],
+        [c["video"] for c in test_clips if not is_partial_patch_clip(c)],
         test_pairs,
         spatial_tile_cap=resolved_plan.spatial_tile_cap,
         max_tokens=max_tokens,
@@ -915,7 +928,7 @@ def evaluate_dit_lora_dataset(
     used_train_split_fallback = False
     if not eval_items:
         eval_items = prepare_dit_eval_items(
-            [c["video"] for c in train_clips],
+            [c["video"] for c in train_clips if not is_partial_patch_clip(c)],
             train_pairs,
             spatial_tile_cap=resolved_plan.spatial_tile_cap,
             max_tokens=max_tokens,
