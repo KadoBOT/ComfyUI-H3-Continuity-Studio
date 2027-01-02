@@ -987,15 +987,15 @@ test('Prompt Presets shows loading state instead of empty flash, renders Retry o
   presetsBar._scope = 'workspace';
   presetsBar.open('browse');
 
-  // While initial fetch is in flight: must show loading state and NOT flash "No matching presets."
+  // While initial fetch is in flight: must show loading state and NOT flash "No matching moodboards."
   assert.equal(getCalls, 1);
   assert.equal(presetsBar._loading, true);
-  assert.doesNotMatch(bar.listEl.textContent, /No matching presets\./);
-  assert.match(bar.listEl.textContent, /Loading presets…/);
+  assert.doesNotMatch(bar.listEl.textContent, /No matching moodboards\./);
+  assert.match(bar.listEl.textContent, /Loading moodboards…/);
   assert.equal(bar.statusEl.hidden, false);
   assert.equal(bar.statusEl.getAttribute('role'), null);
   assert.equal(bar.statusEl.querySelector('.h3c-async-status-text')?.getAttribute('role'), 'status');
-  assert.match(bar.statusEl.textContent, /Loading presets…/);
+  assert.match(bar.statusEl.textContent, /Loading moodboards…/);
 
   // Initial fetch fails -> status bar renders Retry button
   fetchGate.resolve();
@@ -1419,8 +1419,8 @@ test('PromptPresetsBar deduplicates loading live regions, guards save button dur
   presetsBar.open('browse');
 
   // 1. Only ONE role="status" live region inside popover while loading
-  const statusRegions = findAll(bar.popover, (n) => n.getAttribute?.('role') === 'status' && !n.hidden && n.textContent.includes('Loading presets'));
-  assert.equal(statusRegions.length, 1, 'Loading presets… must only have one live region');
+  const statusRegions = findAll(bar.popover, (n) => n.getAttribute?.('role') === 'status' && !n.hidden && n.textContent.includes('Loading moodboards'));
+  assert.equal(statusRegions.length, 1, 'Loading moodboards… must only have one live region');
 
   // Let initial GET fail -> browse error with Retry
   fetchGate.resolve();
@@ -1455,6 +1455,243 @@ test('PromptPresetsBar deduplicates loading live regions, guards save button dur
   assert.equal(presetsBar._loading, false);
   assert.equal(presetsBar._presetsResource.status, 'idle');
   assert.equal(presetsBar._presetsResource.destroyed, true);
+});
+
+test('PromptPresetsBar._applyPresetWithMedia aborts stale media commits on clip switch, bulk selection change, state swap, readOnly, unready drafts, or newer apply', async () => {
+  const makeMediaPreset = (id, title, style, loraName) => ({
+    id,
+    title,
+    category: 'look',
+    builtin: false,
+    fields: {style},
+    style_images: [{filename: `${id}.png`, title, slot_hint: 'image17'}],
+    clip_loras: [{name: loraName, strength_model: 0.8, enabled: true}],
+  });
+
+  const makeHarness = ({bulk = false} = {}) => {
+    const clip1 = {id: 'b1', frames: 48, prompt: 'Original clip 1.', seed: 1, cut: true};
+    const clip2 = {id: 'b2', frames: 48, prompt: 'Original clip 2.', seed: 2, cut: true};
+    const clip3 = {id: 'b3', frames: 48, prompt: 'Original clip 3.', seed: 3, cut: true};
+    const pendingApplies = [];
+    let activeClip = clip1;
+    let draftsReady = true;
+    let commits = 0;
+
+    const fakeFetch = async (url, init = {}) => {
+      if ((init.method || 'GET').toUpperCase() === 'POST' && url === '/h3c/prompt-presets/apply') {
+        const body = JSON.parse(init.body);
+        const gate = deferred();
+        pendingApplies.push({gate, presetId: body.preset_id});
+        return await gate.promise;
+      }
+      return {ok: true, status: 200, json: async () => ({ok: true, presets: []})};
+    };
+
+    const editor = {
+      state: {version: 1, prompt: '', pictures: [], boxes: [clip1, clip2, clip3]},
+      selected: 0,
+      selectedIds: new Set(['b1', 'b2']),
+      readOnly: [],
+      rawPrompt: true,
+      video: () => activeClip,
+      box: () => activeClip,
+      promptDraftsReady: () => draftsReady,
+      host: {promptPresetFetch: fakeFetch, undoStep: () => {}},
+      commit: () => { commits += 1; },
+      pictures: {render: () => {}},
+    };
+    const bar = new PromptPresetsBar(editor, {bulk});
+    bar.render();
+
+    const resolveApply = (idx, preset, slot = 'image17') => {
+      pendingApplies[idx].gate.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          preset,
+          pictures: [{slot, title: preset.title, file: {filename: `${preset.id}.png`, type: 'input'}}],
+          slot_remap: {image17: slot},
+          clip_loras: preset.clip_loras,
+        }),
+      });
+    };
+
+    return {
+      bar, editor, clip1, clip2, clip3, pendingApplies, resolveApply,
+      setActiveClip: (c) => { activeClip = c; },
+      setDraftsReady: (v) => { draftsReady = v; },
+      getCommits: () => commits,
+    };
+  };
+
+  const presetA = makeMediaPreset('mb_a', 'Mood A', '35mm neon', 'neon.safetensors');
+  const presetB = makeMediaPreset('mb_b', 'Mood B', '65mm daylight', 'daylight.safetensors');
+
+  // 1. Switching active clip mid-request aborts commit and displays status notice
+  {
+    const h = makeHarness();
+    const p = h.bar.applyPreset(presetA);
+    h.setActiveClip(h.clip2);
+    h.resolveApply(0, presetA);
+    assert.equal(await p, false);
+    assert.equal(h.getCommits(), 0);
+    assert.deepEqual(h.editor.state.pictures, []);
+    assert.equal(h.clip1.prompt, 'Original clip 1.');
+    assert.equal(h.clip2.prompt, 'Original clip 2.');
+    assert.equal(h.clip2.lora_overrides, undefined);
+    assert.equal(h.bar.els.warningEl.hidden, false);
+    assert.match(h.bar.els.warningEl.textContent, /active clip changed/i);
+    h.bar.destroy();
+  }
+
+  // 2. Changing bulk selection mid-request aborts commit and displays status notice
+  {
+    const h = makeHarness({bulk: true});
+    const p = h.bar.applyPreset(presetA);
+    h.editor.selectedIds = new Set(['b2', 'b3']);
+    h.resolveApply(0, presetA);
+    assert.equal(await p, false);
+    assert.equal(h.getCommits(), 0);
+    assert.deepEqual(h.editor.state.pictures, []);
+    assert.equal(h.clip1.lora_overrides, undefined);
+    assert.equal(h.clip3.lora_overrides, undefined);
+    assert.equal(h.bar.els.warningEl.hidden, false);
+    assert.match(h.bar.els.warningEl.textContent, /selection changed/i);
+    h.bar.destroy();
+  }
+
+  // 3. Replacing editor.state mid-request aborts commit and displays status notice
+  {
+    const h = makeHarness();
+    const p = h.bar.applyPreset(presetA);
+    h.editor.state = {version: 1, prompt: '', pictures: [], boxes: [h.clip1]};
+    h.resolveApply(0, presetA);
+    assert.equal(await p, false);
+    assert.equal(h.getCommits(), 0);
+    assert.deepEqual(h.editor.state.pictures, []);
+    assert.match(h.bar.els.warningEl.textContent, /timeline changed/i);
+    h.bar.destroy();
+  }
+
+  // 4. Entering read-only mode mid-request aborts commit and displays status notice
+  {
+    const h = makeHarness();
+    const p = h.bar.applyPreset(presetA);
+    h.editor.readOnly = ['future-feature-1'];
+    h.resolveApply(0, presetA);
+    assert.equal(await p, false);
+    assert.equal(h.getCommits(), 0);
+    assert.deepEqual(h.editor.state.pictures, []);
+    assert.match(h.bar.els.warningEl.textContent, /read-only/i);
+    h.bar.destroy();
+  }
+
+  // 5. promptDraftsReady() becoming false mid-request aborts commit and displays status notice
+  {
+    const h = makeHarness();
+    const p = h.bar.applyPreset(presetA);
+    h.setDraftsReady(false);
+    h.resolveApply(0, presetA);
+    assert.equal(await p, false);
+    assert.equal(h.getCommits(), 0);
+    assert.deepEqual(h.editor.state.pictures, []);
+    assert.match(h.bar.els.warningEl.textContent, /unsaved prompt drafts/i);
+    h.bar.destroy();
+  }
+
+  // 6. Starting a newer apply while an earlier one is pending supersedes the older request
+  {
+    const h = makeHarness();
+    const pOld = h.bar.applyPreset(presetA);
+    const pNew = h.bar.applyPreset(presetB);
+    h.resolveApply(1, presetB, 'image18');
+    assert.equal(await pNew, true);
+    assert.equal(h.editor.state.pictures.length, 1);
+    assert.equal(h.editor.state.pictures[0].slot, 'image18');
+    assert.match(h.clip1.prompt, /65mm daylight/);
+    assert.equal(h.clip1.lora_overrides[0].name, 'daylight.safetensors');
+
+    h.resolveApply(0, presetA, 'image17');
+    assert.equal(await pOld, false);
+    assert.equal(h.editor.state.pictures.length, 1);
+    assert.equal(h.editor.state.pictures[0].slot, 'image18');
+    assert.equal(h.clip1.lora_overrides[0].name, 'daylight.safetensors');
+    h.bar.destroy();
+  }
+
+  // 7. Synchronous text-only applyPreset superseding an in-flight media apply resets _applying (both ok=true and ok=false)
+  {
+    const textOnlyPreset = {
+      id: 'mb_text',
+      title: 'Text Only Look',
+      category: 'look',
+      builtin: false,
+      fields: {style: 'Clean monochrome ink'},
+    };
+    const h = makeHarness();
+    h.bar._presets = [presetA, textOnlyPreset];
+    h.bar.open('browse');
+    const pMedia = h.bar.applyPreset(presetA);
+    assert.equal(h.bar._applying, true);
+
+    const syncOk = h.bar.applyPreset(textOnlyPreset);
+    assert.equal(syncOk, true);
+    assert.equal(h.bar._applying, false, 'synchronous apply must clear _applying');
+
+    h.resolveApply(0, presetA, 'image17');
+    assert.equal(await pMedia, false);
+    assert.equal(h.bar._applying, false);
+    h.bar.open('browse');
+    const applyBtns = findAll(h.bar.els.listEl, (n) => n.tagName === 'BUTTON' && /^Apply/.test(n.textContent));
+    assert.ok(applyBtns.length >= 2);
+    assert.ok(applyBtns.every(btn => !btn.disabled), 'Apply buttons must be re-enabled after synchronous supersede');
+
+    // Also when synchronous apply returns ok=false while popover stays open
+    h.editor.applyPrompt = () => false;
+    const pMedia2 = h.bar.applyPreset(presetA);
+    assert.equal(h.bar._applying, true);
+    const applyBtnsBusy = findAll(h.bar.els.listEl, (n) => n.tagName === 'BUTTON' && /^Apply/.test(n.textContent));
+    assert.ok(applyBtnsBusy.every(btn => btn.disabled), 'Apply buttons should disable while media apply is in flight');
+
+    const syncFail = h.bar.applyPreset(textOnlyPreset);
+    assert.equal(syncFail, false);
+    assert.equal(h.bar._applying, false, 'failed synchronous supersede must still clear _applying');
+    const applyBtnsRecovered = findAll(h.bar.els.listEl, (n) => n.tagName === 'BUTTON' && /^Apply/.test(n.textContent));
+    assert.ok(applyBtnsRecovered.every(btn => !btn.disabled), 'Apply buttons must re-enable immediately when open');
+
+    h.resolveApply(1, presetA, 'image17');
+    assert.equal(await pMedia2, false);
+    h.bar.destroy();
+  }
+
+  // 8. Stale rejection after clip switch is ignored without showing an error in the popover
+  {
+    const h = makeHarness();
+    h.bar._presets = [presetA];
+    h.bar.open('browse');
+    const p = h.bar.applyPreset(presetA);
+    h.setActiveClip(h.clip2);
+    h.pendingApplies[0].gate.reject(new Error('500 Internal Server Error'));
+    assert.equal(await p, false);
+    assert.equal(h.bar._error, '');
+    assert.equal(h.bar._errorKind, null);
+    h.bar.destroy();
+  }
+
+  // 9. editPreset() and open('edit') refuse presets currently being deleted
+  {
+    const h = makeHarness();
+    h.bar._presets = [presetA];
+    h.bar._deletingIds.add(presetA.id);
+    h.bar.editPreset(presetA);
+    assert.equal(h.bar._open, false);
+    assert.equal(h.bar._editingPresetId, null);
+    h.bar.open('edit', {preset: presetA});
+    assert.equal(h.bar._open, false);
+    assert.equal(h.bar._editingPresetId, null);
+    h.bar.destroy();
+  }
 });
 
 const {createAsyncLock} = await import('../../web/h3c_async.mjs');
