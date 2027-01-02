@@ -666,6 +666,208 @@ class DeliveryQueueTest(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_has_queued_jobs_filters_by_state_and_sequence(self) -> None:
+        self.assertFalse(self.dq.has_queued_jobs(db_path=self.db_path))
+        self.assertFalse(self.dq.has_queued_jobs(sequence="seq_alpha", db_path=self.db_path))
+
+        alpha = self.dq.enqueue_jobs(
+            self._base_payload(name="seq_alpha", profile="prores_422_mov"),
+            check_available=False,
+            db_path=self.db_path,
+        )[0]
+        self.assertTrue(self.dq.has_queued_jobs(db_path=self.db_path))
+        self.assertTrue(self.dq.has_queued_jobs(sequence="seq_alpha", db_path=self.db_path))
+        self.assertTrue(self.dq.has_queued_jobs(sequence="  seq_alpha  ", db_path=self.db_path))
+        self.assertTrue(self.dq.has_queued_jobs(sequence="   ", db_path=self.db_path))
+        self.assertFalse(self.dq.has_queued_jobs(sequence="seq_beta", db_path=self.db_path))
+
+        # Claiming moves the row to 'running'; no queued jobs remain.
+        claimed = self.dq.claim_next_queued_job(db_path=self.db_path)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["id"], alpha["id"])
+        self.assertFalse(self.dq.has_queued_jobs(db_path=self.db_path))
+        self.assertFalse(self.dq.has_queued_jobs(sequence="seq_alpha", db_path=self.db_path))
+
+    def test_start_queue_single_list_jobs_and_non_blocking_during_sqlite_io(self) -> None:
+        from unittest import mock
+
+        query_entered = threading.Event()
+        release_query = threading.Event()
+        list_calls: list[dict] = []
+        real_list_jobs = self.dq.list_jobs
+
+        def blocking_list_jobs(*args, **kwargs):
+            list_calls.append({"args": args, "kwargs": kwargs, "tid": threading.get_ident()})
+            query_entered.set()
+            release_query.wait(timeout=5.0)
+            return real_list_jobs(*args, **kwargs)
+
+        def fake_build(body, *, cancelled=None):
+            return {
+                "ok": True,
+                "delivery_video": {
+                    "building": False,
+                    "file": {"filename": "ok.mov", "subfolder": "h3_sequences/seq_alpha", "type": "output"},
+                },
+            }
+
+        async def _run():
+            loop_tid = threading.get_ident()
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+            await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov"))
+
+            ticks = 0
+
+            async def ticker():
+                nonlocal ticks
+                while not release_query.is_set():
+                    ticks += 1
+                    await asyncio.sleep(0.005)
+
+            with mock.patch.object(self.dq, "list_jobs", side_effect=blocking_list_jobs):
+                start_task = asyncio.create_task(runner.start_queue(sequence="seq_alpha", include_jobs=True))
+                tick_task = asyncio.create_task(ticker())
+
+                # Wait until the offloaded SQLite query is actively blocked in the executor.
+                deadline = time.monotonic() + 2.0
+                while not query_entered.is_set() and time.monotonic() < deadline:
+                    await asyncio.sleep(0.005)
+                self.assertTrue(query_entered.is_set())
+
+                # While SQLite I/O is blocked, is_running() must not block on _state_lock
+                # and concurrent asyncio tasks must continue making progress.
+                t0 = time.monotonic()
+                running_during_io = runner.is_running()
+                is_running_elapsed = time.monotonic() - t0
+                self.assertFalse(running_during_io)
+                self.assertLess(is_running_elapsed, 0.1)
+
+                ticks_before = ticks
+                await asyncio.sleep(0.03)
+                self.assertGreater(ticks, ticks_before, "Event loop stalled while start_queue SQLite I/O ran")
+
+                release_query.set()
+                started, jobs = await start_task
+                await tick_task
+
+            self.assertTrue(started)
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(len(list_calls), 1, "start_queue(include_jobs=True) must execute list_jobs only once")
+            self.assertNotEqual(list_calls[0]["tid"], loop_tid)
+            await runner.wait_idle(timeout=5.0)
+
+        asyncio.run(_run())
+
+    def test_start_queue_include_jobs_false_and_auto_start_callers_use_has_queued_jobs(self) -> None:
+        from unittest import mock
+
+        def fake_build(body, *, cancelled=None):
+            return {
+                "ok": True,
+                "delivery_video": {
+                    "building": False,
+                    "file": {"filename": "ok.mov", "subfolder": "h3_sequences/seq_alpha", "type": "output"},
+                },
+            }
+
+        async def _run():
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+
+            # 1. Direct start_queue(include_jobs=False) uses has_queued_jobs and skips list_jobs.
+            job1 = (await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov")))[0]
+            with (
+                mock.patch.object(self.dq, "list_jobs", side_effect=AssertionError("list_jobs should not be called")),
+                mock.patch.object(self.dq, "has_queued_jobs", wraps=self.dq.has_queued_jobs) as spy_has,
+            ):
+                started, jobs = await runner.start_queue(sequence="seq_alpha", include_jobs=False)
+                self.assertTrue(started)
+                self.assertEqual(jobs, [])
+                self.assertEqual(spy_has.call_count, 1)
+            await runner.wait_idle(timeout=5.0)
+            self.assertEqual(self.dq.get_job(job1["id"], db_path=self.db_path)["state"], "succeeded")
+
+            # 2. enqueue_jobs(..., auto_start=True) uses has_queued_jobs and skips list_jobs.
+            with (
+                mock.patch.object(self.dq, "list_jobs", side_effect=AssertionError("list_jobs should not be called")),
+                mock.patch.object(self.dq, "has_queued_jobs", wraps=self.dq.has_queued_jobs) as spy_has,
+            ):
+                job2 = (await runner.enqueue_jobs(self._base_payload(profile="prores_422_hq_mov", auto_start=True)))[0]
+                self.assertEqual(spy_has.call_count, 1)
+            await runner.wait_idle(timeout=5.0)
+            self.assertEqual(self.dq.get_job(job2["id"], db_path=self.db_path)["state"], "succeeded")
+
+            # 3. retry_job(..., auto_start=True) uses has_queued_jobs and skips list_jobs.
+            job3 = (await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov")))[0]
+            await runner.cancel_job(job3["id"])
+            with (
+                mock.patch.object(self.dq, "list_jobs", side_effect=AssertionError("list_jobs should not be called")),
+                mock.patch.object(self.dq, "has_queued_jobs", wraps=self.dq.has_queued_jobs) as spy_has,
+            ):
+                retried = await runner.retry_job(job3["id"], auto_start=True)
+                self.assertEqual(retried["state"], "queued")
+                self.assertEqual(spy_has.call_count, 1)
+            await runner.wait_idle(timeout=5.0)
+            self.assertEqual(self.dq.get_job(job3["id"], db_path=self.db_path)["state"], "succeeded")
+
+        asyncio.run(_run())
+
+    def test_start_queue_does_not_spawn_worker_if_closed_during_offloaded_query(self) -> None:
+        from unittest import mock
+
+        query_entered = threading.Event()
+        release_query = threading.Event()
+        real_has_queued = self.dq.has_queued_jobs
+        build_calls: list[str] = []
+
+        def paused_has_queued(*args, **kwargs):
+            query_entered.set()
+            release_query.wait(timeout=5.0)
+            return real_has_queued(*args, **kwargs)
+
+        def fake_build(body, *, cancelled=None):
+            build_calls.append(str(body.get("profile") or ""))
+            return {"ok": True, "full_video": {"filename": "should_not_run.mp4"}}
+
+        async def _run():
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+            await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov"))
+
+            with mock.patch.object(self.dq, "has_queued_jobs", side_effect=paused_has_queued):
+                start_task = asyncio.create_task(runner.start_queue(sequence="seq_alpha", include_jobs=False))
+                deadline = time.monotonic() + 2.0
+                while not query_entered.is_set() and time.monotonic() < deadline:
+                    await asyncio.sleep(0.005)
+                self.assertTrue(query_entered.is_set())
+
+                await runner.close()
+                release_query.set()
+                started, jobs = await start_task
+
+            self.assertFalse(started)
+            self.assertEqual(jobs, [])
+            self.assertFalse(runner.is_running())
+            self.assertEqual(build_calls, [])
+
+        asyncio.run(_run())
+
     def test_close_interrupts_active_background_encode_promptly_and_cleans_tmp(self) -> None:
         folder = os.path.join(self._tmpdir.name, "output", "h3_sequences", "seq_alpha")
         os.makedirs(folder, exist_ok=True)
@@ -2221,6 +2423,104 @@ class DeliveryQueueTest(unittest.TestCase):
         self.assertIsNone(output)
         self.assertEqual(err, "")
         self.assertEqual(wait_calls["count"], 1)
+
+    def test_list_jobs_uses_covering_index_and_omits_request_json(self) -> None:
+        self.dq.enqueue_jobs(
+            self._base_payload(name="seq_alpha", profile="prores_422_hq_mov"),
+            check_available=False,
+            db_path=self.db_path,
+        )
+        self.dq.enqueue_jobs(
+            self._base_payload(name="seq_beta", profile="h264_mp4"),
+            check_available=False,
+            db_path=self.db_path,
+        )
+
+        with self.studio_db.connect(self.db_path) as db:
+            for kwargs in ({}, {"sequence": "seq_alpha"}):
+                sql, params = self.dq._build_list_jobs_query(**kwargs)
+                plan_rows = db.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+                plan_details = " | ".join(str(row["detail"]) for row in plan_rows)
+                self.assertIn(
+                    "USING COVERING INDEX idx_delivery_queue_summary",
+                    plan_details,
+                    f"Expected covering index for list_jobs({kwargs}), got: {plan_details}",
+                )
+
+        all_jobs = self.dq.list_jobs(db_path=self.db_path)
+        self.assertEqual(len(all_jobs), 2)
+        expected_keys = {
+            "id",
+            "sequence",
+            "state",
+            "quality",
+            "delivery_spec",
+            "output",
+            "error",
+            "cancel_requested",
+            "created",
+            "updated",
+            "started",
+            "finished",
+        }
+        for job in all_jobs:
+            self.assertEqual(set(job.keys()), expected_keys)
+            self.assertNotIn("request", job)
+
+        job_id = all_jobs[0]["id"]
+        summary_only = self.dq.get_job(job_id, include_request=False, db_path=self.db_path)
+        self.assertEqual(summary_only, all_jobs[0])
+        self.assertNotIn("request", summary_only)
+
+        with_request = self.dq.get_job(job_id, include_request=True, db_path=self.db_path)
+        self.assertIsNotNone(with_request)
+        self.assertEqual(with_request["request"]["name"], all_jobs[0]["sequence"])
+        self.assertIn("timeline", with_request["request"])
+
+        claimed = self.dq.claim_next_queued_job(sequence="seq_alpha", db_path=self.db_path)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["state"], "running")
+        self.assertEqual(claimed["request"]["name"], "seq_alpha")
+        self.assertEqual(claimed["request"]["profile"], "prores_422_hq_mov")
+
+    def test_ensure_schema_creates_delivery_queue_summary_index_idempotently(self) -> None:
+        real_path = self.studio_db._canonical_path(self.db_path)
+        with self.studio_db.transaction(self.db_path) as db:
+            db.execute("DROP INDEX IF EXISTS idx_delivery_queue_summary")
+            indexes_before = {
+                row["name"]
+                for row in db.execute("PRAGMA index_list(delivery_queue_jobs)").fetchall()
+            }
+            self.assertNotIn("idx_delivery_queue_summary", indexes_before)
+
+        # Simulate reopening a pre-existing database without the covering index, then re-running idempotently.
+        self.studio_db._SCHEMA_READY.discard(real_path)
+        self.studio_db._ensure_schema(self.db_path, real_path)
+        self.studio_db._SCHEMA_READY.discard(real_path)
+        self.studio_db._ensure_schema(self.db_path, real_path)
+
+        with self.studio_db.connect(self.db_path) as db:
+            idx_cols = [
+                row["name"]
+                for row in db.execute("PRAGMA index_info(idx_delivery_queue_summary)").fetchall()
+            ]
+        self.assertEqual(
+            idx_cols,
+            [
+                "sequence",
+                "state",
+                "created",
+                "updated",
+                "finished",
+                "id",
+                "quality",
+                "delivery_spec_json",
+                "output_json",
+                "error",
+                "cancel_requested",
+                "started",
+            ],
+        )
 
 
 if __name__ == "__main__":
