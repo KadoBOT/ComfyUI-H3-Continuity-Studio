@@ -447,7 +447,7 @@ def evaluate_seam_adapter(
     gen_eval = torch.Generator(device="cpu").manual_seed(int(seed))
     gt_before_psnr: list[float] = []
     gt_after_psnr: list[float] = []
-    max_carry_err = 0.0
+    max_carry_err: float | None = None
 
     with torch.no_grad():
         for z_true in test_long:
@@ -456,7 +456,7 @@ def evaluate_seam_adapter(
             z_pert = simulate_continuation_seam_artifact(z_true.cpu().float(), c_tok, rng=gen_eval).to(dev)
             z_fix = adapter(z_pert, c_tok)
             carry_diff = float((z_fix[:, :, :c_tok] - z_pert[:, :, :c_tok]).abs().max().item())
-            max_carry_err = max(max_carry_err, carry_diff)
+            max_carry_err = carry_diff if max_carry_err is None else max(max_carry_err, carry_diff)
 
             eval_end = min(int(z_true_dev.shape[2]), max(12, c_tok + int(adapter.window_tokens)))
             px_true = vae.decode_01(z_true_dev[:, :, :eval_end])
@@ -490,10 +490,8 @@ def evaluate_seam_adapter(
                 continue
             real_pairs_evaluated += 1
             z_sm = adapter(z_win, c_tok)
-            max_carry_err = max(
-                max_carry_err,
-                float((z_sm[:, :, :c_tok] - z_win[:, :, :c_tok]).abs().max().item()),
-            )
+            pair_carry_diff = float((z_sm[:, :, :c_tok] - z_win[:, :, :c_tok]).abs().max().item())
+            max_carry_err = pair_carry_diff if max_carry_err is None else max(max_carry_err, pair_carry_diff)
 
             t_lo = (max(0, c_tok - 5) // 5) * 5
             t_hi = min(int(z_win.shape[2]), t_lo + 12)
@@ -1215,8 +1213,17 @@ def evaluate_seam_adapter_dataset(
     max_real_pairs = int(ev.get("max_real_pairs", 8))
     window_tokens = int(mdl.get("window_tokens", 6))
 
+    from tools.training.dataset import is_partial_patch_pair
+
     eligible_clips = [z for z in test_latents if int(z.shape[2]) >= 14][: max(0, max_eval_clips)]
-    if not eligible_clips and not cont_pairs:
+    pairs_all = [p for p in (cont_pairs or []) if not is_partial_patch_pair(p)]
+    eval_pairs = [p for p in pairs_all if p.get("split") == "test"] or pairs_all
+    eligible_pairs = [
+        p
+        for p in eval_pairs[: max(0, max_real_pairs)]
+        if int(p["curr_window"].shape[2]) >= int(p["ctx_tok"]) + 4
+    ]
+    if not eligible_clips and not eligible_pairs:
         raise ValueError(
             f"Dataset bundle {dataset_path} has no held-out clips (T >= 14) or continuation pairs for seam_adapter evaluation."
         )
@@ -1243,6 +1250,14 @@ def evaluate_seam_adapter_dataset(
         device=device,
         details_out=details,
     )
+    if (
+        ("clips_evaluated" in details or "real_pairs_evaluated" in details)
+        and int(details.get("clips_evaluated", 0)) == 0
+        and int(details.get("real_pairs_evaluated", 0)) == 0
+    ):
+        raise ValueError(
+            f"Dataset bundle {dataset_path} produced 0 evaluated clips and 0 evaluated continuation pairs for seam_adapter evaluation."
+        )
 
     from tools.training.package import sha256_file
 

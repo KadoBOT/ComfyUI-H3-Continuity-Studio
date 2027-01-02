@@ -1779,6 +1779,130 @@ class SceneMemoryLoRATests(unittest.TestCase):
         self.assertIs(mm_model._mod_gate, orig_mg)
         self.assertEqual(mm_model.MLP_CHUNK_TOKENS, 4)
 
+    def test_get_or_adapt_propagates_load_models_gpu_interrupt_and_oom_and_calls_soft_empty_cache(self):
+        import comfy.model_management as cmm
+
+        for label, exc_factory in (
+            ("interrupt", lambda: cmm.InterruptProcessingException()),
+            ("oom", lambda: torch.cuda.OutOfMemoryError("simulated CUDA OOM")),
+        ):
+            with self.subTest(case=label):
+                patcher = make_mock_patcher(num_layers=50, seed=92)
+                seq_dir = os.path.join(self.tmpdir, f"load_fail_{label}")
+                x_root = torch.randn((1, 24, 5, 4, 4), generator=torch.Generator("cpu").manual_seed(92))
+                e1 = write_saved_segment(seq_dir, index=1, box_id="b1", video=x_root)
+                seg2 = nodes.SegmentPlan(
+                    sequence=nodes.SequenceRef(f"load_fail_{label}", seq_dir, 2, e1, None, None),
+                    context_frames=0,
+                    carried_ticks=0,
+                    frames=22,
+                    latent_size=(4, 4),
+                    carried_video=None,
+                    carried_audio=None,
+                    scene_lora_source={"status": "ready", "root_index": 0, "root_box": "b1", "source": e1},
+                )
+                patcher.load_device = torch.device("cuda", 0)
+                expected_exc = type(exc_factory())
+                with (
+                    mock.patch.object(cmm, "load_models_gpu", side_effect=exc_factory()),
+                    mock.patch.object(cmm, "soft_empty_cache") as spy_empty,
+                    mock.patch.object(scene_lora, "adapt_scene_lora") as spy_adapt,
+                ):
+                    with self.assertRaises(expected_exc):
+                        scene_lora.get_or_adapt_scene_lora(
+                            patcher, seg2, rank=4, steps=1, lr=5e-3, blocks="24-28", spatial_crop=24, max_tokens=5
+                        )
+                spy_adapt.assert_not_called()
+                spy_empty.assert_called_once()
+                self.assertFalse(os.path.exists(os.path.join(seq_dir, scene_lora.ANCHORS_DIR)))
+
+    def test_interrupt_stops_adapt_and_feature_ttt_early_while_cleaning_hooks_and_requires_grad(self):
+        import comfy.model_management as cmm
+
+        x_root = torch.randn((1, 24, 5, 4, 4), generator=torch.Generator("cpu").manual_seed(93))
+
+        # 1. Autograd path (`adapt_scene_lora`)
+        patcher_ag = make_mock_patcher(num_layers=50, seed=93)
+        dm_ag = patcher_ag.model.diffusion_model
+        orig_grad_flags = [p.requires_grad for p in dm_ag.parameters()]
+        self.assertTrue(any(orig_grad_flags))
+
+        ag_forwards = [0]
+        orig_ag_forward = dm_ag.forward
+
+        def counting_ag_forward(*args, **kwargs):
+            ag_forwards[0] += 1
+            return orig_ag_forward(*args, **kwargs)
+
+        def throw_after_first_ag():
+            if ag_forwards[0] >= 1:
+                raise cmm.InterruptProcessingException()
+
+        with (
+            mock.patch.object(dm_ag, "forward", side_effect=counting_ag_forward),
+            mock.patch.object(cmm, "throw_exception_if_processing_interrupted", side_effect=throw_after_first_ag),
+        ):
+            with self.assertRaises(cmm.InterruptProcessingException):
+                scene_lora.adapt_scene_lora(
+                    dm_ag, x_root, rank=4, steps=4, lr=5e-3, blocks="24-25", num_strata=2, seed=93
+                )
+
+        self.assertEqual(ag_forwards[0], 1)
+        for mod in dm_ag.modules():
+            self.assertEqual(len(mod._forward_hooks), 0)
+        self.assertEqual([p.requires_grad for p in dm_ag.parameters()], orig_grad_flags)
+
+        # 2. Feature-TTT path (`_adapt_scene_lora_feature_ttt`)
+        patcher_ft = make_mock_patcher(num_layers=50, seed=94)
+        dm_ft = patcher_ft.model.diffusion_model
+        resolved = scene_lora.resolve_target_modules(dm_ft, "24-25", "attn")
+        probes = scene_lora._build_stratified_probes(
+            x_root,
+            patch_size=tuple(dm_ft.patch_size),
+            sigma_range=(0.25, 0.75),
+            num_strata=2,
+            max_tokens=2,
+            spatial_crop=4,
+            seed=94,
+            device=torch.device("cpu"),
+        )
+        ctx = scene_lora._build_default_context(dm_ft, torch.device("cpu"), torch.float32)
+
+        ft_forwards = [0]
+        orig_ft_forward = dm_ft.forward
+
+        def counting_ft_forward(*args, **kwargs):
+            ft_forwards[0] += 1
+            return orig_ft_forward(*args, **kwargs)
+
+        def throw_after_first_ft():
+            if ft_forwards[0] >= 1:
+                raise cmm.InterruptProcessingException()
+
+        with (
+            mock.patch.object(dm_ft, "forward", side_effect=counting_ft_forward),
+            mock.patch.object(cmm, "throw_exception_if_processing_interrupted", side_effect=throw_after_first_ft),
+        ):
+            with self.assertRaises(cmm.InterruptProcessingException):
+                scene_lora._adapt_scene_lora_feature_ttt(
+                    dm_ft,
+                    resolved,
+                    probes,
+                    rank=4,
+                    eff_alpha=4.0,
+                    steps=4,
+                    lr=5e-3,
+                    weight_decay=1e-3,
+                    seed=94,
+                    device=torch.device("cpu"),
+                    ctx_tensor=ctx,
+                    ttt_topts={},
+                )
+
+        self.assertEqual(ft_forwards[0], 1)
+        for mod in dm_ft.modules():
+            self.assertEqual(len(mod._forward_hooks), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

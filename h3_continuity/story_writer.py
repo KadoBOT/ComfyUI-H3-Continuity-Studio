@@ -12,6 +12,7 @@ import random
 import re
 import secrets
 import string
+import sys
 import time
 import traceback
 
@@ -6642,6 +6643,9 @@ class WriterJobs:
         running = next((job for job in self.jobs.values() if job.state == "running"), None)
         if running is not None:
             return {"ok": False, "error": BUSY}
+        field_assist = sys.modules.get(f"{__package__}.field_assist") if __package__ else None
+        if field_assist is not None and field_assist.FIELD_ASSIST_LOCK.locked():
+            return {"ok": False, "error": field_assist.BUSY_MESSAGE}
         return None
 
     def _build_ctx(self, body: dict, job: WriterJob, sequence: str | None) -> dict:
