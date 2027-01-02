@@ -19,7 +19,7 @@ Preflight sorts warnings in canonical render order and then by rule priority. Ea
 
 | Rule kind | UI badge | Severity | What triggers it | Auto-fixable |
 | --- | --- | --- | --- | --- |
-| `timing_grid_conflict` | **Timing grid** | Error | An H3 timing or carry-grid violation: an orphan `Continue` clip after a track gap (`orphan_continue`), off-grid exact-length dropped frames on a predecessor (`drop_conflict`), a preceding clip with fewer visible frames than `context_frames` (`carry_conflict`), or a non-imported clip whose played/retimed length exceeds H3's maximum frame budget (`max_frames_exceeded`). | No (manual fix) |
+| `timing_grid_conflict` | **Timing grid** | Error | An H3 timing or carry-grid violation: an orphan `Continue` clip after a track gap (`orphan_continue`), off-grid exact-length dropped frames on a predecessor (`drop_conflict`), a preceding clip with fewer visible frames than `context_frames` (`carry_conflict`), or a non-imported clip whose played length exceeds H3's maximum frame budget (`max_frames_exceeded`). | No (manual fix) |
 | `upstream_prerequisite_missing` | **Upstream clip** | Error (unrendered) / Warning (outdated) | A queued clip continues from, loops to, or references via [Visual memory](visual-memory.md) (including FramePack Tier-1 landmarks) an upstream clip that is unrendered or outdated and not included in the current batch. | Yes (when **Include missing upstream clips** is On) |
 | `disconnected_same_scene_cut` | **Disconnected cut** | Warning | A same-scene **Cut** (`cut: true`, `new_scene: false`) has Visual Memory set to `off`, causing H3 to forget the room and on-set characters across the cut. | Yes |
 | `same_scene_place_drop` | **Place dropped** | Warning | A clip stays in the same scene as the preceding clip, which has an active `schedule.place`, but the clip's own `schedule.place` is unset. | Yes |
@@ -33,11 +33,11 @@ When a clip uses **`framepack`** ([FramePack pyramid](visual-memory.md#framepack
 
 ### Constant speed retiming bounds
 
-Preflight accounts for non-destructive constant speed retiming (`speed` under `clip-edits-1`) when computing each clip's played duration and carry-grid compatibility:
+Preflight accounts for non-destructive constant speed retiming (`speed` under `clip-edits-1`) when computing each clip's retimed visible duration and carry-grid compatibility:
 
 - Valid constant playback speeds span **`0.25x` to `4.0x`** (`MIN_CLIP_SPEED = 0.25`, `MAX_CLIP_SPEED = 4.0`). Unset, invalid, out-of-range, or freeze-hold values normalize to `1.0x`.
-- Retimed played frames are rounded half-up (`floor(trimmed_frames / speed + 0.5)`).
-- If a non-imported clip's played or retimed frame count exceeds H3's maximum frame budget (`max_frames` for a fresh clip, or `max_frames - context_frames` for a continuing clip), preflight emits a **`timing_grid_conflict`** (**Timing grid**) error with `conflict_type: "max_frames_exceeded"`, advising you to shorten or split the clip.
+- Retimed visible frames are rounded half-up (`floor(trimmed_frames / speed + 0.5)`). These retimed visible lengths govern track adjacency checks (`orphan_continue`) and carried-context checks (`carry_conflict`).
+- Separately, `max_frames_exceeded` checks a non-imported clip's un-retimed played/generated frame count (not its retimed visible length). If that played frame count exceeds H3's maximum frame budget (`max_frames` for a fresh clip, or `max_frames - context_frames` for a continuing clip), preflight emits a **`timing_grid_conflict`** (**Timing grid**) error with `conflict_type: "max_frames_exceeded"`, advising you to shorten or split the clip.
 
 ## Batch Render preflight controls
 

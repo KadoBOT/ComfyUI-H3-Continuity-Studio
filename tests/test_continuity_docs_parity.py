@@ -18,12 +18,39 @@ CONTINUITY_INDEX_DOC = ROOT / "guide" / "continuity" / "index.md"
 CONTINUITY_CHECK_DOC = ROOT / "guide" / "continuity" / "check.md"
 TIMELINE_DOC = ROOT / "guide" / "build" / "timeline.md"
 
-BATCH_PREFLIGHT_CONTROLS = (
-    "Auto-Fix Safe Continuity Gaps",
-    "Include missing upstream clips: On/Off",
-    "Undo Auto-Fix",
-    "Queue Render Anyway",
-)
+def _extract_js_preflight_controls(path: Path) -> list[str]:
+    """Extract the four Batch Render preflight control labels from web/h3c_continuity_preflight.mjs."""
+    text = path.read_text(encoding="utf-8")
+    rel = path.relative_to(ROOT).as_posix()
+
+    def _button_label(var_name: str) -> str:
+        match = re.search(
+            rf"const\s+{re.escape(var_name)}\s*=\s*el\(\s*['\"]button['\"]\s*,\s*['\"][^'\"]*['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)",
+            text,
+        )
+        if not match:
+            raise AssertionError(f"Could not find button label for {var_name!r} in {rel}")
+        return match.group(1)
+
+    auto_fix_label = _button_label("autoFixBtn")
+    upstream_initial_label = _button_label("upstreamToggleBtn")
+    toggle_match = re.search(
+        r"upstreamToggleBtn\.textContent\s*=\s*`([^$`]+)\$\{[^}]*\?\s*['\"]([^'\"]+)['\"]\s*:\s*['\"]([^'\"]+)['\"]\}`",
+        text,
+    )
+    if not toggle_match:
+        raise AssertionError(f"Could not find upstreamToggleBtn On/Off toggle template in {rel}")
+    prefix, on_state, off_state = toggle_match.groups()
+    if upstream_initial_label != f"{prefix}{on_state}":
+        raise AssertionError(
+            f"upstreamToggleBtn initial label {upstream_initial_label!r} does not match "
+            f"toggle template {prefix + on_state!r} in {rel}"
+        )
+    upstream_doc_label = f"{prefix}{on_state}/{off_state}"
+    undo_label = _button_label("undoBtn")
+    queue_anyway_label = _button_label("queueAnywayBtn")
+
+    return [auto_fix_label, upstream_doc_label, undo_label, queue_anyway_label]
 
 
 def _extract_module_literal(path: Path, name: str):
@@ -127,11 +154,13 @@ class ContinuityDocsParityTest(unittest.TestCase):
             f"{_rel(PREFLIGHT_DOC)} is missing UI badge label(s): {missing_badges}.",
         )
 
-        missing_controls = [ctrl for ctrl in BATCH_PREFLIGHT_CONTROLS if ctrl not in doc_text]
+        js_controls = _extract_js_preflight_controls(PREFLIGHT_MJS)
+        self.assertEqual(len(js_controls), 4, "Expected 4 Batch Render preflight controls in web/h3c_continuity_preflight.mjs")
+        missing_controls = [ctrl for ctrl in js_controls if ctrl not in doc_text]
         self.assertEqual(
             missing_controls,
             [],
-            f"{_rel(PREFLIGHT_DOC)} is missing Batch Render preflight control(s): {missing_controls}.",
+            f"{_rel(PREFLIGHT_DOC)} is missing Batch Render preflight control(s) from {_rel(PREFLIGHT_MJS)}: {missing_controls}.",
         )
 
     def test_preflight_doc_is_registered_in_mkdocs_and_cross_linked(self):
