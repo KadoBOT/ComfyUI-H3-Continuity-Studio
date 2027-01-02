@@ -536,7 +536,7 @@ test('Studio.refreshProgress updates progress controls and live preview without 
   assert.equal(calls._syncLivePip, 50, 'refreshProgress must keep live PiP updated');
 });
 
-test('Studio._syncProgressTick invokes refreshProgress instead of refresh on 1 Hz ticks and clears timer when inactive', context => {
+test('Studio._syncProgressTick invokes refreshProgress instead of refresh on 1 Hz ticks and clears timer when inactive or detached', context => {
   context.mock.timers.enable({apis: ['setInterval']});
   const calls = {refresh: 0, refreshProgress: 0};
   const fakeStudio = {
@@ -561,6 +561,98 @@ test('Studio._syncProgressTick invokes refreshProgress instead of refresh on 1 H
   context.mock.timers.tick(2000);
   assert.equal(calls.refreshProgress, 3, 'cleared timer must not fire again');
   assert.equal(calls.refresh, 0);
+
+  // Self-clearing guard when Studio root becomes hidden mid-interval
+  Studio.prototype._syncProgressTick.call(fakeStudio, true);
+  assert.notEqual(fakeStudio._progressTickTimer, null);
+  fakeStudio.root.hidden = true;
+  context.mock.timers.tick(1000);
+  assert.equal(fakeStudio._progressTickTimer, null, 'hidden Studio root must self-clear interval');
+  assert.equal(calls.refreshProgress, 3, 'hidden Studio root must skip refreshProgress');
+
+  // Self-clearing guard when host detaches mid-interval
+  fakeStudio.root.hidden = false;
+  Studio.prototype._syncProgressTick.call(fakeStudio, true);
+  assert.notEqual(fakeStudio._progressTickTimer, null);
+  fakeStudio.host = null;
+  context.mock.timers.tick(1000);
+  assert.equal(fakeStudio._progressTickTimer, null, 'detached host must self-clear interval');
+  assert.equal(calls.refreshProgress, 3, 'detached host must skip refreshProgress');
+});
+
+test('Studio.refreshProgress renders stillBatch only when a still batch is active', () => {
+  const classes = new Set();
+  const progressEl = {
+    textContent: '',
+    classList: {
+      toggle: (name, force) => { force ? classes.add(name) : classes.delete(name); return force; },
+      contains: name => classes.has(name),
+    },
+  };
+  let activeStillBatch = null;
+  let stillBatchRenderCalls = 0;
+  const fakeStudio = {
+    root: {hidden: false},
+    progressEl,
+    stopButton: {hidden: true, title: ''},
+    isTimelineExpanded: () => false,
+    isStoryboardActive: () => false,
+    refreshPlayer: () => {},
+    syncStageMaskPreview: () => {},
+    _syncLivePip: () => {},
+    host: {
+      feedNote: null,
+      watch: () => ({...idleWatch(), running: true, remaining: 1}),
+      runningBox: () => 1,
+      titleOf: () => 'Clip 1',
+      progress: () => 'Rendering stills…',
+      stillBatch: () => activeStillBatch,
+      editor: {
+        host: {projectAttached: false, stillBatch: () => activeStillBatch},
+        stillBatch: {render: () => { stillBatchRenderCalls += 1; }},
+      },
+    },
+  };
+
+  // No active still batch: zero overhead, stillBatch.render not invoked
+  Studio.prototype.refreshProgress.call(fakeStudio);
+  assert.equal(stillBatchRenderCalls, 0, 'refreshProgress must not render stillBatch when no still batch is active');
+
+  // Active still batch via host.stillBatch(): toolbar & modal stay updated on 1 Hz ticks
+  activeStillBatch = {state: 'running', done: 1, total: 4};
+  Studio.prototype.refreshProgress.call(fakeStudio);
+  assert.equal(stillBatchRenderCalls, 1, 'refreshProgress must render stillBatch when host.stillBatch() is active');
+
+  // Active still batch via fallback host.editor.host.stillBatch()
+  delete fakeStudio.host.stillBatch;
+  Studio.prototype.refreshProgress.call(fakeStudio);
+  assert.equal(stillBatchRenderCalls, 2, 'refreshProgress must render stillBatch when editor.host.stillBatch() is active');
+});
+
+test('Studio._isViewerShowingSameLive returns false while Storyboard is active', () => {
+  let storyboardActive = false;
+  const fakeStudio = {
+    root: {hidden: false},
+    focusPage: null,
+    mobileMedia: {matches: false},
+    mobilePage: 'viewer',
+    isTimelineExpanded: () => false,
+    isStoryboardActive: () => storyboardActive,
+    host: {
+      editor: {
+        box: () => ({id: 'c1'}),
+      },
+    },
+  };
+  const live = {kind: 'clip', id: 'c1', hasPreview: true};
+
+  assert.equal(Studio.prototype._isViewerShowingSameLive.call(fakeStudio, live), true);
+  storyboardActive = true;
+  assert.equal(
+    Studio.prototype._isViewerShowingSameLive.call(fakeStudio, live),
+    false,
+    '_isViewerShowingSameLive must return false while Storyboard hides the Compact Stage viewer',
+  );
 });
 
 test('Studio.refreshProgress skips refreshPlayer, syncStageMaskPreview, and storyboardView.render when Storyboard is active', () => {

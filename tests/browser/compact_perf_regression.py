@@ -317,34 +317,43 @@ def main(screenshot_path=None):
                             storyboardRender: 0,
                         };
                         const restore = [];
-                        const wrap = (obj, key, countKey = key) => {
-                            if (!obj || typeof obj[key] !== 'function') return;
-                            const orig = obj[key].bind(obj);
-                            obj[key] = (...a) => { counts[countKey]++; return orig(...a); };
-                            restore.push(() => { obj[key] = orig; });
-                        };
-                        wrap(s, 'refresh');
-                        wrap(s, 'refreshProgress');
-                        wrap(s, 'refreshHistory');
-                        wrap(s, 'showStory');
-                        wrap(s, 'renderNavigation');
-                        wrap(s, 'refreshPlayer');
-                        wrap(s.storyboardView, 'render', 'storyboardRender');
+                        let playerDirtyDuringTick = false;
+                        let hasStoryboardView = false;
+                        try {
+                            const wrap = (obj, key, countKey = key) => {
+                                if (!obj || typeof obj[key] !== 'function') return;
+                                const orig = obj[key].bind(obj);
+                                obj[key] = (...a) => { counts[countKey]++; return orig(...a); };
+                                restore.push(() => { obj[key] = orig; });
+                            };
+                            hasStoryboardView = Boolean(s.storyboardView && typeof s.storyboardView.render === 'function');
+                            wrap(s, 'refresh');
+                            wrap(s, 'refreshProgress');
+                            wrap(s, 'refreshHistory');
+                            wrap(s, 'showStory');
+                            wrap(s, 'renderNavigation');
+                            wrap(s, 'refreshPlayer');
+                            wrap(s.storyboardView, 'render', 'storyboardRender');
 
-                        s._playerDirty = false;
-                        s._syncProgressTick(true);
-                        await new Promise(r => setTimeout(r, 2300));
-                        const playerDirtyDuringTick = Boolean(s._playerDirty);
-                        s._syncProgressTick(false);
-
-                        for (const fn of restore) fn();
-                        host.watch = origWatch;
-                        host.runningBox = origRunningBox;
-                        host.progress = origProgress;
-                        s.setStoryboardActive(false);
-                        return { ...counts, playerDirtyDuringTick };
+                            s._playerDirty = false;
+                            s._syncProgressTick(true);
+                            const deadline = Date.now() + 4000;
+                            while (counts.refreshProgress < 2 && Date.now() < deadline) {
+                                await new Promise(r => setTimeout(r, 50));
+                            }
+                            playerDirtyDuringTick = Boolean(s._playerDirty);
+                        } finally {
+                            s._syncProgressTick(false);
+                            for (const fn of restore) fn();
+                            host.watch = origWatch;
+                            host.runningBox = origRunningBox;
+                            host.progress = origProgress;
+                            s.setStoryboardActive(false);
+                        }
+                        return { ...counts, playerDirtyDuringTick, hasStoryboardView };
                     }""")
                     print(f"[progress-tick-storyboard] {tick}")
+                    assert tick["hasStoryboardView"] is True, "expected Studio.storyboardView.render to exist"
                     assert tick["refreshProgress"] >= 2, f"expected >= 2 1 Hz refreshProgress ticks, got {tick['refreshProgress']}"
                     assert tick["refresh"] == 0, f"refresh called {tick['refresh']} times during 1 Hz tick"
                     assert tick["refreshHistory"] == 0, f"refreshHistory called {tick['refreshHistory']} times during 1 Hz tick"
