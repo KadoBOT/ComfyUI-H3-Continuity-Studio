@@ -2,12 +2,21 @@
 
 export const VAE_CALIBRATOR_FILENAME = 'h3_vae_roundtrip_calibrator_v1.safetensors';
 export const SEAM_LORA_FILENAME = 'h3_seam_continuity_lora_v1.safetensors';
+export const SEAM_ADAPTER_FILENAME = 'h3_seam_transition_adapter_v1.safetensors';
 export const ANTIBURN_LORA_FILENAME = 'h3_antiburn_universal_v1.safetensors';
 
 const FRIENDLY_NAMES = Object.freeze({
   [VAE_CALIBRATOR_FILENAME]: 'VAE calibrator',
   [SEAM_LORA_FILENAME]: 'Seam LoRA',
+  [SEAM_ADAPTER_FILENAME]: 'Seam adapter',
   [ANTIBURN_LORA_FILENAME]: 'Anti-burn LoRA',
+});
+
+const DEFAULT_RECIPES = Object.freeze({
+  [VAE_CALIBRATOR_FILENAME]: 'configs/training/vae_roundtrip_calibrator.yaml',
+  [SEAM_LORA_FILENAME]: 'configs/training/seam_continuity_lora.yaml',
+  [SEAM_ADAPTER_FILENAME]: 'configs/training/seam_transition_adapter.yaml',
+  [ANTIBURN_LORA_FILENAME]: 'configs/training/antiburn_universal_lora.yaml',
 });
 
 export function normalizeWeightName(name) {
@@ -165,23 +174,163 @@ export function describeContinuityLoraBadge(weight, { isMissingFromLoras = false
   };
 }
 
-export function listContinuityLoraSummaries(weights) {
+export function describeSeamAdapterBadge(weight) {
+  if (!weight || typeof weight !== 'object') return null;
+  const filename = String(weight.filename ?? SEAM_ADAPTER_FILENAME);
+  const nodes = Array.isArray(weight.compatible_nodes) && weight.compatible_nodes.length
+    ? weight.compatible_nodes.join(', ')
+    : 'none listed';
+  const size = formatWeightBytes(weight.size_bytes);
+  const sizePart = size ? `, ${size}` : '';
+  const shaPrefix = typeof weight.local_sha256 === 'string' && weight.local_sha256
+    ? `, local SHA-256 ${weight.local_sha256.slice(0, 12)}…`
+    : (typeof weight.sha256 === 'string' && weight.sha256
+      ? `, SHA-256 ${weight.sha256.slice(0, 12)}…`
+      : '');
+  if (weight.available && weight.sha256_verified) {
+    return {
+      tone: 'verified',
+      label: 'Verified',
+      title: `${filename}: bundled seam transition adapter is installed and SHA-256 verified${sizePart}${shaPrefix}. Compatible nodes: ${nodes}.`,
+      routerCompatible: false,
+    };
+  }
+  if (weight.available) {
+    return {
+      tone: 'warn',
+      label: 'Unverified',
+      title: `${filename}: seam transition adapter is present on disk, but SHA-256 verification did not match manifest.json${sizePart}. Compatible nodes: ${nodes}.`,
+      routerCompatible: false,
+    };
+  }
+  return {
+    tone: 'missing',
+    label: 'Missing',
+    title: `${filename}: bundled seam transition adapter is missing from h3_continuity/weights/. Compatible nodes: ${nodes}.`,
+    routerCompatible: false,
+  };
+}
+
+function findInstalledLoraName(installedLoras, filename) {
+  if (!installedLoras || !filename) return null;
+  const target = normalizeWeightName(filename);
+  const targetBase = basenameOf(target);
+  if (!targetBase) return null;
+  const items = installedLoras instanceof Set
+    ? installedLoras
+    : (Array.isArray(installedLoras) ? installedLoras : null);
+  if (!items) return null;
+  for (const candidate of items) {
+    const normalized = normalizeWeightName(candidate);
+    if (!normalized) continue;
+    if (normalized === target || basenameOf(normalized) === targetBase) {
+      return String(candidate);
+    }
+  }
+  return null;
+}
+
+function resolveWeightRecipe(weight) {
+  if (typeof weight?.recipe === 'string' && weight.recipe.trim()) {
+    return weight.recipe.trim();
+  }
+  const base = basenameOf(weight?.filename);
+  return DEFAULT_RECIPES[base] ?? '';
+}
+
+function describeSetupNotice(item, { isMissingFromLoras = false, recipe = '' } = {}) {
+  const storage = item?.storage || 'bundled';
+  if (item?.kind === 'seam_adapter') {
+    if (item.available && item.sha256_verified) {
+      return 'Bundled in h3_continuity/weights/ and SHA-256 verified. Loaded automatically by compatible seam nodes (not a per-clip LoRA).';
+    }
+    if (item.available) {
+      return 'Present in h3_continuity/weights/, but SHA-256 verification did not match manifest.json.';
+    }
+    return 'Bundled seam transition adapter is missing from h3_continuity/weights/.';
+  }
+  if (isMissingFromLoras && item?.available) {
+    if (storage === 'bundled') {
+      return 'Bundled in h3_continuity/weights/ but not in models/loras/. Copy to models/loras/ to use as a per-clip override.';
+    }
+    return 'Weight is available on disk but not found in models/loras/ for per-clip overrides.';
+  }
+  if (item?.available && item?.sha256_verified) {
+    return 'Installed in models/loras/ and SHA-256 verified. Ready to attach as a per-clip LoRA override.';
+  }
+  if (item?.available && item?.external_status === 'local_installed') {
+    return 'Locally installed in models/loras/. Ready to attach as a per-clip LoRA override.';
+  }
+  if (item?.available) {
+    return 'Installed in models/loras/ but not SHA-256 verified against manifest.json.';
+  }
+  if (storage === 'external') {
+    const status = item.external_status || 'unpublished';
+    return recipe
+      ? `External weight (${status}) not installed in models/loras/. Train locally with ${recipe} or copy into models/loras/.`
+      : `External weight (${status}) not installed in models/loras/. Copy into models/loras/ to use as a per-clip override.`;
+  }
+  return 'Bundled weight is missing from h3_continuity/weights/.';
+}
+
+export function listContinuityLoraSummaries(weights, {
+  installedLoras = null,
+  choicesLoaded = false,
+} = {}) {
   if (!Array.isArray(weights)) return [];
-  return weights
-    .filter((item) => item?.kind === 'dit_lora')
-    .map((item) => {
-      const badge = describeContinuityLoraBadge(item);
-      const shortName = FRIENDLY_NAMES[item.filename] ?? item.filename;
-      return {
-        filename: item.filename,
-        shortName,
-        available: Boolean(item.available),
-        storage: item.storage,
-        externalStatus: item.external_status ?? null,
-        routerCompatible: badge?.routerCompatible ?? false,
-        tone: badge?.tone ?? 'warn',
-        label: `${shortName}: ${badge?.label ?? 'Unknown'}`,
-        title: badge?.title ?? item.filename,
-      };
-    });
+  const ditLoras = weights.filter((item) => item?.kind === 'dit_lora');
+  const seamAdapters = weights.filter((item) => item?.kind === 'seam_adapter');
+  const ordered = [...ditLoras, ...seamAdapters];
+
+  return ordered.map((item) => {
+    const isAdapter = item.kind === 'seam_adapter';
+    const installedName = !isAdapter ? findInstalledLoraName(installedLoras, item.filename) : null;
+    const inModelsLoras = Boolean(installedName);
+    const isMissingFromLoras = Boolean(!isAdapter && choicesLoaded && !inModelsLoras);
+    const badge = isAdapter
+      ? describeSeamAdapterBadge(item)
+      : describeContinuityLoraBadge(item, { isMissingFromLoras });
+    const shortName = FRIENDLY_NAMES[item.filename] ?? FRIENDLY_NAMES[basenameOf(item.filename)] ?? item.filename;
+    const storage = item.storage || 'bundled';
+    const recipe = resolveWeightRecipe(item);
+    const recipeCommand = recipe ? `python -m tools.training train --config ${recipe}` : '';
+    const sourcePath = storage === 'bundled'
+      ? `h3_continuity/weights/${item.filename}`
+      : `models/loras/${installedName || item.filename}`;
+    const shaSource = typeof item.local_sha256 === 'string' && item.local_sha256
+      ? item.local_sha256
+      : (typeof item.sha256 === 'string' && item.sha256 ? item.sha256 : '');
+    const shaPrefix = shaSource ? shaSource.slice(0, 12) : '';
+    const compatibleNodes = Array.isArray(item.compatible_nodes) ? [...item.compatible_nodes] : [];
+    const statusLabel = badge?.label ?? 'Unknown';
+
+    return {
+      filename: item.filename,
+      kind: item.kind,
+      shortName,
+      available: Boolean(item.available),
+      storage,
+      externalStatus: item.external_status ?? null,
+      routerCompatible: badge?.routerCompatible ?? false,
+      inModelsLoras,
+      installedName,
+      isMissingFromLoras,
+      sizeBytes: item.size_bytes ?? null,
+      sizeLabel: formatWeightBytes(item.size_bytes),
+      sha256: item.sha256 ?? null,
+      localSha256: item.local_sha256 ?? null,
+      sha256Verified: Boolean(item.sha256_verified),
+      shaPrefix,
+      compatibleNodes,
+      recipe,
+      recipeCommand,
+      sourcePath,
+      setupNotice: describeSetupNotice(item, { isMissingFromLoras, recipe }),
+      canQuickAdd: Boolean(!isAdapter && inModelsLoras),
+      tone: badge?.tone ?? 'warn',
+      statusLabel,
+      label: `${shortName}: ${statusLabel}`,
+      title: badge?.title ?? item.filename,
+    };
+  });
 }

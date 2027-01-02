@@ -1,64 +1,67 @@
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=de2de1c9d738';
+import {TrackEditor} from './h3c_track_editor.mjs?v=0dac4b827d31';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=7cc9bab03bb4';
-import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6d1047eaf8d1';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=14fa53c8122d';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=362aef240a07';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=d01765d0cdcf';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=6fbce09f366f';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=418c98569781';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=5d33dc3d70f5';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import * as model from './h3c_timeline_model.mjs?v=70cf752b5ccc';
-import * as videoLayers from './h3c_layers.mjs?v=70cf752b5ccc';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=088f0e38375b';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=70cf752b5ccc';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=1851c0f114d9';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=a224d019ddd5';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=b26bd0a19d43';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=d504cc998de8';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=8d5b3f3a5548';
-import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=e99fe37305ae';
-import { CastPage } from './h3c_cast.mjs?v=b88d87ee2f20';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=381e0b358c95';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=7352865c2794';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=9a3d85d535d5';
-import { canInspectSeam } from './h3c_seam_inspector.mjs?v=7e384d841d93';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=8630b6e512bc';
-import { ChainSettings } from './h3c_chain_settings.mjs?v=41dbc56dc959';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=d5fd500758ba';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=9a9c1b0cc7cb';
+import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import * as videoLayers from './h3c_layers.mjs?v=a8d94bf08c82';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=cadb6556ab61';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=a8d94bf08c82';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=6758bb222736';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=0ab78ea6e400';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=d3f735d5caa1';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=5675108ac2ef';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=1e5061f8ef0b';
+import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=71e417e74265';
+import { CastPage } from './h3c_cast.mjs?v=a8b68285b495';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=62ec91db3677';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=426472aa2349';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=ebe081b3759a';
+import { canInspectSeam } from './h3c_seam_inspector.mjs?v=c2b8a76eaaa6';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=5a108eb83191';
+import { ChainSettings } from './h3c_chain_settings.mjs?v=d7876427c753';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=5811a77080bc';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=177a0749e76e';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindLabeledControl, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
-import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=fe6ee4e1a3f0';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=71418e8e953d';
+import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7cdb79cebb32';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2bba31bcee72';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=cb8da30f3bc3';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=bc106a590147';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=3cccb3ebf7d4';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=2238f715d7b1';
-import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=abeb0719d3de';
-import { applyExtendClipToTimeline } from './h3c_generative_extend.mjs?v=c27764a20871';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=1192f15a77a8';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
+import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';
+import { applyExtendClipToTimeline } from './h3c_generative_extend.mjs?v=b25e54dd8982';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
-import { describeContinuityLoraBadge, findContinuityWeight, listContinuityLoraSummaries } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
+import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import {
   formatLabelWithShortcut,
   formatShortcutHint,
   normalizeShortcutMode,
-} from './h3c_shortcuts.mjs?v=170573f7fdcc';
+} from './h3c_shortcuts.mjs?v=62b097868bb8';
 import {
   buildLoraChoiceSet,
+  createContinuityWeightCatalog,
   createLoraRouterBanner,
+  findMatchingLoraChoice,
   formatMissingLorasMessage,
+  hasLoraOverride,
   pickNextLoraName,
   resolveLoraOptions,
   syncLoraSelectOptions,
-} from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
+} from './h3c_lora_controls.mjs?v=a14c7870aa13';
 
 const REVISE_MEDIA_MODES = [
   ['auto', 'Auto'],
@@ -95,7 +98,7 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { markCommittedNumberInput } from './h3c_history.mjs?v=18841db663a1';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=74751a8609f1';
 import {
   BRIDGE_COPY,
   CACHED_REF_COPY,
@@ -115,12 +118,12 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=5e7e461669e7';
+} from './h3c_bulk_inspector.mjs?v=15927e926f0e';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=54d614c659d7';
+} from './h3c_retime_controls.mjs?v=0a6cf643124e';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -326,7 +329,7 @@ const CSS = `
 .h3ct-link[hidden] { display: none; }
 .h3ct-lane { position: relative; overflow-x: auto; flex-shrink: 0; background: #101218; border: 1px solid var(--border-color, #333); border-radius: 6px; --h3ct-playhead-offset: 0px; }
 .h3ct-lane > .h3ct-stills, .h3ct-lane > .h3ct-ruler, .h3ct-lane > .h3ct-track, .h3ct-lane > .h3ct-stack, .h3ct-lane > .h3ct-audio { width: calc(100% * var(--h3ct-zoom, 1)); }
-.h3ct-lane.h3ct-has-audio-head { --h3ct-track-head: 92px; }
+.h3ct-lane.h3ct-has-audio-head { --h3ct-track-head: 116px; }
 .h3ct-lane.h3ct-has-audio-head > .h3ct-track,
 .h3ct-lane.h3ct-has-audio-head > .h3ct-stack:not(.h3ct-stack-tray) { margin-left: var(--h3ct-track-head, 68px); width: calc(100% * var(--h3ct-zoom, 1) - var(--h3ct-track-head, 68px)); }
 .h3ct-lane.h3ct-has-audio-head > .h3ct-track::before { content: ''; position: sticky; display: block; left: 0; margin-left: calc(-1 * var(--h3ct-track-head, 68px)); width: var(--h3ct-track-head, 68px); height: 100%; background: #1c2227; border-right: 1px solid #2c313c; z-index: 7; pointer-events: none; box-sizing: border-box; }
@@ -551,6 +554,11 @@ const CSS = `
 .h3ct-audio-mix-hint { font-size: 11px; color: var(--h3c-text-muted, #9ca5b5); white-space: nowrap; }
 .h3ct-audio-kf-add-btn { min-height: var(--h3c-target-min, 24px); font-weight: 600; }
 .h3ct-audio-settings { padding: 3px; } .h3ct-audio-settings > * { margin-bottom: 4px; }
+.h3ct-audio-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.h3ct-audio-fieldset > * { margin-bottom: 4px; }
+.h3ct-audio-fieldset > :last-child { margin-bottom: 0; }
+.h3ct-audio-fieldset.h3ct-audio-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3ct-audio-fieldset.h3ct-audio-actions > * { margin-bottom: 0; }
 .h3ct-audio-settings audio { width: min(100%, 340px); height: 30px; }
 .h3ct-box { position: absolute; top: 6px; bottom: 6px; overflow: hidden; cursor: pointer;
   background: #232a38; border: 1px solid #3c465a; border-radius: 5px;
@@ -669,10 +677,50 @@ const CSS = `
 .h3ct-weight-badge.is-local, .h3ct-lora-weight-badge.is-local { border-color: #3d6bb8; background: #152238; color: #a8cbff; }
 .h3ct-weight-badge.is-warn, .h3ct-lora-weight-badge.is-warn { border-color: #8a6d3b; background: #241e16; color: #f6ddb0; }
 .h3ct-weight-badge.is-missing, .h3ct-lora-weight-badge.is-missing { border-color: #9e4747; background: #2a1618; color: #f5b8b8; }
-.h3ct-lora-catalog { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px;
+.h3ct-lora-catalog { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px;
   border: 1px solid #2e3440; border-radius: 6px; background: #12161e; font-size: 11px; color: #b7c0cf; }
+.h3ct-lora-catalog[hidden] { display: none !important; }
+.h3ct-lora-catalog-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .h3ct-lora-catalog-label { font-weight: 600; color: #cfd8e4; white-space: nowrap; }
-.h3ct-lora-catalog-items { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.h3ct-lora-catalog-items { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 100%; min-width: 0; }
+.h3ct-lora-weight-chip { max-width: 100%; min-height: var(--h3c-target-min, 24px); padding: 3px 8px; font: inherit; font-size: 11px; font-weight: 500;
+  white-space: normal; text-align: left; overflow-wrap: anywhere;
+  cursor: pointer; transition: border-color .12s ease, background-color .12s ease, box-shadow .12s ease; }
+.h3ct-lora-weight-chip:hover { filter: brightness(1.1); }
+.h3ct-lora-weight-chip:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ct-lora-weight-chip.is-open { box-shadow: 0 0 0 1px currentColor; }
+.h3ct-lora-weight-chip.is-warn.is-open { border-color: #d6a24c; background: #2f2619; }
+.h3ct-lora-weight-chip.is-verified.is-open { border-color: #49b380; background: #173025; }
+.h3ct-lora-weight-chip.is-local.is-open { border-color: #6ea3f0; background: #1b2d4a; }
+.h3ct-lora-weight-chip.is-missing.is-open { border-color: #cf6363; background: #361b1e; }
+.h3ct-lora-weight-popover { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px;
+  border: 1px solid #3a414d; border-radius: 6px; background: #1b1f29; color: #dfe3ea;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45); font-size: 11px; }
+.h3ct-lora-weight-popover[hidden] { display: none !important; }
+.h3ct-lora-weight-popover-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.h3ct-lora-weight-popover-title { font-size: 12px; font-weight: 600; color: #f0f3f8; }
+.h3ct-lora-weight-popover-meta { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; color: #aab1bd; }
+.h3ct-lora-weight-popover-filename { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px;
+  color: #8cb7ff; overflow-wrap: anywhere; }
+.h3ct-lora-weight-popover-notice { padding: 6px 8px; border-radius: 5px; border: 1px solid #495264;
+  background: #151922; color: #cfd8e4; line-height: 1.4; }
+.h3ct-lora-weight-popover-notice.is-warn { border-color: #8a6d3b; background: #241e16; color: #f6ddb0; }
+.h3ct-lora-weight-popover-notice.is-verified { border-color: #2f6f52; background: #13231c; color: #cfeede; }
+.h3ct-lora-weight-popover-notice.is-local { border-color: #3d6bb8; background: #152238; color: #cfe1ff; }
+.h3ct-lora-weight-popover-notice.is-missing { border-color: #9e4747; background: #2a1618; color: #f5b8b8; }
+.h3ct-lora-weight-popover-nodes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; line-height: 1.4; }
+.h3ct-lora-weight-popover-nodes-label { color: #aab1bd; font-weight: 500; }
+.h3ct-lora-weight-popover-nodes-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px; color: #dfe3ea; overflow-wrap: anywhere; }
+.h3ct-lora-weight-popover-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding-top: 6px; border-top: 1px solid #2e3440; }
+.h3ct-lora-weight-action { min-height: var(--h3c-target-min, 24px); padding: 3px 8px; font-size: 11px; }
+.h3ct-lora-weight-action[hidden] { display: none !important; }
+.h3ct-lora-weight-add { margin-left: auto; }
+.h3ct-lora-weight-add:not(:disabled) { border-color: #5b8fe8; background: #3d6bb8; color: #ffffff; font-weight: 600; }
+.h3ct-lora-weight-add:not(:disabled):hover { background: #4d8eff; border-color: #8fbcff; }
+.h3ct-lora-weight-popover-feedback { font-size: 10.5px; color: #7cd4a7; overflow-wrap: anywhere; }
+.h3ct-lora-weight-popover-feedback[hidden] { display: none !important; }
 .h3cx-studio .h3ct-box .h3ct-tile-relink, .h3ct-tile-relink { position: relative; z-index: 3; margin: 2px 0 0 6px; padding: 2px 6px;
   min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); font-size: 10px; line-height: 14px; }
 .h3ct-clip-import-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; margin-bottom: 6px;
@@ -1225,6 +1273,7 @@ export class TimelineEditor {
     this.stale = true;
     this.queuing = false;
     this.flattening = false;
+    this._pendingSafetyDeleteToken = null;
     this.batchBusy = false;
     this.importingVideos = false;
     this.importNote = '';
@@ -2132,8 +2181,11 @@ export class TimelineEditor {
     this._loraErrorEl.setAttribute('role', 'alert');
     this._loraMissingEl = el('p', 'h3ct-hint problem h3ct-lora-missing-warning');
     this._loraMissingEl.setAttribute('aria-live', 'polite');
-    this._loraCatalogEl = el('div', 'h3ct-lora-catalog');
-    this._loraCatalogSig = '';
+    this._loraCatalog = createContinuityWeightCatalog({
+      addButtonLabel: 'Add to clip',
+      onQuickAdd: (summary) => this.addClipLoraOverride(summary.installedName || summary.filename),
+    });
+    this._loraCatalogEl = this._loraCatalog.root;
     this._loraAddWrap = el('div', 'h3ct-lora-actions');
     this._loraAddBtn = button('+ Add LoRA', 'Add a LoRA override to this clip', () => this.addClipLoraOverride());
     this._loraAddWrap.append(this._loraAddBtn);
@@ -2500,6 +2552,8 @@ export class TimelineEditor {
     this.sceneMap?.destroy?.();
     this.bridges?.destroy?.();
     this.timelineIndex?.destroy?.();
+    this._loraCatalog?.destroy?.();
+    this.bulkInspector?.destroy?.();
     this.trackEditor?._closeClipContextMenu?.();
     this.expandedTimeline?.destroy?.();
   }
@@ -2528,9 +2582,10 @@ export class TimelineEditor {
   }
 
   // The shared prompt goes before every box, so its mentions get the selected box's tags too.
-  mentionInfo(name) {
+  mentionInfo(name, renderIndex = null) {
     const box = this.box();
-    const tags = box ? model.describeBox(this.state, this.selected, this.connectedSets(), this.host.context()).tags : [];
+    const ri = renderIndex ?? (box ? model.buildAudioIndex(this.state) : null);
+    const tags = box ? model.describeBox(this.state, this.selected, this.connectedSets(), this.host.context(), ri).tags : [];
     return model.describeMention(name, this.host.connected(), tags, box ? this.selected + 1 : null);
   }
 
@@ -2704,6 +2759,7 @@ export class TimelineEditor {
   // Host calls
 
   load() {
+    this._pendingSafetyDeleteToken = null;
     this.editRevision=(this.editRevision??0)+1;
     const nextCtx = this.host?.referenceContext?.() ?? null;
     if (this._loadedContext !== undefined && this._loadedContext !== nextCtx) {
@@ -3128,6 +3184,20 @@ export class TimelineEditor {
           ?? this.state.tracks?.find((t) => t.type === 'video')?.id
           ?? null)
         : null);
+    if (isRelink && tracks.isBoxOnLockedTrack(this.state, this.state.boxes[relinkIndex])) {
+      const msg = tracks.trackLockedMessage(this.state, this.state.boxes[relinkIndex].track);
+      this.followNote = msg;
+      this.renderHint();
+      this.host?.showToast?.(msg);
+      return null;
+    }
+    if (!isRelink && targetTrack && tracks.isTrackLocked(this.state, targetTrack)) {
+      const msg = tracks.trackLockedMessage(this.state, targetTrack);
+      this.followNote = msg;
+      this.renderHint();
+      this.host?.showToast?.(msg);
+      return null;
+    }
     this.importingVideos = true;
     this.importError = '';
     this.importNote = isRelink
@@ -3669,13 +3739,53 @@ export class TimelineEditor {
     return this.deleteSelected({ lift: false });
   }
 
-  deleteSelected({ lift = false } = {}) {
-    if (this.promptDraftsReady?.() === false) return false;
-    if (this.readOnly.length) return false;
-    this.syncSelectedIds();
-    const targetIds = this.selectedIds.size
-      ? [...this.selectedIds]
-      : (this.box() ? [this.box().id] : []);
+  _shouldSavePreDestructiveSnapshot() {
+    const projectStore = this.host?.projectStore;
+    if (!projectStore?.projectId) return false;
+    if (typeof projectStore.isPreDestructiveEnabled === 'function' && !projectStore.isPreDestructiveEnabled()) {
+      return false;
+    }
+    return typeof projectStore.saveSafetyCheckpoint === 'function'
+      || typeof projectStore.saveCheckpoint === 'function';
+  }
+
+  _triggerPreDestructiveSnapshot(name, timelineSnapshot = null, { throwOnError = false, sequence = null } = {}) {
+    const projectStore = this.host?.projectStore;
+    if (!projectStore?.projectId) return Promise.resolve(null);
+    if (typeof projectStore.isPreDestructiveEnabled === 'function' && !projectStore.isPreDestructiveEnabled()) {
+      return Promise.resolve(null);
+    }
+    const seq = sequence ?? (this.host?.sequenceName?.() ?? '');
+    const timeline = timelineSnapshot ?? model.serialize(this.state);
+    const payload = { timeline, sequence: seq, kind: 'pre_destructive' };
+    try {
+      const promise = typeof projectStore.saveSafetyCheckpoint === 'function'
+        ? projectStore.saveSafetyCheckpoint(name, { timeline, sequence: seq }, { throwOnError })
+        : (typeof projectStore.saveCheckpoint === 'function'
+          ? projectStore.saveCheckpoint(name, payload)
+          : null);
+      if (!promise || typeof promise.then !== 'function') {
+        if (throwOnError) return Promise.reject(new Error('Safety checkpoint could not be started.'));
+        return Promise.resolve(null);
+      }
+      return promise.then((res) => {
+        if (throwOnError && (!res || res.ok === false)) {
+          throw new Error(res?.error || 'Safety checkpoint was not saved.');
+        }
+        return res;
+      }, (err) => {
+        if (throwOnError) throw err;
+        console.warn('[h3c] Pre-destructive safety snapshot failed:', err);
+        return null;
+      });
+    } catch (err) {
+      if (throwOnError) return Promise.reject(err);
+      console.warn('[h3c] Pre-destructive safety snapshot failed:', err);
+      return Promise.resolve(null);
+    }
+  }
+
+  _commitDeleteSelected({ lift = false, targetIds = [] } = {}) {
     if (!targetIds.length) return false;
     const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
     if (!targets.length) return false;
@@ -3705,6 +3815,77 @@ export class TimelineEditor {
     this.inspectClip();
     if (undoMsg) this.host.showUndoToast?.(undoMsg);
     return true;
+  }
+
+  deleteSelected({ lift = false } = {}) {
+    if (this.promptDraftsReady?.() === false) return false;
+    if (this.readOnly.length) return false;
+    if (this._pendingSafetyDeleteToken) return false;
+    this.syncSelectedIds();
+    const targetIds = this.selectedIds.size
+      ? [...this.selectedIds]
+      : (this.box() ? [this.box().id] : []);
+    if (!targetIds.length) return false;
+    const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
+    if (!targets.length) return false;
+    const multiVideo = targets.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
+    if ((targets.length >= 2 || multiVideo.length > 0) && this._shouldSavePreDestructiveSnapshot()) {
+      const projectStore = this.host.projectStore;
+      const capturedProjectId = projectStore.projectId;
+      const capturedBindGen = typeof projectStore._bindGen === 'number' ? projectStore._bindGen : null;
+      const capturedState = this.state;
+      const capturedEditRevision = this.editRevision ?? 0;
+      const capturedTargetIds = [...targetIds];
+      const capturedSequence = this.host?.sequenceName?.() ?? '';
+      const preDeleteTimeline = model.serialize(this.state);
+      const label = targets.length >= 2
+        ? `Before delete ${targets.length} clips`
+        : `Before delete Clip ${targets[0] + 1}`;
+      const token = Symbol('safety-delete');
+      this._pendingSafetyDeleteToken = token;
+      const isStillBound = () => (
+        this._pendingSafetyDeleteToken === token
+        && this.state === capturedState
+        && this.host?.projectStore === projectStore
+        && projectStore.projectId === capturedProjectId
+        && (capturedBindGen === null || typeof projectStore._bindGen !== 'number' || projectStore._bindGen === capturedBindGen)
+      );
+      return (async () => {
+        try {
+          await this._triggerPreDestructiveSnapshot(label, preDeleteTimeline, {
+            throwOnError: true,
+            sequence: capturedSequence,
+          });
+          if (!isStillBound()) return false;
+          if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+          if ((this.editRevision ?? 0) !== capturedEditRevision || model.serialize(this.state) !== preDeleteTimeline) {
+            this.followNote = 'Timeline changed while saving safety checkpoint — delete canceled.';
+            this.renderHint();
+            return false;
+          }
+          return this._commitDeleteSelected({ lift, targetIds: capturedTargetIds });
+        } catch (err) {
+          console.warn('[h3c] Pre-destructive safety snapshot failed:', err);
+          if (isStillBound()) {
+            const detail = formatUserError(err, 'Could not save safety checkpoint before deleting.');
+            const message = `Safety checkpoint failed — clips were not deleted (${detail}).`;
+            this.followNote = message;
+            this.renderHint();
+            if (typeof this.host?.showErrorNotice === 'function') {
+              this.host.showErrorNotice(message);
+            } else {
+              this.host?.studio?.showErrorNotice?.(message);
+            }
+          }
+          return false;
+        } finally {
+          if (this._pendingSafetyDeleteToken === token) {
+            this._pendingSafetyDeleteToken = null;
+          }
+        }
+      })();
+    }
+    return this._commitDeleteSelected({ lift, targetIds });
   }
 
   // Range [In, Out], Snapped 17f Patch Window, Split / Branch / Freeze & Edit Chunk Routing
@@ -3823,6 +4004,13 @@ export class TimelineEditor {
     if (!target) {
       this.followNote = 'Move the playhead inside a clip to split it.';
       this.renderHint();
+      return null;
+    }
+    if (tracks.isBoxOnLockedTrack(this.state, target.box)) {
+      const msg = tracks.trackLockedMessage(this.state, target.box.track);
+      this.followNote = msg;
+      this.renderHint();
+      this.host?.showToast?.(msg);
       return null;
     }
     try {
@@ -4569,6 +4757,7 @@ export class TimelineEditor {
     this.renderHint();
     this._syncFlattenButtons();
     try {
+      await this._triggerPreDestructiveSnapshot(`Before flatten Clip ${index + 1}`, model.serialize(this.state));
       let res;
       if (typeof this.host.flatten === 'function') {
         res = await this.host.flatten({ box: boxId });
@@ -8065,7 +8254,7 @@ export class TimelineEditor {
     return true;
   }
 
-  async addClipLoraOverride() {
+  async addClipLoraOverride(preferredName = null) {
     if (this._destroyed || this.readOnly.length) return;
     let box = this.state.boxes[this.selected];
     if (!box) return;
@@ -8083,9 +8272,18 @@ export class TimelineEditor {
     }
     const choices = this.loraChoices ?? [];
     const overrides = Array.isArray(box.lora_overrides) ? box.lora_overrides : [];
-    const picked = pickNextLoraName(choices, overrides);
+    const picked = preferredName
+      ? findMatchingLoraChoice(choices, preferredName)
+      : pickNextLoraName(choices, overrides);
     if (!picked) {
-      this.loraError = 'No installed LoRAs found in models/loras.';
+      this.loraError = preferredName
+        ? `LoRA not found in models/loras: ${preferredName}.`
+        : 'No installed LoRAs found in models/loras.';
+      this.renderClipLorasSection();
+      return;
+    }
+    if (preferredName && hasLoraOverride(overrides, picked)) {
+      this.loraError = '';
       this.renderClipLorasSection();
       return;
     }
@@ -8199,7 +8397,10 @@ export class TimelineEditor {
     const box = this.state.boxes[this.selected];
     const show = Boolean(box) && !layer && box.imported !== true && !box.freeze;
     this.loraSection.hidden = !show;
-    if (!show) return;
+    if (!show) {
+      this._loraCatalog?.close?.();
+      return;
+    }
     const locked = this.readOnly.length > 0;
     const overrides = Array.isArray(box.lora_overrides) ? box.lora_overrides : [];
     const on = overrides.length > 0 || this._loraOpenForBox === box.id;
@@ -8210,6 +8411,7 @@ export class TimelineEditor {
       title: 'Apply per-clip LoRA overrides from models/loras.',
     });
     if (!on) {
+      this._loraCatalog?.close?.();
       syncChildren(this.loraBody, []);
       return;
     }
@@ -8288,19 +8490,13 @@ export class TimelineEditor {
     else this._loraAddBtn.removeAttribute('aria-busy');
     bodyChildren.push(this._loraAddWrap);
 
-    const loraSummaries = listContinuityLoraSummaries(weights);
-    if (loraSummaries.length) {
-      const catSig = loraSummaries.map((s) => `${s.filename}:${s.tone}:${s.label}:${s.title}`).join('\0');
-      if (this._loraCatalogSig !== catSig) {
-        this._loraCatalogSig = catSig;
-        const itemsWrap = el('span', 'h3ct-lora-catalog-items');
-        for (const summary of loraSummaries) {
-          const chip = el('span', `h3ct-lora-weight-badge is-${summary.tone}`, summary.label);
-          chip.title = summary.title;
-          itemsWrap.append(chip);
-        }
-        this._loraCatalogEl.replaceChildren(el('span', 'h3ct-lora-catalog-label', 'Continuity weights:'), itemsWrap);
-      }
+    const hasCatalog = this._loraCatalog.update({
+      weights,
+      installedLoras: normalizedChoices,
+      choicesLoaded,
+      disabled: locked,
+    });
+    if (hasCatalog) {
       bodyChildren.push(this._loraCatalogEl);
     }
 

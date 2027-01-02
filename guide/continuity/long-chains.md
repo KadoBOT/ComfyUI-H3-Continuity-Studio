@@ -175,19 +175,26 @@ Changing **Context noise**, **Guide from the last frame**, **Audio continuation*
 
 ### Continuity weight status badges in Studio
 
-When Studio loads the LoRA library via `GET /h3c/loras`, the server attaches a `continuity_weights` array from `h3_continuity/weights/manifest.json` reporting on-disk availability, SHA-256 verification (`sha256_verified`), `compatible_nodes`, and `external_status` (including `"local_installed"` when an external LoRA without a manifest SHA-256 is detected locally in `ComfyUI/models/loras/`). Studio displays these status badges in three places:
+When Studio loads the LoRA library via `GET /h3c/loras`, the server attaches a `continuity_weights` array from `h3_continuity/weights/manifest.json` reporting on-disk availability, SHA-256 verification (`sha256_verified`), `compatible_nodes`, and `external_status` (including `"local_installed"` when an external LoRA without a manifest SHA-256 is detected locally in `ComfyUI/models/loras/`). Studio displays these status indicators in three places:
 
 - **Project settings → Long continuing chains:** Shows a status badge beside **VAE round-trip calibrator** for `h3_vae_roundtrip_calibrator_v1.safetensors`: **`Verified`** (installed in `h3_continuity/weights/` and SHA-256 matched), **`Unverified`** (present on disk, SHA-256 mismatch), or **`Missing`**.
-- **Clip Continuity → LoRA overrides:** Each matching continuity LoRA row displays an inline badge, and a **`Continuity weights:`** chip strip below the list summarizes the `dit_lora` catalog (`Seam LoRA` and `Anti-burn LoRA`) with hover tooltips showing file size, SHA-256 / `local_sha256`, and `compatible_nodes`.
-- **Bulk Inspector → Shared LoRAs:** Displays the same inline continuity LoRA verification badges on shared LoRA rows across multi-selected clips.
+- **Clip Continuity → LoRA overrides:** Each matching continuity LoRA row displays an inline badge, and a shared interactive **`Continuity weights:`** chip strip below the list shows clickable chips for `Seam LoRA`, `Anti-burn LoRA`, and `Seam adapter` (`h3_seam_transition_adapter_v1.safetensors`).
+- **Bulk Inspector → Clip LoRAs:** Displays the same inline continuity LoRA verification badges on uniform shared LoRA rows **and** mounts the same interactive **`Continuity weights:`** chip strip for both uniform and mixed multi-clip selections.
+
+Clicking or activating any chip toggles an inline detail popover (dismissible with `Escape` or an outside click) displaying:
+
+- **Metadata and setup status:** Storage (`Bundled` or `External`), file size, SHA-256 / `local_sha256` prefix, filename, a tone-styled setup notice (explaining whether a bundled LoRA is only in `h3_continuity/weights/` or installed in `ComfyUI/models/loras/`), and `Compatible nodes`.
+- **Copy actions:** **Copy source path** / **Copy path** and **Copy recipe** (when a training recipe is configured) with polite clipboard feedback.
+- **Quick-add (`Add to clip` / `Add to selected clips`):** Shown only for `dit_lora` entries (hidden for `seam_adapter`, which is loaded by `H3C_ContinuityProtection` / `H3C_SeamLatentPolish` rather than `lora_overrides`) and enabled only when the LoRA is installed in `ComfyUI/models/loras/` and the current selection is editable and includes at least one eligible clip (not read-only, imported, or freeze-frame). Quick-add preserves each eligible clip's existing `lora_overrides` stack (including custom strengths on mixed multi-clip selections) and skips clips that already contain that LoRA instead of adding duplicates; in Bulk Inspector, **Add shared LoRA** on mixed selections remains a separate explicit replace action.
 
 | Badge | Meaning |
 | --- | --- |
-| **`Verified · Router`** / **`Verified · Continuation only`** | Installed and SHA-256 verified against `h3_continuity/weights/manifest.json`. `Router` indicates `H3C_ClipLoraRouter` compatibility. |
-| **`Local · Router`** / **`Local · Continuation only`** | External weight found locally in `ComfyUI/models/loras/` with `external_status: "local_installed"` (no manifest SHA-256 recorded yet; hover tooltip shows the computed `local_sha256` prefix). |
+| **`Verified · Router`** / **`Verified · Continuation only`** | Installed in `ComfyUI/models/loras/` and SHA-256 verified against `h3_continuity/weights/manifest.json`. `Router` indicates `H3C_ClipLoraRouter` compatibility. |
+| **`Local · Router`** / **`Local · Continuation only`** | External weight found locally in `ComfyUI/models/loras/` with `external_status: "local_installed"` (no manifest SHA-256 recorded yet; the detail popover shows the computed `local_sha256` prefix). |
 | **`Unverified · Router`** / **`Unverified · Continuation only`** | Present on disk, but SHA-256 did not match `manifest.json`. |
-| **`Bundled · Not in models/loras`** / **`Not in models/loras`** | Available on disk (for example bundled in `h3_continuity/weights/`), but not installed in `ComfyUI/models/loras/` for per-clip `lora_overrides`. Bundled Seam LoRA is driven by `H3C_LearnedContinuity`'s `seam_lora_strength` unless copied to `ComfyUI/models/loras/`. |
+| **`Bundled · Not in models/loras`** / **`Not in models/loras`** | Available on disk (for example bundled in `h3_continuity/weights/`), but not installed in `ComfyUI/models/loras/` for per-clip `lora_overrides` (quick-add stays disabled until copied into `ComfyUI/models/loras/`). Bundled Seam LoRA is driven by `H3C_LearnedContinuity`'s `seam_lora_strength` unless copied to `ComfyUI/models/loras/`. |
 | **`External · Not installed`** | External weight (`unpublished` or missing from `ComfyUI/models/loras/`). Train with its YAML recipe (such as `configs/training/antiburn_universal_lora.yaml`) and copy the `.safetensors` file into `ComfyUI/models/loras/`. |
+| **`Verified`** / **`Unverified`** / **`Missing`** *(Calibrator & Seam adapter)* | Status for bundled non-LoRA continuity weights (`h3_vae_roundtrip_calibrator_v1.safetensors` and `h3_seam_transition_adapter_v1.safetensors`) in `h3_continuity/weights/`. |
 | **`Missing`** | Bundled weight is missing from `h3_continuity/weights/`. |
 
 To train custom weights, install external LoRAs into `ComfyUI/models/loras/`, or verify `manifest.json`, see [Training and continuity weights](training-and-weights.md).

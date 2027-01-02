@@ -88,11 +88,15 @@ class TimelineOperation(BaseModel):
         'patch_prompt_spec',
         'detach_prompt_spec',
         'set_box_loras',
+        'set_track_lock',
     ]
     # Common targeting fields
     box_id: str | None = None
     index: int | None = None
     box_index: int | None = None
+    # set_track_lock
+    track_id: str | None = None
+    locked: bool | None = None
     # set_settings / set_chain_settings
     settings: dict[str, Any] | None = None
     chain_settings: dict[str, Any] | None = None
@@ -3026,6 +3030,112 @@ def _reconcile_markers(
     _sync_clip_edits_requires(tl)
 
 
+_BOX_TRACK_LOCK_OPS = frozenset({
+    'delete_box',
+    'trim_box',
+    'extend_clip',
+    'retime_box',
+    'split_box',
+    'freeze_frame',
+    'add_patch',
+    'update_patch',
+    'remove_patch',
+    'upsert_layer',
+    'remove_layer',
+    'set_scene_map',
+    'set_box_cast',
+    'set_box_schedule',
+    'upsert_bridge',
+    'remove_bridge',
+    'upsert_cut_transition',
+    'remove_cut_transition',
+    'set_prompt_spec',
+    'patch_prompt_spec',
+    'detach_prompt_spec',
+    'set_box_loras',
+    'set_loop',
+})
+
+
+def _find_track(tl: dict[str, Any], track_id: str | None) -> dict[str, Any] | None:
+    if not track_id or not isinstance(tl.get('tracks'), list):
+        return None
+    return next((t for t in tl['tracks'] if isinstance(t, dict) and t.get('id') == track_id), None)
+
+
+def _assert_track_unlocked(tl: dict[str, Any], track_id: str | None) -> None:
+    track = _find_track(tl, track_id)
+    if track is not None and track.get('locked') is True:
+        name = track.get('name') or track_id
+        raise StudioError(
+            f"Track '{name}' ({track_id}) is locked. Unlock it with set_track_lock first.",
+            code='track_locked',
+            status=409,
+            details={'track_id': track_id, 'track_name': name},
+        )
+
+
+def _guard_locked_tracks_for_op(tl: dict[str, Any], item: TimelineOperation) -> None:
+    tracks_list = tl.get('tracks')
+    if not isinstance(tracks_list, list) or not any(isinstance(t, dict) and t.get('locked') is True for t in tracks_list):
+        return
+    op = item.op
+    if op == 'set_track_lock':
+        return
+    if op == 'upsert_box':
+        payload = item.box if isinstance(item.box, dict) else {}
+        box_id = item.box_id or payload.get('id')
+        if isinstance(box_id, str) and box_id:
+            existing = next((b for b in (tl.get('boxes') or []) if isinstance(b, dict) and b.get('id') == box_id), None)
+            if existing is not None:
+                _assert_track_unlocked(tl, existing.get('track'))
+        if isinstance(payload.get('track'), str):
+            _assert_track_unlocked(tl, payload.get('track'))
+        return
+    if op in _BOX_TRACK_LOCK_OPS:
+        boxes = tl.get('boxes') or []
+        target_box = None
+        if isinstance(item.box_id, str) and item.box_id:
+            target_box = next((b for b in boxes if isinstance(b, dict) and b.get('id') == item.box_id), None)
+        elif item.box_index is not None and 0 <= item.box_index < len(boxes):
+            target_box = boxes[item.box_index]
+        elif item.index is not None and 0 <= item.index < len(boxes):
+            target_box = boxes[item.index]
+        elif op == 'set_loop' and boxes:
+            target_box = boxes[-1]
+        if isinstance(target_box, dict):
+            _assert_track_unlocked(tl, target_box.get('track'))
+        return
+    if op == 'upsert_audio_clip' and isinstance(item.audio_clip, dict):
+        clip = item.audio_clip
+        clips = tl.get('audio_clips') or []
+        clip_id = item.audio_clip_id or clip.get('id')
+        slot = item.audio_slot or clip.get('slot')
+        existing = None
+        if clip_id:
+            existing = next((c for c in clips if isinstance(c, dict) and c.get('id') == clip_id), None)
+        elif slot:
+            existing = next((c for c in clips if isinstance(c, dict) and c.get('slot') == slot), None)
+        audition_only = (
+            existing is not None
+            and set(clip.keys()) <= {'id', 'slot', 'track', 'muted', 'solo'}
+            and ('track' not in clip or clip.get('track') == existing.get('track'))
+        )
+        if not audition_only:
+            if existing is not None:
+                _assert_track_unlocked(tl, existing.get('track'))
+            if isinstance(clip.get('track'), str):
+                _assert_track_unlocked(tl, clip.get('track'))
+        return
+    if op == 'remove_audio_clip':
+        clips = tl.get('audio_clips') or []
+        for c in clips:
+            if not isinstance(c, dict):
+                continue
+            if (item.audio_clip_id and c.get('id') == item.audio_clip_id) or (item.audio_slot and c.get('slot') == item.audio_slot):
+                _assert_track_unlocked(tl, c.get('track'))
+
+
 def apply_timeline_operations(
     document: dict[str, Any],
     operations: list[TimelineOperation],
@@ -3048,6 +3158,7 @@ def apply_timeline_operations(
 
     for item in operations:
         op = item.op
+        _guard_locked_tracks_for_op(tl, item)
         if op == 'set_settings':
             if not isinstance(item.settings, dict) or not item.settings:
                 raise StudioError('set_settings requires a non-empty settings object.', code='invalid_arguments')
@@ -4413,6 +4524,20 @@ def apply_timeline_operations(
             _sync_clip_loras_requires(tl)
             applied.append(f"set_box_loras:{item.box_id}")
 
+        elif op == 'set_track_lock':
+            if not isinstance(item.track_id, str) or not item.track_id.strip():
+                raise StudioError('set_track_lock requires a non-empty track_id.', code='invalid_arguments', status=400)
+            if type(item.locked) is not bool:
+                raise StudioError('set_track_lock requires a boolean locked value.', code='invalid_arguments', status=400)
+            track = _find_track(tl, item.track_id)
+            if track is None:
+                raise StudioError(f'Track {item.track_id!r} not found.', code='invalid_arguments', status=400)
+            if item.locked:
+                track['locked'] = True
+            else:
+                track.pop('locked', None)
+            applied.append(f"set_track_lock:{item.track_id}:{'locked' if item.locked else 'unlocked'}")
+
     if box_mask_compile_targets:
         doc_settings = document.get('settings') if isinstance(document.get('settings'), dict) else {}
         raw_w = doc_settings.get('width')
@@ -4763,7 +4888,7 @@ class TimelineTools(ToolGroup):
         operations: list[TimelineOperation],
         ripple_markers: bool = True,
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio (auto-unlocking `box_windows` when changing source/placement and validating explicit `box_windows`), scene maps, Cast entities/style/links/schedules, and timeline.story. Every structural clip operation (`upsert_box`, `delete_box`, `trim_box`, `extend_clip`, `retime_box`, `split_box`, `freeze_frame`) automatically runs a unified post-mutation reconciliation pass (resolving same-track overlaps, clamping/dropping invalid `overlap_switches`, pruning orphaned/non-fresh `bridges` and `cut_transitions`, pruning stale `audio_clips[].box_windows.by_box`, reconciling Cast Memory pins/looks on `delete_box`, cleaning `loop_to_start`, and syncing `requires` including `box-audio-windows-1`) and surfaces an optional `reconciliation` summary (`overlap_switches.{clamped,dropped}`, `bridges.dropped`, `cut_transitions.dropped`, `audio_windows.{pruned_boxes,unlocked}`, `cast_memory.{pins_removed,looks_rebased,looks_dropped}`) whenever entries are reconciled. Native saves also surface `prompt_warnings` whenever structured clips have lint warnings."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, track locking (set_track_lock), seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio (auto-unlocking `box_windows` when changing source/placement and validating explicit `box_windows`), scene maps, Cast entities/style/links/schedules, and timeline.story. Every structural clip operation (`upsert_box`, `delete_box`, `trim_box`, `extend_clip`, `retime_box`, `split_box`, `freeze_frame`) automatically runs a unified post-mutation reconciliation pass (resolving same-track overlaps, clamping/dropping invalid `overlap_switches`, pruning orphaned/non-fresh `bridges` and `cut_transitions`, pruning stale `audio_clips[].box_windows.by_box`, reconciling Cast Memory pins/looks on `delete_box`, cleaning `loop_to_start`, and syncing `requires` including `box-audio-windows-1`) and surfaces an optional `reconciliation` summary (`overlap_switches.{clamped,dropped}`, `bridges.dropped`, `cut_transitions.dropped`, `audio_windows.{pruned_boxes,unlocked}`, `cast_memory.{pins_removed,looks_rebased,looks_dropped}`) whenever entries are reconciled. Native saves also surface `prompt_warnings` whenever structured clips have lint warnings."""
         compile_mask = lambda payload: self.post('/h3c/patches/mask-from-boxes', payload)
         reconciliation: dict[str, Any] = {}
         if target.kind == 'managed':
