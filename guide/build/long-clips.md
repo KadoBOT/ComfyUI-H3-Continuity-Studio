@@ -18,6 +18,9 @@ Place **H3 Context Windows** between the model and the sampler.
 | `fuse_method` | How overlapping windows are blended (`pyramid` by default). |
 | `freenoise` | Shuffle noise per window so neighbours blend better. |
 | `split_conds_to_windows` | Split conditioning across windows. |
+| `segment` | Optional H3 segment plan; skips context windows on clips that fit inside one window or at most `min_frames`. Even when windowing is skipped, `riflex_extrapolation` (`"auto"` or `"on"`) still patches the model when `segment.frames > 362`. |
+| `min_frames` | Minimum frames to enable windowing when `segment` is connected (`0` = auto, skipping whenever the clip fits inside one window). `riflex_extrapolation` still runs if enabled and `segment.frames > 362`. |
+| `riflex_extrapolation` | Opt-in RIFLEx temporal RoPE intrinsic-frequency extrapolation (`off` default, `auto`, `on`) for clips or windows exceeding H3's 362-frame native training horizon; `"auto"` and `"on"` still patch the model when `segment.frames > 362` even if windowing is skipped. |
 
 ## Raising the clip limit
 
@@ -32,7 +35,14 @@ The default maximum is **362** generated frames. A Timeline may set `"max_frames
 
 ## Refining a rendered chain
 
-**H3 Join Chain** reads saved segments `first_segment`..`last_segment` of one continuing chain from `output/h3_sequences/<name>` and joins them into a single latent, keeping each carried stretch once (`0` joins through the last saved segment). Noise it with a sampler `denoise` below 1 and sample it through H3 Context Windows. A chain that crosses a cut, or a segment that dropped frames, is refused. The refined latent is **not yet saved back as segments**.
+**H3 Join Chain** reads saved segments `first_segment`..`last_segment` of one continuing chain from `output/h3_sequences/<name>` and joins them into a single latent, keeping each carried stretch once (`0` joins through the last saved segment). In the default `full_chain` mode, noise it with a sampler `denoise` below 1 and sample it through H3 Context Windows; or switch `refine_mode` to `seams_only` to attach a surgical raised-cosine partial `noise_mask` across segment boundaries only while freezing outer anchors of at least 5 tokens. A chain that crosses a cut, or a segment that dropped frames, is refused. The refined latent is **not yet saved back as segments**.
+
+| Input | Meaning |
+| --- | --- |
+| `refine_mode` | `full_chain` (default: unmasked joined latent) or `seams_only` (surgical raised-cosine partial `noise_mask` unlocking only segment seams while freezing outer `>= 5`-token anchors). |
+| `seam_denoise` | Peak partial denoise strength at segment seams in `seams_only` mode (`0.05`–`1.0`, default `0.35`). |
+| `seam_window_frames` | H3-phase-aligned seam window span in frames (`39` = 12 tokens, or `56` = 17 tokens default). |
+| `refine_audio` | Include a matching 40 Hz raised-cosine audio seam mask in `seams_only` mode (default `true`). |
 
 ## What was measured
 
