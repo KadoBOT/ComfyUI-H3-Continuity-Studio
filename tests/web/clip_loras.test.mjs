@@ -1498,7 +1498,29 @@ test('describeContinuityLoraBadge and listContinuityLoraSummaries downgrade bund
   assert.equal(legacyBadge.tone, 'verified');
   assert.equal(legacyBadge.label, 'Verified · Router');
 
-  // Bundled weight not installed in models/loras/ still reports Bundled · Not in models/loras.
+  // Bundled weight itself is unverified: do not instruct the user to re-copy an unverified file from h3_continuity/weights/.
+  const bothUnverified = {
+    ...baseBundled,
+    sha256_verified: false,
+    installed_in_loras: true,
+    installed_sha256_verified: false,
+  };
+  const bothUnverifiedBadge = describeContinuityLoraBadge(bothUnverified);
+  assert.equal(bothUnverifiedBadge.tone, 'warn');
+  assert.equal(bothUnverifiedBadge.label, 'Unverified · Router');
+  assert.doesNotMatch(bothUnverifiedBadge.title, /re-copied from h3_continuity\/weights\//i);
+
+  const bothUnverifiedSummaries = listContinuityLoraSummaries([bothUnverified], {
+    installedLoras: new Set([SEAM_LORA_FILENAME]),
+    choicesLoaded: true,
+  });
+  assert.equal(bothUnverifiedSummaries.length, 1);
+  assert.equal(bothUnverifiedSummaries[0].tone, 'warn');
+  assert.equal(bothUnverifiedSummaries[0].label, 'Seam LoRA: Unverified · Router');
+  assert.doesNotMatch(bothUnverifiedSummaries[0].setupNotice, /re-copied from h3_continuity\/weights\//i);
+
+  // Bundled weight not installed in models/loras/ still reports Bundled · Not in models/loras
+  // and aligns summary.isMissingFromLoras even before choicesLoaded is true.
   const notInstalled = {
     ...baseBundled,
     installed_in_loras: false,
@@ -1507,4 +1529,13 @@ test('describeContinuityLoraBadge and listContinuityLoraSummaries downgrade bund
   const notInstalledBadge = describeContinuityLoraBadge(notInstalled);
   assert.equal(notInstalledBadge.tone, 'warn');
   assert.equal(notInstalledBadge.label, 'Bundled · Not in models/loras');
+
+  const notInstalledSummaries = listContinuityLoraSummaries([notInstalled], {
+    installedLoras: null,
+    choicesLoaded: false,
+  });
+  assert.equal(notInstalledSummaries.length, 1);
+  assert.equal(notInstalledSummaries[0].isMissingFromLoras, true);
+  assert.equal(notInstalledSummaries[0].label, 'Seam LoRA: Bundled · Not in models/loras');
+  assert.match(notInstalledSummaries[0].setupNotice, /not in models\/loras\//i);
 });

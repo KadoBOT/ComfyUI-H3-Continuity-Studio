@@ -2,7 +2,7 @@
 // H3C_ClipLoraRouter status banner for single-clip and bulk inspectors.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { listContinuityLoraSummaries } from './h3c_continuity_weights.mjs?v=2da171ed2a16';
+import { listContinuityLoraSummaries } from './h3c_continuity_weights.mjs?v=d2fae1becac1';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);

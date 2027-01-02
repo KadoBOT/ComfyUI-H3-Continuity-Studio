@@ -154,7 +154,7 @@ export function describeContinuityLoraBadge(weight, { isMissingFromLoras = false
     };
   }
   if (weight.available) {
-    if (isBundledDitLora && weight.installed_sha256_verified === false) {
+    if (isBundledDitLora && weight.sha256_verified && weight.installed_sha256_verified === false) {
       return {
         tone: 'warn',
         label: `Unverified · ${compatSuffix}`,
@@ -285,7 +285,7 @@ function describeSetupNotice(item, { isMissingFromLoras = false, recipe = '' } =
     return 'Locally installed in models/loras/. Ready to attach as a per-clip LoRA override.';
   }
   if (item?.available) {
-    if (isBundledDitLora && item?.installed_sha256_verified === false) {
+    if (isBundledDitLora && item?.sha256_verified && item?.installed_sha256_verified === false) {
       return 'Copy in models/loras/ failed SHA-256 verification against manifest.json and must be re-copied from h3_continuity/weights/.';
     }
     return 'Installed in models/loras/ but not SHA-256 verified against manifest.json.';
@@ -310,14 +310,17 @@ export function listContinuityLoraSummaries(weights, {
 
   return ordered.map((item) => {
     const isAdapter = item.kind === 'seam_adapter';
+    const storage = item.storage || 'bundled';
+    const isBundledDitLora = storage === 'bundled' && item.kind === 'dit_lora';
     const installedName = !isAdapter ? findInstalledLoraName(installedLoras, item.filename) : null;
     const inModelsLoras = Boolean(installedName);
-    const isMissingFromLoras = Boolean(!isAdapter && choicesLoaded && !inModelsLoras);
+    const isMissingFromLoras = Boolean(
+      !isAdapter && ((choicesLoaded && !inModelsLoras) || (isBundledDitLora && item.installed_in_loras === false)),
+    );
     const badge = isAdapter
       ? describeSeamAdapterBadge(item)
       : describeContinuityLoraBadge(item, { isMissingFromLoras });
     const shortName = FRIENDLY_NAMES[item.filename] ?? FRIENDLY_NAMES[basenameOf(item.filename)] ?? item.filename;
-    const storage = item.storage || 'bundled';
     const recipe = resolveWeightRecipe(item);
     const recipeCommand = recipe ? `python -m tools.training train --config ${recipe}` : '';
     const sourcePath = storage === 'bundled'
