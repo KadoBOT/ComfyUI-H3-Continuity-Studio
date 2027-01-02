@@ -986,20 +986,27 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
             img_b[:12] = 0.85
             media.write_segment_video(os.path.join(tmp, "b.mp4"), img_b, fps=24, crf=10)
 
-            def _make_parsed(trim_in_b):
-                raw = {
-                    "version": 1,
-                    "requires": [track_output.tracks.FEATURE, cut_transitions.FEATURE],
-                    "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
-                    "boxes": [
+            def _make_parsed(with_handles):
+                if with_handles:
+                    boxes = [
+                        {"id": "A", "track": "v1", "start": 0, "frames": 24, "exact": True, "cut": True, "trim_out": 12, "prompt": "Shot A"},
+                        {"id": "B", "track": "v1", "start": 12, "frames": 24, "exact": True, "cut": True, "trim_in": 12, "prompt": "Shot B"},
+                    ]
+                    reqs = [track_output.tracks.FEATURE, cut_transitions.FEATURE, "clip-edits-1"]
+                else:
+                    boxes = [
                         {"id": "A", "track": "v1", "start": 0, "frames": 12, "exact": True, "cut": True, "prompt": "Shot A"},
                         {"id": "B", "track": "v1", "start": 12, "frames": 12, "exact": True, "cut": True, "prompt": "Shot B"},
-                    ],
+                    ]
+                    reqs = [track_output.tracks.FEATURE, cut_transitions.FEATURE]
+                raw = {
+                    "version": 1,
+                    "requires": reqs,
+                    "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+                    "boxes": boxes,
                     "cut_transitions": [{"before": "B", "type": "cross_dissolve", "frames": 8}],
                 }
-                parsed = _timeline_mod.parse(json.dumps(raw))
-                parsed.trim_in = [0, trim_in_b]
-                return parsed
+                return _timeline_mod.parse(json.dumps(raw))
 
             manifest = {
                 "segments": [
@@ -1022,9 +1029,8 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
                 ]
             }
 
-            # 1) With real trim handles (A has 12f post-roll at 0.85 red, B has 12f pre-roll at 0.85 green)
-            with mock.patch.object(track_output.stacks, "has_clip_edits", return_value=False):
-                rec_handles, note = track_output.build(tmp, "seq_handles", _make_parsed(12), manifest, 10, "full")
+            # 1) With real trim handles baked into clip stacks (no has_clip_edits mock needed)
+            rec_handles, note = track_output.build(tmp, "seq_handles", _make_parsed(True), manifest, 10, "full")
             self.assertIsNotNone(rec_handles, note)
             with av.open(os.path.join(tmp, rec_handles["file"])) as c:
                 frames_h = [
@@ -1032,9 +1038,9 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
                     for f in c.decode(video=0)
                 ]
             self.assertEqual(len(frames_h), 24)
-            # Frame 11 (last frame of A, blended with B pre-roll handle = 0.85 green vs frozen b_edge = 0.15 green)
+            # Frame 11 (last frame of A, blended with B pre-roll handle = 0.85 vs frozen b_edge = 0.15)
             self.assertGreater(float(frames_h[11][:, :, 1].mean()), 0.5)
-            # Frame 12 (first frame of B, blended with A post-roll handle = 0.85 red vs frozen a_edge = 0.15 red)
+            # Frame 12 (first frame of B, blended with A post-roll handle = 0.85 vs frozen a_edge = 0.15)
             self.assertGreater(float(frames_h[12][:, :, 0].mean()), 0.5)
 
             # 2) Zero-handle fallback (A and B have only 12 frames total, trim_in=0)
@@ -1060,7 +1066,7 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
                     },
                 ]
             }
-            rec_no, note_no = track_output.build(tmp, "seq_no_handles", _make_parsed(0), manifest_no, 10, "full")
+            rec_no, note_no = track_output.build(tmp, "seq_no_handles", _make_parsed(False), manifest_no, 10, "full")
             self.assertIsNotNone(rec_no, note_no)
             with av.open(os.path.join(tmp, rec_no["file"])) as c:
                 frames_no = [
@@ -1379,6 +1385,207 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
         self.assertLess(abs(float(out_silent_next[0, 49999])), 0.1)
         self.assertTrue(taper_ends)
         self.assertTrue(all(end == 50000 for end in taper_ends), f"unexpected taper ends: {taper_ends}")
+
+    def test_stack_baked_trim_handles_single_and_multitrack_jl_audio_and_patch_dissolve(self):
+        try:
+            import av
+            import numpy as np
+            import torch
+            from h3_continuity import media, nodes, stacks, store, timing, track_output
+        except ImportError:
+            self.skipTest("ComfyUI/torch/av runtime not installed")
+
+        # 1) Verify handle margin capping at MAX_AUDIO_RANGE_PAD and zeroing for freeze/retime.
+        self.assertEqual(
+            stacks._trim_handle_margins(200, 220, 400, freeze=None, retimed=False),
+            (cut_transitions.MAX_AUDIO_RANGE_PAD, cut_transitions.MAX_AUDIO_RANGE_PAD),
+        )
+        self.assertEqual(
+            stacks._trim_handle_margins(24, 48, 72, freeze={"source_frame": 0, "frames": 48}, retimed=False),
+            (0, 0),
+        )
+        self.assertEqual(
+            stacks._trim_handle_margins(24, 48, 72, freeze=None, retimed=True),
+            (0, 0),
+        )
+
+        sr = 24000
+        spf = timing.sample_at_frame(1, sr)
+        with tempfile.TemporaryDirectory() as tmp:
+            # Clip A (24f, trimmed to [0, 12)): visible 0..11 dark (0.15), tail handle 12..23 bright (0.85), audio 0.2
+            img_a = torch.full((24, 32, 32, 3), 0.15, dtype=torch.float32)
+            img_a[12:] = 0.85
+            media.write_segment_video(os.path.join(tmp, "seg_a.mp4"), img_a, fps=24, crf=10)
+            wave_a = torch.full((2, timing.sample_at_frame(24, sr)), 0.2, dtype=torch.float32)
+            entry_a = {
+                "index": 1,
+                "stem": "seg_a",
+                "frames": 24,
+                "context_frames": 0,
+                "played": 24,
+                "created": "2026-12-01T10:00:00",
+                "audio_sample_rate": sr,
+                "timeline": {"box": "A"},
+                "video": {"file": "seg_a.mp4", "fps": 24, "frames": 24},
+            }
+            store.save_segment(tmp, entry_a, torch.zeros(1, 1, 1, 1, 1), torch.zeros(1, 1, 1, 1), wave_a)
+
+            # Clip B (24f, trimmed to [12, 24)): base is dark (0.15), active patch covers [0, 14) with bright green (0.9)
+            # and regenerated audio (0.8) across the head handle so the transition must show patched pixels & audio.
+            img_b = torch.full((24, 32, 32, 3), 0.15, dtype=torch.float32)
+            media.write_segment_video(os.path.join(tmp, "seg_b.mp4"), img_b, fps=24, crf=10)
+            wave_b = torch.full((2, timing.sample_at_frame(24, sr)), 0.4, dtype=torch.float32)
+            entry_b = {
+                "index": 2,
+                "stem": "seg_b",
+                "frames": 24,
+                "context_frames": 0,
+                "played": 24,
+                "created": "2026-12-01T10:01:00",
+                "audio_sample_rate": sr,
+                "timeline": {"box": "B"},
+                "video": {"file": "seg_b.mp4", "fps": 24, "frames": 24},
+            }
+            store.save_segment(tmp, entry_b, torch.zeros(1, 1, 1, 1, 1), torch.zeros(1, 1, 1, 1), wave_b)
+
+            patch_img = torch.zeros((24, 32, 32, 3), dtype=torch.float32)
+            patch_img[:, :, :, 1] = 0.90  # bright green across handle + first visible frames
+            media.write_segment_video(os.path.join(tmp, "patch_p1.mp4"), patch_img, fps=24, crf=10)
+            patch_wave = torch.full((2, timing.sample_at_frame(24, sr)), 0.8, dtype=torch.float32)
+            patch_entry = {
+                "patch": "p1",
+                "stem": "patch_p1",
+                "frames": 24,
+                "context_frames": 0,
+                "played": 24,
+                "base_take": entry_b["created"],
+                "created": "2026-12-01T10:02:00",
+                "audio_sample_rate": sr,
+                "video": {"file": "patch_p1.mp4", "fps": 24, "frames": 24},
+            }
+            store.save_segment(tmp, patch_entry, torch.zeros(1, 1, 1, 1, 1), torch.zeros(1, 1, 1, 1), patch_wave)
+
+            raw_single = {
+                "version": 1,
+                "requires": [cut_transitions.FEATURE, "clip-edits-1"],
+                "boxes": [
+                    {"id": "A", "frames": 24, "exact": True, "cut": True, "trim_out": 12, "prompt": "Shot A"},
+                    {
+                        "id": "B",
+                        "frames": 24,
+                        "exact": True,
+                        "cut": True,
+                        "trim_in": 12,
+                        "prompt": "Shot B",
+                        "patches": [
+                            {
+                                "id": "p1",
+                                "kind": "ai_chunk",
+                                "in_frame": 0,
+                                "out_frame": 14,
+                                "audio_mode": "regenerate",
+                                "prompt": "Patched B",
+                            }
+                        ],
+                    },
+                ],
+                "cut_transitions": [
+                    {
+                        "before": "B",
+                        "type": "cross_dissolve",
+                        "frames": 8,
+                        "audio_offset": -6,
+                        "audio_crossfade": 4,
+                    }
+                ],
+            }
+            parsed_single = _timeline_mod.parse(json.dumps(raw_single))
+            manifest = {"segments": [entry_a, entry_b], "patches": [patch_entry]}
+
+            # Build stacks via substitute and verify handle metadata + visible played length.
+            view, _ = stacks.substitute(tmp, parsed_single, manifest, 2, crf=10)
+            st_a, st_b = view["segments"]
+            self.assertIn("stack", st_a)
+            self.assertIn("stack", st_b)
+            self.assertEqual(st_a["played"], 12)
+            self.assertEqual(st_a["trim_head_handle"], 0)
+            self.assertEqual(st_a["trim_tail_handle"], 12)
+            self.assertEqual(st_a["video"]["frames"], 24)
+            self.assertEqual(st_b["played"], 12)
+            self.assertEqual(st_b["trim_head_handle"], 12)
+            self.assertEqual(st_b["trim_tail_handle"], 0)
+            self.assertEqual(st_b["video"]["frames"], 24)
+
+            # Single-track ordered_parts + audio + video export
+            parts = nodes.ordered_parts(view, timeline=parsed_single)
+            self.assertEqual(parts[0][1], 0)
+            self.assertEqual(parts[0][2], 12)
+            self.assertEqual(parts[1][1], 12)
+            self.assertEqual(parts[1][2], 12)
+
+            gen_audio = nodes._generated_audio(tmp, parts, manifest=view, timeline=parsed_single)
+            self.assertIsNotNone(gen_audio)
+            out_wave, out_sr = gen_audio
+            self.assertEqual(out_sr, sr)
+            self.assertEqual(out_wave.shape[1], timing.sample_at_frame(24, sr))
+            # J-cut (-6f, crossfade 4f): cut shifts to frame 6; at frame 9 (3f before video cut), B's patched handle (0.8) plays!
+            self.assertAlmostEqual(float(out_wave[0, 9 * spf]), 0.8, delta=0.05)
+            # Early in A (frame 2), A's audio (0.2) plays cleanly.
+            self.assertAlmostEqual(float(out_wave[0, 2 * spf]), 0.2, delta=0.05)
+
+            # Single-track visual dissolve: frame 11 blends A (0.15) with B's patched pre-cut handle (green 0.90)
+            out_mp4 = os.path.join(tmp, "single_full.mp4")
+            media.build_full_video(
+                out_mp4,
+                nodes._video_windows(tmp, parts),
+                gen_audio,
+                10,
+                transitions=nodes._video_transitions(parts, parsed_single),
+            )
+            with av.open(out_mp4) as c:
+                single_frames = [
+                    f.to_ndarray(format="rgb24", src_colorspace="itu709").astype(np.float32) / 255.0
+                    for f in c.decode(video=0)
+                ]
+            self.assertEqual(len(single_frames), 24)
+            # Frame 11 blends A (0.15) with B's patched green handle (0.90 green, 0.0 red) -> green >> red
+            self.assertGreater(float(single_frames[11][:, :, 1].mean()), 0.45)
+            self.assertGreater(
+                float(single_frames[11][:, :, 1].mean()) - float(single_frames[11][:, :, 0].mean()),
+                0.25,
+            )
+            # Frame 12 blends A's post-cut handle (0.85 red/blue) with B's patched frame 12 (0.90 green)
+            self.assertGreater(float(single_frames[12][:, :, 0].mean()), 0.35)
+
+            # Multi-track export with same trimmed stacked clips & J-cut audio
+            raw_mt = {
+                "version": 1,
+                "requires": [track_output.tracks.FEATURE, cut_transitions.FEATURE, "clip-edits-1"],
+                "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+                "boxes": [
+                    {**raw_single["boxes"][0], "track": "v1", "start": 0},
+                    {**raw_single["boxes"][1], "track": "v1", "start": 12},
+                ],
+                "cut_transitions": raw_single["cut_transitions"],
+            }
+            parsed_mt = _timeline_mod.parse(json.dumps(raw_mt))
+            rec_mt, note_mt = track_output.build(tmp, "mt_patched", parsed_mt, manifest, 10, "full")
+            self.assertIsNotNone(rec_mt, note_mt)
+            with av.open(os.path.join(tmp, rec_mt["file"])) as c:
+                mt_frames = [
+                    f.to_ndarray(format="rgb24", src_colorspace="itu709").astype(np.float32) / 255.0
+                    for f in c.decode(video=0)
+                ]
+            self.assertEqual(len(mt_frames), 24)
+            self.assertGreater(float(mt_frames[11][:, :, 1].mean()), 0.45)
+            self.assertGreater(float(mt_frames[12][:, :, 0].mean()), 0.35)
+
+            # Legacy stack entry without trim_head_handle / trim_tail_handle defaults cleanly to 0
+            legacy_stack = {"index": 2, "stack": "B", "played": 12, "frames": 12, "context_frames": 0, "timeline": {"box": "B"}}
+            self.assertEqual(track_output._trim_offset(parsed_mt, {"B": legacy_stack}, "B"), 0)
+            legacy_parts = nodes.ordered_parts({"segments": [st_a, legacy_stack]}, timeline=parsed_single)
+            self.assertEqual(legacy_parts[1][1], 0)
+            self.assertEqual(legacy_parts[1][2], 12)
 
 
 if __name__ == "__main__":

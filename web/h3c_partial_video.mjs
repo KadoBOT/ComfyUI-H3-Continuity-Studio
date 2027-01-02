@@ -1,5 +1,5 @@
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { isLoopTrimActive, totalFrames, FPS } from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
+import { isLoopTrimActive, totalFrames, FPS } from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 // The video the Studio plays and downloads as the full video: the assembled full video; or, while a Timeline that
 // splits a video across clips still has clips to render, the partial video (rendered clips, the source for the rest);
 // or else the video so far (the clips rendered from the first one on, with the soundtrack), so timing can be checked
@@ -178,16 +178,17 @@ export function applyVideoPitchPreserve(video, preserve = true) {
 // Map a clip-local timeline frame offset to a source frame index, matching retimedFrames and SequencePlayer bounds.
 export function timelineOffsetToSourceFrame(
   offsetFrames,
-  { trimIn = 0, trimOut = null, speed = 1, reverse = false, stacked = false, fps = FPS } = {},
+  { trimIn = 0, trimOut = null, speed = 1, reverse = false, stacked = false, headHandle = 0, fps = FPS } = {},
 ) {
   void fps;
   const offset = Math.max(0, Math.round(Number(offsetFrames) || 0));
   if (stacked) {
+    const head = Number.isFinite(headHandle) && headHandle > 0 ? Math.trunc(headHandle) : 0;
     if (Number.isFinite(trimOut) && trimOut > 0) {
-      const maxStacked = Math.max(0, Math.trunc(trimOut) - 1);
-      return Math.max(0, Math.min(maxStacked, offset));
+      const maxStacked = Math.max(head, head + Math.trunc(trimOut) - 1);
+      return Math.max(head, Math.min(maxStacked, head + offset));
     }
-    return offset;
+    return head + offset;
   }
   const tIn = Number.isFinite(trimIn) && trimIn > 0 ? Math.trunc(trimIn) : 0;
   const hasTrimOut = Number.isFinite(trimOut) && trimOut >= tIn;
@@ -210,7 +211,7 @@ export function timelineOffsetToSourceFrame(
 // Map a clip video's playback seconds to its Timeline frame, honoring trimIn/trimOut, speed, reverse, and stacked baking.
 export function sourceSecondsToTimelineFrame(
   seconds,
-  { startFrame = 0, visibleCount = null, trimIn = 0, trimOut = null, speed = 1, reverse = false, stacked = false, fps = FPS } = {},
+  { startFrame = 0, visibleCount = null, trimIn = 0, trimOut = null, speed = 1, reverse = false, stacked = false, headHandle = 0, fps = FPS } = {},
 ) {
   const sec = Number(seconds) || 0;
   const rateFps = (Number.isFinite(fps) && fps > 0) ? fps : FPS;
@@ -218,7 +219,8 @@ export function sourceSecondsToTimelineFrame(
   const maxVis = hasVisible ? Math.max(0, visibleCount) : null;
   let local;
   if (stacked) {
-    local = Math.max(0, sec * rateFps);
+    const head = Number.isFinite(headHandle) && headHandle > 0 ? headHandle : 0;
+    local = Math.max(0, sec * rateFps - head);
   } else {
     const tIn = Number.isFinite(trimIn) && trimIn > 0 ? trimIn : 0;
     const spd = (typeof speed === 'number' && Number.isFinite(speed) && speed > 0) ? speed : 1;
@@ -241,7 +243,7 @@ export function takeTimelineFrame(
   visibleCount,
   trimIn,
   seconds,
-  { trimmed = false, fps = 24, speed = 1, reverse = false, trimOut = null } = {},
+  { trimmed = false, fps = 24, speed = 1, reverse = false, trimOut = null, headHandle = 0 } = {},
 ) {
   return sourceSecondsToTimelineFrame(seconds, {
     startFrame,
@@ -251,6 +253,7 @@ export function takeTimelineFrame(
     speed,
     reverse,
     stacked: trimmed,
+    headHandle,
     fps,
   });
 }
@@ -261,13 +264,16 @@ export function takeVideoSeconds(
   visibleCount,
   trimIn,
   frame,
-  { trimmed = false, fps = 24, speed = 1, reverse = false, trimOut = null } = {},
+  { trimmed = false, fps = 24, speed = 1, reverse = false, trimOut = null, headHandle = 0 } = {},
 ) {
   const count = Math.max(0, visibleCount);
   if (!Number.isFinite(frame) || frame < startFrame || frame >= startFrame + count) return null;
   const rateFps = (Number.isFinite(fps) && fps > 0) ? fps : FPS;
   const visOffset = frame - startFrame;
-  if (trimmed) return visOffset / rateFps;
+  if (trimmed) {
+    const head = Number.isFinite(headHandle) && headHandle > 0 ? headHandle : 0;
+    return (head + visOffset) / rateFps;
+  }
   const tIn = Number.isFinite(trimIn) && trimIn > 0 ? trimIn : 0;
   const spd = (typeof speed === 'number' && Number.isFinite(speed) && speed > 0) ? speed : 1;
   if (reverse) {

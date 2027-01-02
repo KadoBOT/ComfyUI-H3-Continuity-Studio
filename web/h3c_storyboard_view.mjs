@@ -5,22 +5,22 @@
 // Add/Duplicate/Delete actions, inline <video> preview, and Studio Inspector sync.
 // Zero-dependency ES module safe in browsers and Node fake_dom tests.
 
-import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
+import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import * as videoLayers from './h3c_layers.mjs?v=8d1c68c06a4e';
+import * as videoLayers from './h3c_layers.mjs?v=8c63eb7e0297';
 import {
   buildContinuitySheetModel,
   sanitizeReportImageSrc,
-} from './h3c_continuity_sheet.mjs?v=99e424d01cdc';
+} from './h3c_continuity_sheet.mjs?v=6ce0f15c2718';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
-} from './h3c_partial_video.mjs?v=8c0be844114d';
+} from './h3c_partial_video.mjs?v=5443fe82f2be';
 import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=57ebc74834cd';
-import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=73cb34618744';
-import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=ad345a72e415';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=d5e69b8d461f';
+import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=748f2daad644';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 
@@ -783,12 +783,19 @@ export function injectStoryboardStyle() {
  * Resolves the playable video mediaFile object for a box (prefers stacked render if present).
  */
 export function resolveCardVideoFile(editor, box) {
-  if (!editor || !box) return { file: null, isStacked: false };
+  if (!editor || !box) return { file: null, isStacked: false, headHandleFrames: 0, tailHandleFrames: 0 };
   const status = editor.statusOf?.(box) ?? null;
   const stackedFile = status?.stack?.file ?? null;
-  if (stackedFile) return { file: stackedFile, isStacked: true };
+  if (stackedFile) {
+    return {
+      file: stackedFile,
+      isStacked: true,
+      headHandleFrames: Math.max(0, Math.trunc(Number(status?.stack?.head_handle_frames) || 0)),
+      tailHandleFrames: Math.max(0, Math.trunc(Number(status?.stack?.tail_handle_frames) || 0)),
+    };
+  }
   const videoFile = status?.video?.file ?? null;
-  return { file: videoFile, isStacked: false };
+  return { file: videoFile, isStacked: false, headHandleFrames: 0, tailHandleFrames: 0 };
 }
 
 /**
@@ -1104,7 +1111,12 @@ export class StoryboardView {
 
     this.stopInlineVideo();
     this._clearVideoError(stageEl);
-    const { file: videoFile, isStacked } = resolveCardVideoFile(editor, box);
+    const {
+      file: videoFile,
+      isStacked,
+      headHandleFrames = 0,
+      tailHandleFrames = 0,
+    } = resolveCardVideoFile(editor, box);
     if (!videoFile || typeof editor.host?.viewUrl !== 'function') return false;
 
     const renderedTotal = model.renderedFrames(editor.state, clip.index);
@@ -1114,9 +1126,11 @@ export class StoryboardView {
     const isReversed = isStacked ? false : model.clipReverse(box);
     const pitchPreserve = (isStacked || box.freeze) ? true : model.clipAudioPitchPreserve(box);
     const visibleCount = Math.max(1, model.visibleFrames(editor.state, clip.index));
-    const trimInSec = isStacked ? 0 : trimIn / model.FPS;
-    const trimOutSec = isStacked ? visibleCount / model.FPS : trimOut / model.FPS;
-    const isTrimmed = !isStacked && (trimIn > 0 || trimOut < renderedTotal);
+    const trimInSec = isStacked ? headHandleFrames / model.FPS : trimIn / model.FPS;
+    const trimOutSec = isStacked ? (headHandleFrames + visibleCount) / model.FPS : trimOut / model.FPS;
+    const isTrimmed = isStacked
+      ? (headHandleFrames > 0 || tailHandleFrames > 0)
+      : (trimIn > 0 || trimOut < renderedTotal);
 
     const vid = el('video', 'h3csb-inline-video');
     vid.src = editor.host.viewUrl(videoFile);

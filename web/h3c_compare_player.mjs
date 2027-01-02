@@ -6,9 +6,9 @@ import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { seedValue } from './h3c_project.mjs?v=13b1a5354f5a';
-import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
+import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=8c0be844114d';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=5443fe82f2be';
 import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
 import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 
@@ -677,6 +677,8 @@ function extractStatusMedia(entry, { preferStack = true } = {}) {
       stacked: true,
       fps: Number(entry.stack?.fps || entry.video?.fps) || model.FPS,
       frames: Number(entry.stack?.frames) || 0,
+      headHandleFrames: Math.max(0, Math.trunc(Number(entry.stack?.head_handle_frames) || 0)),
+      tailHandleFrames: Math.max(0, Math.trunc(Number(entry.stack?.tail_handle_frames) || 0)),
     };
   }
   if (videoFile) {
@@ -685,6 +687,8 @@ function extractStatusMedia(entry, { preferStack = true } = {}) {
       stacked: false,
       fps: Number(entry.video?.fps) || model.FPS,
       frames: Number(entry.video?.frames) || 0,
+      headHandleFrames: 0,
+      tailHandleFrames: 0,
     };
   }
   if (stackFile) {
@@ -693,6 +697,8 @@ function extractStatusMedia(entry, { preferStack = true } = {}) {
       stacked: true,
       fps: Number(entry.stack?.fps) || model.FPS,
       frames: Number(entry.stack?.frames) || 0,
+      headHandleFrames: Math.max(0, Math.trunc(Number(entry.stack?.head_handle_frames) || 0)),
+      tailHandleFrames: Math.max(0, Math.trunc(Number(entry.stack?.tail_handle_frames) || 0)),
     };
   }
   return null;
@@ -831,9 +837,16 @@ export function resolvePrecedingLeadIn(editor, sectionOrTarget, { leadInSec = DE
   let endSec;
   let durationSec;
   if (stacked) {
-    const endFrames = prevMedia.frames > 0 ? prevMedia.frames : visible;
-    endSec = Math.max(0, endFrames / fps);
-    startSec = Math.max(0, endSec - windowSec);
+    const headHandle = Math.max(0, Math.trunc(Number(prevMedia.headHandleFrames) || 0));
+    const tailHandle = Math.max(0, Math.trunc(Number(prevMedia.tailHandleFrames) || 0));
+    const minSec = headHandle / model.FPS;
+    const hasHandles = headHandle > 0 || tailHandle > 0;
+    const endFrames = (hasHandles || visible > 0)
+      ? (headHandle + visible)
+      : (prevMedia.frames > 0 ? prevMedia.frames : visible);
+    const endFps = (hasHandles || visible > 0) ? model.FPS : fps;
+    endSec = Math.max(minSec, endFrames / endFps);
+    startSec = Math.max(minSec, endSec - windowSec);
     durationSec = Math.max(0, endSec - startSec);
   } else {
     const minSec = Math.max(0, trimIn / fps);

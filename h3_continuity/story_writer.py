@@ -5351,7 +5351,8 @@ def _resolve_clip_active_display_media(
 
     if stack_entry is not None:
         vis = max(1, int(stack_entry.get("played") or stack_entry.get("frames") or max(1, trim_end - trim_in)))
-        cm = _build_chunk_media_spec(seq_name, seq_folder, (seq_folder, stack_entry), 0, vis)
+        head_h = stacks.head_handle_frames(stack_entry)
+        cm = _build_chunk_media_spec(seq_name, seq_folder, (seq_folder, stack_entry), head_h, head_h + vis)
         if cm is not None:
             return cm, trim_in, trim_end, trim_in
 
@@ -5714,7 +5715,8 @@ def _extract_bridge_edge_keyframes(
                 video_path = cand
                 fps = float(stack_entry["video"].get("fps") or FPS)
                 vis = int(stack_entry.get("played") or stack_entry.get("frames") or max(1, trim_end - trim_in))
-                range_start, range_end = 0, max(1, vis)
+                head_h = stacks.head_handle_frames(stack_entry)
+                range_start, range_end = head_h, head_h + max(1, vis)
                 used_stack = True
                 source_note = "composited stack"
 

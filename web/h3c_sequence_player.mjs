@@ -9,14 +9,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=8c0be844114d';
+} from './h3c_timeline_model.mjs?v=8c63eb7e0297';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=5443fe82f2be';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
 import {icon} from './h3c_icons.mjs?v=614983894ecd';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=431cf443e4cd';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=d7627579d6ab';
 import {
   VIEWER_ZOOM_MIN,
   VIEWER_ZOOM_MAX,
@@ -1263,11 +1263,18 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
       const rev = !box.freeze && box.reverse === true;
       const pitchPreserve = (!stacked && !box.freeze) ? clipAudioPitchPreserve(box) : true;
       const spanOffset = piece.start - placement.start;
+      const hasStackTailHandle = stacked && statusEntry?.stack?.tail_handle_frames != null;
+      const stackHeadHandle = stacked
+        ? Math.max(0, Math.trunc(Number(statusEntry?.stack?.head_handle_frames) || 0))
+        : 0;
+      const stackTailHandle = hasStackTailHandle
+        ? Math.max(0, Math.trunc(Number(statusEntry.stack.tail_handle_frames) || 0))
+        : 0;
       let srcStart;
       let srcEnd;
       if (stacked) {
-        srcStart = spanOffset;
-        srcEnd = spanOffset + frames;
+        srcStart = stackHeadHandle + spanOffset;
+        srcEnd = srcStart + frames;
       } else if (spd !== 1.0 || rev) {
         const scaledOffset = spd === 1.0 ? spanOffset : Math.floor(spanOffset * spd + 0.5);
         const scaledDur = spd === 1.0 ? frames : Math.max(1, Math.floor(frames * spd + 0.5));
@@ -1285,8 +1292,11 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
       const statusFrames = stacked
         ? (Number(statusEntry?.stack?.frames) || 0)
         : (Number(statusEntry?.video?.frames) || 0);
+      const clipVisible = Math.max(frames, (placement.end ?? (piece.start + frames)) - (placement.start ?? piece.start));
       const totalSourceFrames = stacked
-        ? Math.max(srcEnd, statusFrames)
+        ? (hasStackTailHandle
+          ? Math.max(srcEnd, stackHeadHandle + clipVisible + stackTailHandle)
+          : Math.max(srcEnd, statusFrames))
         : Math.max(rendered, srcEnd, statusFrames);
       const effRate = !stacked ? spd : 1.0;
       const headHandleFrames = rev ? 0 : Math.max(0, Math.round(srcStart / effRate));
