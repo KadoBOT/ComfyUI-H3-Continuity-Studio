@@ -23,6 +23,7 @@ except ImportError:
     def video_stream_color_space(*_args, **_kwargs):
         return None
 
+from . import store
 from .timing import AUDIO_TICKS_PER_SECOND, audio_tail_start, sample_at_frame, ticks_for_frames
 from .delivery import (
     AUDIO_FORMATS,
@@ -341,27 +342,12 @@ def carried_local_sample(prev_entry, prev_end_sample, entry, first, sample_rate)
     context = int(entry.get("context_frames") or 0)
     if context <= 0:
         return None
-    if prev_entry.get("stack"):
-        if prev_entry.get("audio_base_created") and prev_entry.get("audio_base_frames"):
-            prev_created = prev_entry["audio_base_created"]
-            source_frames = int(prev_entry["audio_base_frames"])
-            prev_offset_frames = prev_entry.get("audio_base_offset_frames")
-        elif prev_entry.get("audio_tail_intact") is False:
-            return None
-        elif prev_entry.get("base_created") and prev_entry.get("base_frames"):
-            prev_created = prev_entry["base_created"]
-            source_frames = int(prev_entry["base_frames"])
-            prev_offset_frames = prev_entry.get("base_offset_frames")
-        else:
-            return None
-    else:
-        prev_created = prev_entry.get("created")
-        source_frames = int(prev_entry.get("frames") or 0)
-        prev_offset_frames = None
-    if source_frames < context:
-        return None
     entry_carried_from = entry.get("audio_carried_from") or entry.get("carried_from")
-    if entry_carried_from and prev_created and entry_carried_from != prev_created:
+    resolved_audio = store.resolve_audio_lineage(prev_entry, entry_carried_from)
+    if resolved_audio is None:
+        return None
+    source_frames, prev_offset_frames = resolved_audio
+    if source_frames < context:
         return None
     audio_pin = entry.get("audio_pin") or {}
     target_start = int(audio_pin.get("start_tick") or 0)
@@ -378,7 +364,7 @@ def carried_local_sample(prev_entry, prev_end_sample, entry, first, sample_rate)
     else:
         source_start = expected_source_start
     effective_end_sample = int(prev_end_sample)
-    if prev_entry.get("stack") and prev_offset_frames:
+    if prev_offset_frames:
         effective_end_sample += sample_at_frame(int(prev_offset_frames), sample_rate)
     return max(0, effective_end_sample - round(source_start * sample_rate / AUDIO_TICKS_PER_SECOND)
                + round(target_start * sample_rate / AUDIO_TICKS_PER_SECOND))
@@ -388,9 +374,10 @@ def continuation_seam_eligible(prev_entry, entry):
     """True when `entry`'s incoming overlap sidecar is lineage-valid and untrimmed for blending after `prev_entry`.
 
     Enforces the same predecessor lineage rule as `carried_local_sample`: a stack predecessor must have
-    `base_created` (tail intact), otherwise `created` is used, and any recorded `carried_from` on `entry` must match.
-    Legacy entries without `carried_from` remain eligible when structural checks pass. Rejects positive
-    `trim_start_frames`, since dropped opening frames break temporal adjacency with the predecessor tail.
+    `base_created` (tail intact), otherwise `created` (or recorded video `lineage_aliases`) is used, and any
+    recorded `carried_from` on `entry` must match. Legacy entries without `carried_from` remain eligible when
+    structural checks pass. Rejects positive `trim_start_frames`, since dropped opening frames break temporal
+    adjacency with the predecessor tail.
     """
     if not prev_entry or not entry:
         return False
@@ -398,14 +385,10 @@ def continuation_seam_eligible(prev_entry, entry):
         return False
     if int(entry.get("trim_start_frames") or 0) > 0:
         return False
-    if prev_entry.get("stack"):
-        prev_created = prev_entry.get("base_created")
-        if not prev_created:
-            return False
-    else:
-        prev_created = prev_entry.get("created")
+    if prev_entry.get("stack") and not prev_entry.get("base_created"):
+        return False
     carried_from = entry.get("carried_from")
-    if carried_from and carried_from != prev_created:
+    if carried_from and not store.matches_lineage(prev_entry, carried_from):
         return False
     return True
 

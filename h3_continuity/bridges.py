@@ -67,6 +67,7 @@ class State:
     edited_edges: bool = False
     edge_stale: bool = False
     dialogue_warnings: list = field(default_factory=list)
+    rendered: bool = False
 
 
 def canon_floor(frames):
@@ -1172,8 +1173,38 @@ def states(folder, timeline, manifest, done, known, *, pin_target_audio=False, t
             waiting.append(prev_idx + 1)
         if after_pair is None:
             waiting.append(index + 1)
+        endpoint_disabled = rules.clip_disabled(timeline, index) or (
+            prev_idx is not None and rules.clip_disabled(timeline, prev_idx)
+        )
         if trouble:
             found.append(State(bridge, index, "problem", trouble, entry, edited_edges=edited, dialogue_warnings=warns))
+        elif endpoint_disabled:
+            is_rendered = False
+            edge_stale = False
+            if not waiting and entry:
+                before_dir, before_entry = before_pair
+                after_dir, after_entry = after_pair
+                wanted = key(
+                    timeline, bridge, known, folder=folder, manifest=manifest,
+                    pin_target_audio=pin_target_audio, take_index=take_index,
+                )
+                why = reason(
+                    folder, entry, wanted, before_entry, after_entry,
+                    before_dir=before_dir, after_dir=after_dir,
+                    timeline=timeline, manifest=manifest,
+                    before_index=prev_idx, after_index=index,
+                    bridge=bridge,
+                    take_index=take_index,
+                )
+                is_rendered = not why
+                edge_stale = bool(why and "edge changed" in why)
+            note = (
+                f"Adjacent clip is disabled (render {' and '.join(f'box {n}' for n in waiting)} first)."
+                if waiting
+                else "Adjacent clip is disabled."
+            )
+            found.append(State(bridge, index, "disabled", note, entry, edited_edges=edited, edge_stale=edge_stale,
+                               dialogue_warnings=warns, rendered=is_rendered))
         elif waiting:
             found.append(State(bridge, index, "waiting",
                                f"render {' and '.join(f'box {n}' for n in waiting)} first", entry,
@@ -1196,11 +1227,12 @@ def states(folder, timeline, manifest, done, known, *, pin_target_audio=False, t
             edge_stale = bool(entry and why and "edge changed" in why)
             found.append(State(bridge, index, "done" if entry and not why else "pending", why, entry,
                                edited_edges=edited, edge_stale=edge_stale, dialogue_warnings=warns))
+    required = rules.required_box_indices(timeline, manifest=manifest)
     ready = {
-        i for i in range(len(timeline.boxes))
+        i for i in required
         if i in done or _resolve_side(folder, timeline, manifest, i, take_index=take_index) is not None
     }
-    if len(ready) == len(timeline.boxes):
+    if required and len(ready) == len(required):
         upcoming = next(
             (state for state in found if state.status == "pending" and state.bridge.get("bypass") is not True),
             None,
