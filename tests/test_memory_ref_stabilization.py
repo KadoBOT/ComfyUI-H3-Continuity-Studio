@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import os
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -25,12 +27,20 @@ except ImportError:
 def _has_real_module(name: str) -> bool:
     mod = sys.modules.get(name)
     if mod is not None:
-        return getattr(mod, "__file__", None) is not None
+        if getattr(mod, "__file__", None) is not None:
+            return True
+        paths = getattr(mod, "__path__", None) or ()
+        return any(isinstance(p, (str, os.PathLike)) and os.path.isdir(p) for p in paths)
     try:
         spec = importlib.util.find_spec(name)
-        return spec is not None and spec.origin is not None
     except (ValueError, ImportError):
         return False
+    if spec is None:
+        return False
+    if spec.origin is not None and spec.origin != "namespace":
+        return True
+    locs = spec.submodule_search_locations or ()
+    return any(isinstance(p, (str, os.PathLike)) and os.path.isdir(p) for p in locs)
 
 
 def _install_comfy_stubs(testcase: unittest.TestCase) -> None:
@@ -38,8 +48,18 @@ def _install_comfy_stubs(testcase: unittest.TestCase) -> None:
     needed = ("folder_paths", "comfy_api", "comfy_execution", "comfy_extras", "comfy", "comfy.model_base", "comfy.utils")
     if all(_has_real_module(m) for m in needed):
         return
+    if os.environ.get("COMFY_ROOT"):
+        from tests.continuity_support import enable_comfy_cpu
+
+        enable_comfy_cpu()
+        if all(_has_real_module(m) for m in needed):
+            return
 
     saved: dict[str, types.ModuleType | None] = {}
+    preexisting_h3 = {
+        name for name in sys.modules
+        if name == "h3_continuity" or name.startswith("h3_continuity.")
+    }
 
     def _register(name: str, mod: types.ModuleType, *, is_package: bool = False) -> types.ModuleType:
         if name not in saved:
@@ -57,6 +77,14 @@ def _install_comfy_stubs(testcase: unittest.TestCase) -> None:
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = prev
+        for name in list(sys.modules):
+            if (name == "h3_continuity" or name.startswith("h3_continuity.")) and name not in preexisting_h3:
+                popped = sys.modules.pop(name, None)
+                parent_name, sep, attr = name.rpartition(".")
+                if sep and parent_name in preexisting_h3:
+                    parent_mod = sys.modules.get(parent_name)
+                    if parent_mod is not None and getattr(parent_mod, attr, None) is popped:
+                        delattr(parent_mod, attr)
 
     testcase.addCleanup(_cleanup)
 
@@ -602,6 +630,86 @@ class MemoryRefStabilizationTest(unittest.TestCase):
                 shift_same = (out_same - mem_vid_t).abs().mean().item()
                 self.assertGreater(shift_same, 0.0)
                 self.assertLess(shift_cut, shift_same)
+
+
+class ComfyStubHarnessTest(unittest.TestCase):
+    def test_has_real_module_accepts_pep420_namespace_package_and_rejects_empty_stub(self) -> None:
+        pkg_name = "_h3c_test_pep420_ns_pkg"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ns_dir = Path(tmpdir) / pkg_name
+            ns_dir.mkdir()
+            sys.path.insert(0, tmpdir)
+            try:
+                self.assertTrue(_has_real_module(pkg_name))
+                imported = __import__(pkg_name)
+                try:
+                    self.assertIsNone(getattr(imported, "__file__", None))
+                    self.assertTrue(_has_real_module(pkg_name))
+                finally:
+                    sys.modules.pop(pkg_name, None)
+            finally:
+                if tmpdir in sys.path:
+                    sys.path.remove(tmpdir)
+
+        stub_name = "_h3c_test_empty_stub_pkg"
+        stub = types.ModuleType(stub_name)
+        stub.__path__ = []  # type: ignore[attr-defined]
+        stub.__spec__ = importlib.machinery.ModuleSpec(stub_name, loader=None, is_package=True)
+        sys.modules[stub_name] = stub
+        try:
+            self.assertFalse(_has_real_module(stub_name))
+        finally:
+            sys.modules.pop(stub_name, None)
+
+    def test_cleanup_removes_newly_imported_h3_continuity_modules_without_touching_preexisting(self) -> None:
+        class _DummyCase(unittest.TestCase):
+            def runTest(self) -> None:
+                pass
+
+        dummy = _DummyCase()
+        fake_existing_name = "h3_continuity._test_preexisting_sentinel"
+        fake_new_name = "h3_continuity._test_newly_imported_sentinel"
+        existing_mod = types.ModuleType(fake_existing_name)
+        sys.modules[fake_existing_name] = existing_mod
+        try:
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("COMFY_ROOT", None)
+                with mock.patch(f"{__name__}._has_real_module", return_value=False):
+                    _install_comfy_stubs(dummy)
+            new_mod = types.ModuleType(fake_new_name)
+            sys.modules[fake_new_name] = new_mod
+            parent = sys.modules.get("h3_continuity")
+            if parent is not None:
+                setattr(parent, "_test_newly_imported_sentinel", new_mod)
+
+            dummy.doCleanups()
+
+            self.assertIn(fake_existing_name, sys.modules)
+            self.assertNotIn(fake_new_name, sys.modules)
+            if parent is not None:
+                self.assertFalse(hasattr(parent, "_test_newly_imported_sentinel"))
+        finally:
+            sys.modules.pop(fake_existing_name, None)
+            sys.modules.pop(fake_new_name, None)
+
+    def test_install_comfy_stubs_calls_enable_comfy_cpu_when_comfy_root_set(self) -> None:
+        class _DummyCase(unittest.TestCase):
+            def runTest(self) -> None:
+                pass
+
+        dummy = _DummyCase()
+        ready = False
+
+        def _fake_enable() -> None:
+            nonlocal ready
+            ready = True
+
+        with mock.patch.dict(os.environ, {"COMFY_ROOT": "/fake/comfy"}, clear=False):
+            with mock.patch("tests.continuity_support.enable_comfy_cpu", side_effect=_fake_enable) as enable_mock:
+                with mock.patch(f"{__name__}._has_real_module", side_effect=lambda _m: ready):
+                    _install_comfy_stubs(dummy)
+        enable_mock.assert_called_once()
+        self.assertEqual(len(dummy._cleanups), 0)
 
 
 if __name__ == "__main__":
