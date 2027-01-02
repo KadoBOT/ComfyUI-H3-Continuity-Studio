@@ -18,7 +18,7 @@ import {
   watchEvent,
 } from '../../web/h3c_render_watch.mjs';
 import { isolateVideoPrompt, videoOutputs } from '../../web/h3c_stills.mjs';
-import { Studio } from '../../web/h3c_studio.mjs?v=a08c83564916';
+import { Studio } from '../../web/h3c_studio.mjs?v=fdc9db5e7d27';
 
 function setupStudioDom() {
   installDom();
@@ -1249,7 +1249,7 @@ test('Studio activity bar wires structured single-clip render failure recovery a
   assert.equal(studio.jumpFailedNodeButton.hidden, true);
   host.focusWorkflowNode = savedFocus;
 
-  // 5) Batch recovery exclusivity hides all single-clip recovery buttons.
+  // 5) Failed server batch exposes unified failure recovery buttons while keeping single-clip Retry/Dismiss exclusive.
   currentBatch = {
     id: 'b-fail-2',
     state: 'failed',
@@ -1267,13 +1267,230 @@ test('Studio activity bar wires structured single-clip render failure recovery a
   });
   studio.refresh();
   assert.equal(studio.retryBatchButton.hidden, false);
-  assert.equal(studio.editFailedClipButton.hidden, true);
+  assert.equal(studio.editFailedClipButton.hidden, false);
   assert.equal(studio.checkFailedModelsButton.hidden, true);
   assert.equal(studio.jumpFailedNodeButton.hidden, true);
-  assert.equal(studio.copyFailureButton.hidden, true);
-  assert.equal(studio.failureDiagnosticsButton.hidden, true);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
   assert.equal(studio.retryClipButton.hidden, true);
   assert.equal(studio.dismissClipButton.hidden, true);
+
+  studio.close();
+});
+
+test('Studio activity bar unifies server batch failure recovery for paused OOM, missing-model, and failed batches', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  studio.refreshHistory = () => {};
+  studio.showStory = () => {};
+  studio.syncSaveStatus = () => {};
+  studio.refreshProjectTrigger = () => {};
+  studio.renderNavigation = () => {};
+  studio.refreshPlayer = () => {};
+  studio.giveBack = () => {};
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const { batchProgressText } = await import('../../web/h3c_batch_client.mjs');
+
+  let currentWatch = idleWatch();
+  let currentBatch = null;
+  const focusedNodes = [];
+  const recheckCalls = [];
+  const inspected = [];
+  const selectedIndices = [];
+  const toasts = [];
+
+  studio.inspect = (target) => { inspected.push(target); };
+  studio.showStatusToast = (msg) => { toasts.push(msg); };
+
+  const host = {
+    feedNote: null,
+    feedMessage: null,
+    watch: () => currentWatch,
+    batchState: () => currentBatch,
+    batchActive: () => false,
+    progress: () => batchProgressText(currentBatch, currentWatch, { titleOf: (id) => host.titleOf(id) }),
+    runningBox: () => null,
+    titleOf: (id) => (id === '42' ? 'KSamplerAdvanced' : id === '1' ? 'Load Diffusion Model' : ''),
+    nodeTypeOf: () => '',
+    history: { endGroup() {} },
+    modelPreflightState: () => null,
+    failedSingleClipBox: () => null,
+    focusWorkflowNode: (id) => { focusedNodes.push(id); return true; },
+    recheckModelPreflight: async (opts) => { recheckCalls.push(opts); return { ok: true }; },
+    editor: {
+      host: { projectAttached: false },
+      selected: 0,
+      state: { boxes: [{ id: 'clip-1' }, { id: 'clip-2' }, { id: 'clip-3' }, { id: 'clip-4' }, { id: 'clip-5' }] },
+      select: (idx) => { selectedIndices.push(idx); host.editor.selected = idx; },
+      box: () => ({ id: 'clip-1' }),
+      fullLink: { hidden: true, getAttribute: () => null },
+      fullDownloadLink: { download: '' },
+      partialVideo: null,
+      previewVideo: null,
+      status: null,
+    },
+  };
+  studio.host = host;
+
+  // 1) Paused CUDA OOM batch on Clip 3 shows OOM hint + batch controls + 4 recovery buttons.
+  currentBatch = {
+    id: 'batch-oom-1',
+    state: 'paused',
+    pause_reason: 'step_failed',
+    mode: 'steps',
+    total_steps: 5,
+    current_index: 2,
+    completed_steps: 2,
+    current_label: 'Clip 3',
+    current_step: { kind: 'box', id: 'clip-3', number: 3, box_id: null, box_number: null, label: 'Clip 3' },
+    error: {
+      code: 'execution_error',
+      node_id: '42',
+      node_type: 'KSamplerAdvanced',
+      step_index: 2,
+      message: 'CUDA out of memory. Tried to allocate 2.00 GiB',
+    },
+  };
+  studio.refresh();
+  assert.match(studio.progressEl.textContent, /CUDA out of memory/);
+  assert.match(studio.progressEl.textContent, /Lower resolution, clip length, or VRAM usage/i);
+  assert.match(studio.progressEl.textContent, /2\/5 done/);
+  assert.equal(studio.resumeButton.hidden, false);
+  assert.equal(studio.skipStepButton.hidden, false);
+  assert.equal(studio.cancelBatchButton.hidden, false);
+  assert.equal(studio.editFailedClipButton.hidden, false);
+  assert.equal(studio.checkFailedModelsButton.hidden, true);
+  assert.equal(studio.jumpFailedNodeButton.hidden, false);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
+  assert.equal(studio.failureActionsRow.hidden, false);
+  assert.equal(studio.retryClipButton.hidden, true);
+  assert.equal(studio.dismissClipButton.hidden, true);
+  assert.equal(studio.activity.classList.contains('is-error'), true);
+
+  // Clicking Edit clip targets Clip 3 from batch.current_step.
+  studio.editFailedClipButton.click();
+  assert.deepEqual(selectedIndices, [2]);
+  assert.deepEqual(inspected[0], { kind: 'clip', box: 'clip-3', reveal: true });
+
+  // Clicking Jump to failing node focuses batch.error.node_id ('42').
+  studio.jumpFailedNodeButton.click();
+  assert.deepEqual(focusedNodes, ['42']);
+
+  // Clicking Copy error copies formatted batch error details.
+  const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const copied = [];
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText: async (text) => { copied.push(text); } } },
+    configurable: true,
+    writable: true,
+  });
+  try {
+    studio.copyFailureButton.click();
+    await flush();
+    assert.equal(copied.length, 1);
+    assert.match(copied[0], /Render failed \(CUDA out of memory\)/);
+    assert.match(copied[0], /Clip: 3/);
+    assert.match(copied[0], /KSamplerAdvanced \[#42\]/);
+    assert.match(copied[0], /Hint: Lower resolution/);
+  } finally {
+    if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+    else delete globalThis.navigator;
+  }
+
+  // 2) Fallback resolution from batch.steps[error.step_index] when current_step is absent (including layer box_id).
+  currentBatch = {
+    id: 'batch-fail-steps',
+    state: 'failed',
+    mode: 'steps',
+    total_steps: 5,
+    current_index: 3,
+    completed_steps: 3,
+    current_label: 'Clip 4 · V2',
+    current_step: null,
+    steps: [
+      { kind: 'box', id: 'clip-1', number: 1 },
+      { kind: 'box', id: 'clip-2', number: 2 },
+      { kind: 'box', id: 'clip-3', number: 3 },
+      { kind: 'layer', id: 'v2', box_id: 'clip-4', box_number: 4, label: 'Clip 4 · V2' },
+    ],
+    error: {
+      code: 'execution_error',
+      node_id: '42',
+      node_type: 'KSamplerAdvanced',
+      step_index: 3,
+      message: 'CUDA out of memory',
+    },
+  };
+  studio.refresh();
+  assert.equal(studio.editFailedClipButton.hidden, false);
+  studio.editFailedClipButton.click();
+  assert.equal(selectedIndices.at(-1), 3);
+  assert.deepEqual(inspected.at(-1), { kind: 'clip', box: 'clip-4', reveal: true });
+
+  // 2b) Fallback resolution from batch.steps[batch.current_index] when current_step and error.step_index are absent,
+  // and empty box_id: "" falls back to step.id.
+  currentBatch = {
+    id: 'batch-fail-cur-idx',
+    state: 'failed',
+    mode: 'steps',
+    total_steps: 5,
+    current_index: 1,
+    completed_steps: 1,
+    current_label: 'Clip 2',
+    current_step: null,
+    steps: [
+      { kind: 'box', id: 'clip-1', number: 1 },
+      { kind: 'box', id: 'clip-2', box_id: '', number: 2 },
+    ],
+    error: {
+      code: 'execution_error',
+      node_id: '42',
+      node_type: 'KSamplerAdvanced',
+      message: 'CUDA out of memory',
+    },
+  };
+  studio.refresh();
+  assert.equal(studio.failureActionsRow.getAttribute('role'), 'group');
+  assert.equal(studio.failureActionsRow.getAttribute('aria-label'), 'Failure recovery actions');
+  assert.equal(studio.editFailedClipButton.hidden, false);
+  studio.editFailedClipButton.click();
+  assert.equal(selectedIndices.at(-1), 1);
+  assert.deepEqual(inspected.at(-1), { kind: 'clip', box: 'clip-2', reveal: true });
+
+  // 3) Paused missing-model batch shows paused-batch missing-model guidance and exposes Check models.
+  currentBatch = {
+    id: 'batch-missing-1',
+    state: 'paused',
+    pause_reason: 'step_failed',
+    mode: 'steps',
+    total_steps: 4,
+    current_index: 0,
+    completed_steps: 0,
+    current_label: 'Clip 1',
+    current_step: { kind: 'box', id: 'clip-1', number: 1, label: 'Clip 1' },
+    error: {
+      code: 'execution_error',
+      node_id: '1',
+      node_type: 'UNETLoader',
+      step_index: 0,
+      message: "Value not in list: unet_name: 'missing.safetensors'",
+    },
+  };
+  studio.refresh();
+  assert.match(studio.progressEl.textContent, /Missing model file/);
+  assert.match(studio.progressEl.textContent, /cancel the batch and re-queue/i);
+  assert.equal(studio.editFailedClipButton.hidden, true);
+  assert.equal(studio.checkFailedModelsButton.hidden, false);
+  assert.equal(studio.jumpFailedNodeButton.hidden, false);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
+  studio.checkFailedModelsButton.click();
+  await flush();
+  assert.deepEqual(recheckCalls, [{ retry: false }]);
+  assert.ok(toasts.some((t) => /cancel the batch and re-queue to apply loader edits/i.test(t)));
 
   studio.close();
 });
@@ -2201,15 +2418,20 @@ test('TimelineHost.relinkWorkflowModels mutates widgets in place without closing
     assert.equal(studioCloseCount, 0, 'inline relink must NOT close Studio');
     assert.equal(host.modelPreflight?.missing?.length, 3, 'resolved node 1 should immediately clear from preflight report');
 
-    // 3) Relink remaining 3 nodes in one batch -> clears preflight banner completely.
+    // 3) Relink remaining 3 nodes in one batch -> transitions to resolved ready state preserving pending render.
     const batchRes = await host.relinkWorkflowModels([
       { nodeId: '2', inputName: 'clip_name', value: 'minimax-h3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors' },
       { nodeId: '3', inputName: 'vae_name', value: 'minimax-h3/minimax_h3_video_vae_int8_convrot.safetensors' },
       { nodeId: '4', inputName: 'vae_name', value: 'minimax-h3/minimax_h3_audio_vae_fp32.safetensors' },
     ]);
     assert.equal(batchRes.updatedCount, 3);
-    assert.equal(host.modelPreflight, null, 'banner must clear once all missing loaders are relinked');
+    assert.equal(host.modelPreflight?.ok, true, 'resolved preflight report must preserve ok=true');
+    assert.equal(host.modelPreflight?.resolved, true, 'resolved preflight report must mark resolved=true when pending action exists');
+    assert.equal(host.hasPendingPreflightAction(), true, 'pending render action must be preserved after inline relink');
     assert.equal(studioCloseCount, 0);
+    host.dismissModelPreflight();
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
 
     // 4) Nested subgraph node ("20:30") resolves via subgraph.getNodeById and mutates widget.
     const subRes = await host.relinkWorkflowModels([
@@ -2557,4 +2779,789 @@ test('Studio preflight focus recovers even when disabling a button synchronously
   );
 
   studio.close();
+});
+
+test('Studio syncModelPreflight renders compact resolved ready banner with Render now and shows status toast when no pending render exists', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  studio.refreshHistory = () => {};
+  studio.showStory = () => {};
+  studio.syncSaveStatus = () => {};
+  studio.refreshProjectTrigger = () => {};
+  studio.renderNavigation = () => {};
+  studio.refreshPlayer = () => {};
+  studio.giveBack = () => {};
+
+  const announcements = [];
+  studio.announcer = {
+    announce(msg, opts) { announcements.push({ msg, opts }); },
+    clear() {},
+    destroy() {},
+  };
+  const statusToasts = [];
+  const origShowStatusToast = studio.showStatusToast.bind(studio);
+  studio.showStatusToast = (msg, opts) => {
+    statusToasts.push({ msg, opts });
+    return origShowStatusToast(msg, opts);
+  };
+
+  let currentReport = {
+    ok: false,
+    unavailable: false,
+    warning: '',
+    missing: [{
+      nodeId: '1',
+      classType: 'UNETLoader',
+      nodeTitle: '1. Load H3 Diffusion Model',
+      inputName: 'unet_name',
+      missingFile: 'missing.safetensors',
+      suggestions: ['good.safetensors'],
+      installedModels: ['good.safetensors'],
+      totalInstalled: 1,
+    }],
+  };
+  let hasPending = true;
+  let runPendingCalls = 0;
+  let dismissCalls = 0;
+
+  studio.host = {
+    feedNote: null,
+    feedMessage: null,
+    watch: () => idleWatch(),
+    batchState: () => null,
+    batchActive: () => false,
+    runningBox: () => null,
+    titleOf: () => '',
+    nodeTypeOf: () => '',
+    history: { endGroup() {} },
+    modelPreflightState: () => currentReport,
+    hasPendingPreflightAction: () => hasPending,
+    runPendingPreflightAction: async () => {
+      runPendingCalls += 1;
+      currentReport = null;
+      hasPending = false;
+      studio.syncModelPreflight(null);
+    },
+    dismissModelPreflight: () => {
+      dismissCalls += 1;
+      currentReport = null;
+      hasPending = false;
+      studio.syncModelPreflight(null, { reason: 'dismissed' });
+    },
+    editor: {
+      host: { projectAttached: false },
+      box: () => null,
+      fullLink: { hidden: true, getAttribute: () => null },
+      fullDownloadLink: { download: '' },
+      partialVideo: null,
+      previewVideo: null,
+      status: null,
+    },
+  };
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  // 1) Resolve with pending render action -> shows compact is-resolved ready banner with Render now & Dismiss.
+  studio.syncModelPreflight(currentReport);
+  assert.equal(studio.preflightBanner.hidden, false);
+  assert.equal(studio.preflightRenderNowBtn.hidden, true);
+  studio.preflightRelinkAllBtn.focus();
+
+  announcements.length = 0;
+  statusToasts.length = 0;
+  currentReport = { ok: true, resolved: true, unavailable: false, warning: '', missing: [], checkedCount: 1 };
+  studio.syncModelPreflight(currentReport, { reason: 'resolved' });
+
+  assert.equal(studio.preflightBanner.hidden, false, 'resolved banner must stay visible when pending render exists');
+  assert.equal(studio.preflightBanner.classList.contains('is-resolved'), true);
+  assert.equal(studio.preflightBanner.classList.contains('is-warn'), false);
+  assert.equal(studio.preflightBanner.getAttribute('role'), 'status');
+  assert.equal(studio.preflightRenderNowBtn.hidden, false, 'Render now button must be visible');
+  assert.equal(studio.preflightDismissBtn.hidden, false, 'Dismiss button must be visible');
+  assert.equal(studio.preflightRelinkAllBtn.hidden, true);
+  assert.equal(studio.preflightRetryBtn.hidden, true);
+  assert.equal(studio.preflightRefreshBtn.hidden, true);
+  assert.equal(studio.preflightProceedBtn.hidden, true);
+  assert.equal(studio.preflightList.hidden, true);
+  assert.equal(document.activeElement, studio.preflightRenderNowBtn, 'keyboard focus must move to Render now');
+  assert.equal(announcements.length, 1);
+  assert.match(announcements[0].msg, /Ready to render/);
+
+  // Subsequent studio.refresh() must preserve the resolved ready banner without re-announcing.
+  studio.refresh();
+  assert.equal(studio.preflightBanner.hidden, false);
+  assert.equal(studio.preflightRenderNowBtn.hidden, false);
+  assert.equal(announcements.length, 1, 'refresh must not re-announce resolved banner');
+
+  // Clicking Render now invokes runPendingPreflightAction and hides the banner.
+  studio.preflightRenderNowBtn.click();
+  await flush();
+  assert.equal(runPendingCalls, 1);
+  assert.equal(studio.preflightBanner.hidden, true);
+  assert.equal(studio.preflightRenderNowBtn.hidden, true);
+  assert.equal(studio.preflightBanner.classList.contains('is-resolved'), false);
+
+  // 2) Dismiss from resolved ready state clears banner cleanly.
+  hasPending = true;
+  currentReport = { ok: true, resolved: true, unavailable: false, warning: '', missing: [], checkedCount: 1 };
+  studio.syncModelPreflight(currentReport, { reason: 'resolved' });
+  assert.equal(studio.preflightBanner.hidden, false);
+  studio.preflightDismissBtn.click();
+  assert.equal(dismissCalls, 1);
+  assert.equal(studio.preflightBanner.hidden, true);
+
+  // 3) Resolve with NO pending render action -> hides banner, calls showStatusToast AND announcer.announce (once).
+  hasPending = false;
+  currentReport = {
+    ok: false,
+    unavailable: false,
+    warning: '',
+    missing: [{
+      nodeId: '1',
+      classType: 'UNETLoader',
+      nodeTitle: '1. Load H3 Diffusion Model',
+      inputName: 'unet_name',
+      missingFile: 'missing.safetensors',
+      suggestions: ['good.safetensors'],
+      installedModels: ['good.safetensors'],
+      totalInstalled: 1,
+    }],
+  };
+  studio.syncModelPreflight(currentReport);
+  announcements.length = 0;
+  statusToasts.length = 0;
+  currentReport = null;
+  studio.syncModelPreflight(null, { reason: 'resolved' });
+
+  assert.equal(studio.preflightBanner.hidden, true);
+  assert.equal(statusToasts.length, 1, 'showStatusToast must be called when resolving with no pending render');
+  assert.equal(statusToasts[0].msg, 'All missing workflow models relinked.');
+  assert.equal(studio.statusToast.hidden, false);
+  assert.equal(announcements.length, 1, 'screen reader announcement must fire once without duplication');
+  assert.equal(announcements[0].msg, 'All missing workflow models relinked.');
+
+  studio.close();
+});
+
+test('TimelineHost.relinkWorkflowModels clears missing-model failure alert, preserves non-model failures, runs pending render, focuses nested subgraphs, and guards stale tokens', async () => {
+  setupStudioDom();
+  const { workflow, output: starterOutput } = loadStarterWorkflowPrompt({ mismatchLoaders: true });
+  const liveOutput = structuredClone(starterOutput);
+  const promptCalls = [];
+  const listeners = new Map();
+  let promptCounter = 0;
+
+  const makeGraphNode = (wfNode, inputKey) => {
+    const widget = inputKey ? {
+      name: inputKey,
+      value: liveOutput[String(wfNode.id)].inputs[inputKey],
+      callback(val) {
+        liveOutput[String(wfNode.id)].inputs[inputKey] = val;
+      },
+    } : null;
+    return {
+      id: wfNode.id,
+      type: wfNode.type,
+      title: wfNode.title,
+      widgets: widget ? [widget] : [],
+      setDirtyCanvas() {},
+    };
+  };
+
+  const loaderInputByNode = { 1: 'unet_name', 2: 'clip_name', 3: 'vae_name', 4: 'vae_name' };
+  const graphNodes = new Map(workflow.nodes.map((n) => [n.id, makeGraphNode(n, loaderInputByNode[n.id])]));
+
+  // Nested subgraph node 20:30 for focusWorkflowNode tests.
+  const subChildNode = { id: 30, type: 'VAELoader', title: 'Subgraph VAE', widgets: [] };
+  const subGraph = {
+    id: 'sub-20',
+    getNodeById(id) { return Number(id) === 30 ? subChildNode : null; },
+  };
+  const outerSubgraphNode = {
+    id: 20,
+    type: 'SubgraphNode',
+    title: 'Nested Group',
+    subgraph: subGraph,
+    widgets: [],
+  };
+  graphNodes.set(20, outerSubgraphNode);
+
+  const rootGraph = {
+    id: 'g-preflight-preserve',
+    getNodeById(id) { return graphNodes.get(Number(id)) ?? graphNodes.get(id) ?? null; },
+    setDirtyCanvas() {},
+  };
+
+  const canvasState = {
+    graph: rootGraph,
+    selected: null,
+    centered: null,
+    setGraphCalls: [],
+    failSetGraph: false,
+  };
+  const extToasts = [];
+
+  let deferGraphToPrompt = null;
+  let deferObjectInfo = null;
+
+  const comfyApp = {
+    rootGraph,
+    graph: rootGraph,
+    canvas: {
+      get graph() { return canvasState.graph; },
+      set graph(g) { canvasState.graph = g; },
+      setGraph(g) {
+        canvasState.setGraphCalls.push(g);
+        if (canvasState.failSetGraph && g !== rootGraph) {
+          throw new Error('Subgraph navigation unsupported');
+        }
+        canvasState.graph = g;
+      },
+      deselectAllNodes() { canvasState.selected = null; },
+      selectNode(n) { canvasState.selected = n; },
+      centerOnNode(n) { canvasState.centered = n; },
+      setDirty() {},
+    },
+    extensionManager: {
+      toast: {
+        add(payload) { extToasts.push(payload); },
+      },
+    },
+    ui: { settings: { getSettingValue: () => 0 } },
+    registerExtension() {},
+    async graphToPrompt() {
+      if (deferGraphToPrompt) {
+        await deferGraphToPrompt;
+      }
+      return { output: structuredClone(liveOutput), workflow: structuredClone(workflow) };
+    },
+  };
+  const comfyApi = {
+    emit(type, detail) {
+      for (const fn of listeners.get(type) ?? []) fn({ detail });
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    async fetchApi(url, init = {}) {
+      if (url === '/object_info') {
+        if (deferObjectInfo) await deferObjectInfo;
+        return { ok: true, status: 200, json: async () => STARTER_OBJECT_INFO_INSTALLED };
+      }
+      if (url === '/prompt') {
+        promptCounter += 1;
+        promptCalls.push(JSON.parse(init.body));
+        return { ok: true, status: 200, text: async () => JSON.stringify({ prompt_id: `p-rel-${promptCounter}` }), json: async () => ({ prompt_id: `p-rel-${promptCounter}` }) };
+      }
+      if (url.startsWith('/h3c/timeline/batches')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, batches: [], active_batch_id: null }), json: async () => ({ ok: true, batches: [], active_batch_id: null }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }), json: async () => ({ ok: true }) };
+    },
+  };
+
+  const prevApp = globalThis.__H3C_TEST_APP__;
+  const prevApi = globalThis.__H3C_TEST_API__;
+  const savedAppProps = prevApp ? { ...prevApp } : null;
+  const savedApiProps = prevApi ? { ...prevApi } : null;
+  const emitApi = (type, detail) => {
+    if (prevApi && typeof savedApiProps?.emit === 'function') {
+      savedApiProps.emit(type, detail);
+    } else {
+      for (const fn of listeners.get(type) ?? []) fn({ detail });
+    }
+  };
+  if (prevApp) Object.assign(prevApp, comfyApp);
+  else globalThis.__H3C_TEST_APP__ = comfyApp;
+  if (prevApi) {
+    Object.assign(prevApi, {
+      fetchApi: comfyApi.fetchApi,
+      emit: emitApi,
+    });
+  } else {
+    globalThis.__H3C_TEST_API__ = comfyApi;
+  }
+
+  const { TimelineHost } = await import('../../web/h3c_timeline.js');
+  const node = {
+    id: 5,
+    graph: rootGraph,
+    properties: {},
+    widgets: [
+      { name: 'timeline', value: liveOutput['5'].inputs.timeline, computeSize: () => [200, 20] },
+      { name: 'name', value: 'preserve_seq' },
+      { name: 'context_frames', value: 39 },
+    ],
+    inputs: [],
+    outputs: [],
+    size: [440, 320],
+    addDOMWidget: () => ({ serialize: false, options: {} }),
+    addWidget: () => ({ serialize: false, options: {} }),
+    setDirtyCanvas() {},
+  };
+
+  const host = new TimelineHost(node);
+  host.saved = { ready: Promise.resolve(), flush: async () => {}, changed() {}, destroy() {} };
+
+  const relinkAllFour = () => host.relinkWorkflowModels([
+    { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+    { nodeId: '2', inputName: 'clip_name', value: 'minimax-h3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors' },
+    { nodeId: '3', inputName: 'vae_name', value: 'minimax-h3/minimax_h3_video_vae_int8_convrot.safetensors' },
+    { nodeId: '4', inputName: 'vae_name', value: 'minimax-h3/minimax_h3_audio_vae_fp32.safetensors' },
+  ]);
+
+  try {
+    // 1) Blocked render -> inline relink preserves pending render -> runPendingPreflightAction queues /prompt with skipPreflight.
+    const blocked = await host.queue(1, 1);
+    assert.deepEqual(blocked, { preflightBlocked: true });
+    assert.equal(promptCalls.length, 0);
+    await relinkAllFour();
+    assert.equal(promptCalls.length, 0, 'relink must NOT auto-queue GPU render');
+    assert.equal(host.modelPreflight?.resolved, true);
+    assert.equal(host.hasPendingPreflightAction(), true);
+    await host.runPendingPreflightAction();
+    assert.equal(promptCalls.length, 1, 'Render now must queue the preserved render');
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
+
+    // 2) Failed single-clip Missing model file -> relink clears lastEndedPromptId (watch().failure) and synthesizes retry action.
+    emitApi('execution_start', { prompt_id: 'p-rel-1' });
+    emitApi('execution_error', {
+      prompt_id: 'p-rel-1',
+      node_id: '1',
+      node_type: 'UNETLoader',
+      exception_message: "Value not in list: unet_name: 'minimax-h3\\missing.safetensors' not in [...]",
+    });
+    assert.equal(host.lastEndedPromptId, 'p-rel-1');
+    assert.ok(host.watch().failure, 'missing model failure must be active before relink');
+    liveOutput['1'].inputs.unet_name = 'minimax-h3\\missing.safetensors';
+    await host.relinkWorkflowModels([
+      { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+    ]);
+    assert.equal(host.lastEndedPromptId, null, 'missing_model failure lastEndedPromptId must clear after relink resolves');
+    assert.equal(host.watch().failure, null, 'watch().failure must clear after missing_model relink resolves');
+    assert.equal(host.modelPreflight?.resolved, true);
+    assert.equal(host.hasPendingPreflightAction(), true, 'retry action must be synthesized from _lastDirectRender');
+    await host.runPendingPreflightAction();
+    assert.equal(promptCalls.length, 2, 'Render now must retry the failed single clip');
+
+    // 3) Non-model failure (CUDA OOM) must NOT be cleared when relinking models.
+    emitApi('execution_start', { prompt_id: 'p-rel-2' });
+    emitApi('execution_error', {
+      prompt_id: 'p-rel-2',
+      node_id: '10',
+      node_type: 'KSampler',
+      exception_message: 'CUDA out of memory. Tried to allocate 4.00 GiB',
+    });
+    assert.equal(host.lastEndedPromptId, 'p-rel-2');
+    liveOutput['1'].inputs.unet_name = 'minimax-h3\\missing.safetensors';
+    await host.relinkWorkflowModels([
+      { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+    ]);
+    assert.equal(host.lastEndedPromptId, 'p-rel-2', 'non-model CUDA OOM failure must NOT be cleared by relink');
+    assert.ok(host.watch().failure, 'CUDA OOM watch().failure must remain intact');
+    host.dismissSingleClipFailure();
+    host.dismissModelPreflight();
+
+    // 4) focusWorkflowNode on colon-delimited subgraph path ("20:30") switches canvas to subGraph and selects inner node 30.
+    canvasState.graph = rootGraph;
+    canvasState.setGraphCalls = [];
+    canvasState.selected = null;
+    canvasState.centered = null;
+    assert.equal(host.focusWorkflowNode('20:30'), true);
+    assert.equal(canvasState.graph, subGraph, 'canvas must switch to nested subgraph');
+    assert.equal(canvasState.selected, subChildNode, 'inner subgraph loader node must be selected');
+    assert.equal(canvasState.centered, subChildNode, 'canvas must center on inner subgraph loader node');
+
+    // 5) focusWorkflowNode falls back safely to outer wrapper node + toast when canvas cannot open nested subgraph.
+    canvasState.graph = rootGraph;
+    canvasState.failSetGraph = true;
+    canvasState.selected = null;
+    canvasState.centered = null;
+    extToasts.length = 0;
+    host.feedMessage = null;
+    assert.equal(host.focusWorkflowNode('20:30'), true);
+    assert.equal(canvasState.graph, rootGraph, 'fallback must keep canvas on rootGraph');
+    assert.equal(canvasState.selected, outerSubgraphNode, 'fallback must select outer wrapper node');
+    assert.equal(canvasState.centered, outerSubgraphNode, 'fallback must center on outer wrapper node');
+    assert.match(host.feedMessage || '', /Nested Group.*20:30/);
+    assert.equal(extToasts.length, 1, 'fallback must emit a status toast');
+    canvasState.failSetGraph = false;
+    host.feedMessage = null;
+
+    // 6) Stale _preflightResetToken guard across await loadObjectInfoMetadata and await app.graphToPrompt.
+    host._lastObjectInfoMeta = null;
+    let releaseObjectInfo;
+    deferObjectInfo = new Promise((r) => { releaseObjectInfo = r; });
+    const staleMetaPromise = host.relinkWorkflowModels([
+      { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+    ]);
+    // Simulate project switch while awaiting /object_info.
+    host._resetBatchState();
+    const projectBReport = { ok: false, unavailable: false, warning: '', missing: [{ nodeId: '99', missingFile: 'b.safetensors' }] };
+    host.modelPreflight = projectBReport;
+    releaseObjectInfo();
+    deferObjectInfo = null;
+    const staleMetaResult = await staleMetaPromise;
+    assert.equal(staleMetaResult, null, 'stale relink across loadObjectInfoMetadata must abort and return null');
+    assert.equal(host.modelPreflight, projectBReport, 'new project preflight state must remain untouched');
+
+    // Simulate project switch while awaiting app.graphToPrompt.
+    host._lastObjectInfoMeta = extractObjectInfoMetadata(STARTER_OBJECT_INFO_INSTALLED);
+    let releaseGraphToPrompt;
+    deferGraphToPrompt = new Promise((r) => { releaseGraphToPrompt = r; });
+    const stalePromptPromise = host.relinkWorkflowModels([
+      { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+    ]);
+    host._resetBatchState();
+    const projectCReport = { ok: false, unavailable: false, warning: '', missing: [{ nodeId: '88', missingFile: 'c.safetensors' }] };
+    host.modelPreflight = projectCReport;
+    releaseGraphToPrompt();
+    deferGraphToPrompt = null;
+    const stalePromptResult = await stalePromptPromise;
+    assert.equal(stalePromptResult, null, 'stale relink across app.graphToPrompt must abort and return null');
+    assert.equal(host.modelPreflight, projectCReport, 'new project preflight state must remain untouched');
+
+    // Simulate host.removed = true while awaiting app.graphToPrompt.
+    let releaseRemovedPrompt;
+    deferGraphToPrompt = new Promise((r) => { releaseRemovedPrompt = r; });
+    const removedPromise = host.relinkWorkflowModels([
+      { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+    ]);
+    host.removed = true;
+    releaseRemovedPrompt();
+    deferGraphToPrompt = null;
+    const removedResult = await removedPromise;
+    assert.equal(removedResult, null, 'relink must abort when host is removed mid-flight');
+    assert.equal(host.modelPreflight, projectCReport, 'removed host must not mutate preflight state');
+  } finally {
+    if (prevApp && savedAppProps) Object.assign(prevApp, savedAppProps);
+    if (prevApi && savedApiProps) Object.assign(prevApi, savedApiProps);
+    host.removed = true;
+    clearTimeout(host.timer);
+    clearTimeout(host.stillTimer);
+    clearTimeout(host.referenceTimer);
+  }
+});
+
+test('TimelineHost preflight review regressions: same-project reload invalidation, dismiss mid-flight race, silent setGraph no-op, recheck({ retry: false }) resolution, cycle guard, and removed guard', async () => {
+  setupStudioDom();
+  const { workflow, output: starterOutput } = loadStarterWorkflowPrompt({ mismatchLoaders: true });
+  const liveOutput = structuredClone(starterOutput);
+  const promptCalls = [];
+  const listeners = new Map();
+  let promptCounter = 0;
+
+  const makeGraphNode = (wfNode, inputKey) => {
+    const widget = inputKey ? {
+      name: inputKey,
+      value: liveOutput[String(wfNode.id)].inputs[inputKey],
+      callback(val) {
+        liveOutput[String(wfNode.id)].inputs[inputKey] = val;
+      },
+    } : null;
+    return {
+      id: wfNode.id,
+      type: wfNode.type,
+      title: wfNode.title,
+      widgets: widget ? [widget] : [],
+      setDirtyCanvas() {},
+    };
+  };
+
+  const loaderInputByNode = { 1: 'unet_name', 2: 'clip_name', 3: 'vae_name', 4: 'vae_name' };
+  const graphNodes = new Map(workflow.nodes.map((n) => [n.id, makeGraphNode(n, loaderInputByNode[n.id])]));
+
+  // Nested subgraph 20:30 for silent setGraph no-op test.
+  const subChildNode = { id: 30, type: 'VAELoader', title: 'Subgraph VAE', widgets: [] };
+  const subGraph = {
+    id: 'sub-20-noop',
+    getNodeById(id) { return Number(id) === 30 ? subChildNode : null; },
+  };
+  const outerSubgraphNode = {
+    id: 20,
+    type: 'SubgraphNode',
+    title: 'Silent Group',
+    subgraph: subGraph,
+    widgets: [],
+  };
+  graphNodes.set(20, outerSubgraphNode);
+
+  // Cyclic subgraph 40:40:40 for _resolveWorkflowNode cycle guard test.
+  const cyclicGraph = {
+    id: 'sub-cycle',
+    getNodeById(id) { return Number(id) === 40 ? cyclicNode : null; },
+  };
+  const cyclicNode = {
+    id: 40,
+    type: 'SubgraphNode',
+    title: 'Cyclic Group',
+    subgraph: cyclicGraph,
+    widgets: [],
+  };
+  graphNodes.set(40, cyclicNode);
+
+  const rootGraph = {
+    id: 'g-preflight-regressions',
+    getNodeById(id) { return graphNodes.get(Number(id)) ?? graphNodes.get(id) ?? null; },
+    setDirtyCanvas() {},
+  };
+
+  const canvasState = {
+    graph: rootGraph,
+    selected: null,
+    centered: null,
+    silentNoOpSetGraph: false,
+    throwOnRootSetGraph: false,
+  };
+  const extToasts = [];
+  let deferGraphToPrompt = null;
+
+  const comfyApp = {
+    rootGraph,
+    graph: rootGraph,
+    canvas: {
+      get graph() { return canvasState.graph; },
+      set graph(g) { canvasState.graph = g; },
+      setGraph(g) {
+        if (canvasState.silentNoOpSetGraph && g !== rootGraph) {
+          // Silently no-op: returns undefined without changing canvas.graph
+          return undefined;
+        }
+        if (canvasState.throwOnRootSetGraph && g === rootGraph) {
+          throw new Error('Root setGraph failed');
+        }
+        canvasState.graph = g;
+      },
+      deselectAllNodes() { canvasState.selected = null; },
+      selectNode(n) { canvasState.selected = n; },
+      centerOnNode(n) { canvasState.centered = n; },
+      setDirty() {},
+    },
+    extensionManager: {
+      toast: {
+        add(payload) { extToasts.push(payload); },
+      },
+    },
+    ui: { settings: { getSettingValue: () => 0 } },
+    registerExtension() {},
+    async graphToPrompt() {
+      if (deferGraphToPrompt) await deferGraphToPrompt;
+      return { output: structuredClone(liveOutput), workflow: structuredClone(workflow) };
+    },
+  };
+
+  const comfyApi = {
+    emit(type, detail) {
+      for (const fn of listeners.get(type) ?? []) fn({ detail });
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    async fetchApi(url, init = {}) {
+      if (url === '/object_info') {
+        return { ok: true, status: 200, json: async () => STARTER_OBJECT_INFO_INSTALLED };
+      }
+      if (url === '/prompt') {
+        promptCounter += 1;
+        promptCalls.push(JSON.parse(init.body));
+        return { ok: true, status: 200, text: async () => JSON.stringify({ prompt_id: `p-reg-${promptCounter}` }), json: async () => ({ prompt_id: `p-reg-${promptCounter}` }) };
+      }
+      if (url.startsWith('/h3c/timeline/batches')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, batches: [], active_batch_id: null }), json: async () => ({ ok: true, batches: [], active_batch_id: null }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }), json: async () => ({ ok: true }) };
+    },
+  };
+
+  const prevApp = globalThis.__H3C_TEST_APP__;
+  const prevApi = globalThis.__H3C_TEST_API__;
+  const savedAppProps = prevApp ? { ...prevApp } : null;
+  const savedApiProps = prevApi ? { ...prevApi } : null;
+  const emitApi = (type, detail) => {
+    if (prevApi && typeof savedApiProps?.emit === 'function') {
+      savedApiProps.emit(type, detail);
+    } else {
+      for (const fn of listeners.get(type) ?? []) fn({ detail });
+    }
+  };
+  if (prevApp) Object.assign(prevApp, comfyApp);
+  else globalThis.__H3C_TEST_APP__ = comfyApp;
+  if (prevApi) {
+    Object.assign(prevApi, { fetchApi: comfyApi.fetchApi, emit: emitApi });
+  } else {
+    globalThis.__H3C_TEST_API__ = comfyApi;
+  }
+
+  const { TimelineHost } = await import('../../web/h3c_timeline.js');
+  const node = {
+    id: 5,
+    graph: rootGraph,
+    properties: {},
+    widgets: [
+      { name: 'timeline', value: liveOutput['5'].inputs.timeline, computeSize: () => [200, 20] },
+      { name: 'name', value: 'regression_seq' },
+      { name: 'context_frames', value: 39 },
+    ],
+    inputs: [],
+    outputs: [],
+    size: [440, 320],
+    addDOMWidget: () => ({ serialize: false, options: {} }),
+    addWidget: () => ({ serialize: false, options: {} }),
+    setDirtyCanvas() {},
+  };
+
+  const host = new TimelineHost(node);
+  host.saved = { ready: Promise.resolve(), flush: async () => {}, changed() {}, destroy() {} };
+
+  const relinkAllFour = () => host.relinkWorkflowModels([
+    { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+    { nodeId: '2', inputName: 'clip_name', value: 'minimax-h3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors' },
+    { nodeId: '3', inputName: 'vae_name', value: 'minimax-h3/minimax_h3_video_vae_int8_convrot.safetensors' },
+    { nodeId: '4', inputName: 'vae_name', value: 'minimax-h3/minimax_h3_audio_vae_fp32.safetensors' },
+  ]);
+
+  try {
+    // 1) Same-project revision reload via applyLoadedProject() clears modelPreflight, _pendingPreflightAction, and bumps _preflightResetToken.
+    host.projectStore.bind('proj-same', 1, 'sig-1');
+    const blocked = await host.queue(1, 1);
+    assert.deepEqual(blocked, { preflightBlocked: true });
+    await relinkAllFour();
+    assert.equal(host.modelPreflight?.resolved, true);
+    assert.equal(host.hasPendingPreflightAction(), true);
+    const tokenBeforeReload = host._preflightResetToken;
+
+    const reloadedTimeline = JSON.parse(liveOutput['5'].inputs.timeline);
+    host.applyLoadedProject({
+      id: 'proj-same',
+      revision: 2,
+      disk_sig: 'sig-2',
+      sequence: 'regression_seq',
+      timeline: reloadedTimeline,
+    }, { preserveSelection: true });
+
+    assert.equal(host.modelPreflight, null, 'same-project revision reload must clear modelPreflight');
+    assert.equal(host.hasPendingPreflightAction(), false, 'same-project revision reload must clear _pendingPreflightAction');
+    assert.ok(host._preflightResetToken > tokenBeforeReload, 'same-project revision reload must bump _preflightResetToken');
+    await host.runPendingPreflightAction();
+    assert.equal(promptCalls.length, 0, 'Render now after same-project reload must NOT queue stale render');
+
+    // 2) Dismissing preflight while relinkWorkflowModels or recheckModelPreflight is in flight must NOT resurrect banner or pendingAction.
+    liveOutput['1'].inputs.unet_name = 'minimax-h3\\missing.safetensors';
+    await host.queue(1, 1);
+    assert.equal(host.hasPendingPreflightAction(), true);
+
+    let releaseRelink;
+    deferGraphToPrompt = new Promise((r) => { releaseRelink = r; });
+    const inFlightRelink = host.relinkWorkflowModels([
+      { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+    ]);
+    const tokenBeforeDismiss = host._preflightResetToken;
+    host.dismissModelPreflight();
+    assert.ok(host._preflightResetToken > tokenBeforeDismiss, 'dismissModelPreflight must increment _preflightResetToken');
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
+    releaseRelink();
+    deferGraphToPrompt = null;
+    const relinkRes = await inFlightRelink;
+    assert.equal(relinkRes, null, 'in-flight relink must abort after dismissModelPreflight');
+    assert.equal(host.modelPreflight, null, 'dismissed banner must not be resurrected by in-flight relink');
+    assert.equal(host.hasPendingPreflightAction(), false, 'dismissed pendingAction must not be resurrected by in-flight relink');
+
+    // Same race check for in-flight recheckModelPreflight.
+    liveOutput['1'].inputs.unet_name = 'minimax-h3\\missing.safetensors';
+    await host.queue(1, 1);
+    liveOutput['1'].inputs.unet_name = 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors';
+    let releaseRecheck;
+    deferGraphToPrompt = new Promise((r) => { releaseRecheck = r; });
+    const inFlightRecheck = host.recheckModelPreflight({ retry: false });
+    host.dismissModelPreflight();
+    releaseRecheck();
+    deferGraphToPrompt = null;
+    const recheckRes = await inFlightRecheck;
+    assert.equal(recheckRes, null, 'in-flight recheck must abort after dismissModelPreflight');
+    assert.equal(host.modelPreflight, null, 'dismissed banner must not be resurrected by in-flight recheck');
+    assert.equal(host.hasPendingPreflightAction(), false, 'dismissed pendingAction must not be resurrected by in-flight recheck');
+
+    // 3) recheckModelPreflight({ retry: false }) when report.ok clears missing_model failure alert and transitions to resolved ready state.
+    await host.queue(1, 1);
+    assert.equal(promptCalls.length, 1);
+    emitApi('execution_start', { prompt_id: 'p-reg-1' });
+    emitApi('execution_error', {
+      prompt_id: 'p-reg-1',
+      node_id: '1',
+      node_type: 'UNETLoader',
+      exception_message: "Value not in list: unet_name: 'minimax-h3\\missing.safetensors' not in [...]",
+    });
+    assert.equal(host.lastEndedPromptId, 'p-reg-1');
+    assert.ok(host.watch().failure);
+    const recheckOk = await host.recheckModelPreflight({ retry: false });
+    assert.equal(recheckOk.ok, true);
+    assert.equal(host.lastEndedPromptId, null, 'recheckModelPreflight({ retry: false }) must clear missing_model failure');
+    assert.equal(host.watch().failure, null);
+    assert.equal(host.modelPreflight?.resolved, true, 'recheckModelPreflight({ retry: false }) must transition to resolved ready banner');
+    assert.equal(host.hasPendingPreflightAction(), true, 'recheckModelPreflight({ retry: false }) must preserve pendingAction');
+    host.dismissModelPreflight();
+
+    // Non-model failure (CUDA OOM) must NOT be cleared by recheckModelPreflight({ retry: false }).
+    await host.queue(1, 1);
+    assert.equal(promptCalls.length, 2);
+    emitApi('execution_start', { prompt_id: 'p-reg-2' });
+    emitApi('execution_error', {
+      prompt_id: 'p-reg-2',
+      node_id: '10',
+      node_type: 'KSampler',
+      exception_message: 'CUDA out of memory',
+    });
+    await host.recheckModelPreflight({ retry: false });
+    assert.equal(host.lastEndedPromptId, 'p-reg-2', 'non-model failure must remain intact after recheckModelPreflight');
+    host.dismissSingleClipFailure();
+    host.dismissModelPreflight();
+
+    // 4) focusWorkflowNode handles silent canvas.setGraph no-op by falling back to outerNode + toast, and catches non-nested setGraph throws.
+    canvasState.graph = rootGraph;
+    canvasState.silentNoOpSetGraph = true;
+    canvasState.selected = null;
+    canvasState.centered = null;
+    extToasts.length = 0;
+    host.feedMessage = null;
+    assert.equal(host.focusWorkflowNode('20:30'), true);
+    assert.equal(canvasState.graph, rootGraph, 'silent setGraph no-op must keep canvas on rootGraph');
+    assert.equal(canvasState.selected, outerSubgraphNode, 'silent setGraph no-op must fall back to outer wrapper node');
+    assert.equal(canvasState.centered, outerSubgraphNode, 'silent setGraph no-op must center on outer wrapper node');
+    assert.match(host.feedMessage || '', /Silent Group.*20:30/);
+    assert.equal(extToasts.length, 1, 'silent setGraph no-op fallback must emit extensionManager toast');
+    canvasState.silentNoOpSetGraph = false;
+
+    // Non-nested branch: canvas currently on subGraph, switching back to rootGraph throws -> caught cleanly.
+    canvasState.graph = subGraph;
+    canvasState.throwOnRootSetGraph = true;
+    assert.equal(host.focusWorkflowNode('1'), true);
+    canvasState.throwOnRootSetGraph = false;
+    canvasState.graph = rootGraph;
+
+    // 5) _resolveWorkflowNode cycle guard terminates cleanly on cyclic subgraph references.
+    const cyclicRes = host._resolveWorkflowNode('40:40:40:40');
+    assert.equal(cyclicRes.node, null, 'cyclic subgraph path must terminate and return null');
+
+    // 6) runPendingPreflightAction early-returns null without executing pendingAction when host.removed is true.
+    let pendingCalled = 0;
+    host._setModelPreflight({ ok: true, resolved: true, missing: [] }, () => { pendingCalled += 1; });
+    host.removed = true;
+    const removedRun = await host.runPendingPreflightAction();
+    assert.equal(removedRun, null);
+    assert.equal(pendingCalled, 0, 'removed host must not invoke pendingAction');
+  } finally {
+    if (prevApp && savedAppProps) Object.assign(prevApp, savedAppProps);
+    if (prevApi && savedApiProps) Object.assign(prevApi, savedApiProps);
+    host.removed = true;
+    clearTimeout(host.timer);
+    clearTimeout(host.stillTimer);
+    clearTimeout(host.referenceTimer);
+  }
 });
