@@ -163,7 +163,7 @@ def on_output(clip, windows, parts, *, movie_offset=0):
                         result.append(dict(box=window['box'],offset=left,start=output+cursor/24+left-first,
                                            source_start=window['source_start']+left-window['offset'],duration=right-left))
             cursor += cover['frames']
-        if not part['coverage'] and part['frames']:
+        if not part['coverage'] and part['frames'] and part.get('inserted', True):
             empty.append((output, part['frames']/24))
         output += part['frames']/24
     if clip.get('through_bridges') is True:

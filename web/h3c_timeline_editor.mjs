@@ -1,50 +1,53 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=0dac4b827d31';
+import {TrackEditor} from './h3c_track_editor.mjs?v=c949e277da40';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6d1047eaf8d1';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=df9388543ac6';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=362aef240a07';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=b38afa926a0b';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=418c98569781';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=ee715c36aec2';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=b84a73835415';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=b429021255a7';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
-import * as videoLayers from './h3c_layers.mjs?v=a8d94bf08c82';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=cadb6556ab61';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=a8d94bf08c82';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=6758bb222736';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=0ab78ea6e400';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=d3f735d5caa1';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=5675108ac2ef';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=1e5061f8ef0b';
+import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
+import * as videoLayers from './h3c_layers.mjs?v=8d1c68c06a4e';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=c51110d64000';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=8d1c68c06a4e';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=7cd62b2f69dd';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=0cc912e74876';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=6121d0a5c62a';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=570f01a87c05';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=e4cf7506a569';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=71e417e74265';
-import { CastPage } from './h3c_cast.mjs?v=a8b68285b495';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=62ec91db3677';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=426472aa2349';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=ebe081b3759a';
-import { canInspectSeam } from './h3c_seam_inspector.mjs?v=c2b8a76eaaa6';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=5a108eb83191';
-import { ChainSettings } from './h3c_chain_settings.mjs?v=d7876427c753';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=5811a77080bc';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=0d5543721995';
+import { CastPage } from './h3c_cast.mjs?v=c3b7294dc514';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=6787640e3b9b';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=b68acb03a5f4';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=b5508ac322da';
+import { canInspectSeam } from './h3c_seam_inspector.mjs?v=b89abf70e55b';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=0a4de589ab26';
+import { ChainSettings } from './h3c_chain_settings.mjs?v=0ad159018a8a';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=8c0be844114d';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=21dba8614bef';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindLabeledControl, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
-import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7cdb79cebb32';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2bba31bcee72';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=bc106a590147';
-import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=1192f15a77a8';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
+import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=727995836017';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=c9c2da1786e2';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=fd14cc58b712';
+import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=93ba0dd994dc';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=b42383584449';
+import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=7ecf88641374';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=d08193ac15af';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=9f5bcf3d4e94';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';
-import { applyExtendClipToTimeline } from './h3c_generative_extend.mjs?v=b25e54dd8982';
-import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
+import { applyExtendClipToTimeline, canGenerativeExtend } from './h3c_generative_extend.mjs?v=73cb34618744';
+import { closeExtendDialog, formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=ad345a72e415';
+import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import {
   formatLabelWithShortcut,
@@ -98,7 +101,7 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { markCommittedNumberInput } from './h3c_history.mjs?v=74751a8609f1';
+import { commitWithUndoToast, markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
 import {
   BRIDGE_COPY,
   CACHED_REF_COPY,
@@ -106,24 +109,25 @@ import {
   FLATTEN_COPY,
   FLF_REFMODS_COPY,
   H3_MODE_LABELS,
+  OPTIONAL_SOCKET_COPY,
   PROMPT_MODE_LABELS,
   RANGE_EDIT_COPY,
   describeBridgeMode,
   describeH3Mode,
   formatUserError,
-} from './h3c_copy.mjs?v=9c6375399648';
+} from './h3c_copy.mjs?v=57ebc74834cd';
 import {
   BulkInspector,
   applyPasteAttributes,
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=e6c74410c5d6';
+} from './h3c_bulk_inspector.mjs?v=2cb5d354f3ab';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=0a6cf643124e';
+} from './h3c_retime_controls.mjs?v=cfbf53630943';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -616,6 +620,30 @@ const CSS = `
 .h3ct-loop-badge.warn, .h3ct-loop-badge.stale { background: #4a3216; border-color: #d9a04a; color: #f6e3bf; }
 .h3ct-retime-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 0 5px; border-radius: 999px;
   background: rgba(54,36,78,.92); border: 1px solid #9b74e8; color: #e5d8ff; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-extend-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 1px 6px; border-radius: 4px;
+  background: rgba(196,146,52,.22); border: 1px solid rgba(240,185,95,.48); color: #ffd089;
+  font: 600 10px/14px system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; flex: 0 0 auto; pointer-events: auto; }
+button.h3ct-extend-badge { cursor: pointer; min-height: 18px; }
+button.h3ct-extend-badge:hover { background: rgba(196,146,52,.36); border-color: #ffb95f; color: #ffebd0; }
+button.h3ct-extend-badge:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ct-extend-card { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 9px 10px;
+  border: 1px solid var(--h3c-border, #343a46); border-radius: 8px; background: var(--h3c-surface-low, #14171d); }
+.h3ct-extend-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.h3ct-extend-title { font-size: 12px; font-weight: 600; color: var(--h3c-text-strong, #dfe3ea); }
+.h3ct-extend-status { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  background: rgba(196,146,52,.2); border: 1px solid rgba(240,185,95,.45); color: #ffd089;
+  font: 600 10.5px/1.35 system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.h3ct-extend-status:hover:not(:disabled) { background: rgba(196,146,52,.34); border-color: #ffb95f; }
+.h3ct-extend-status:disabled { cursor: default; opacity: .8; }
+.h3ct-extend-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.h3ct-extend-btn { min-height: max(28px, var(--h3c-target-min, 24px)); padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--h3c-border-control, #3c4454); background: var(--h3c-surface-recessed, #10131a);
+  color: var(--h3c-text-strong, #dfe3ea); font: 600 11.5px/1.2 system-ui, sans-serif; cursor: pointer; }
+.h3ct-extend-btn:hover:not(:disabled) { background: var(--h3c-surface-hover, #242a36); border-color: var(--h3c-border-strong, #556078); }
+.h3ct-extend-btn.is-primary { background: var(--h3b-pressed, rgba(37,99,235,.22)); border-color: var(--h3c-accent, #5a8ef7); color: var(--h3c-accent-text, #c2d7ff); }
+.h3ct-extend-btn.is-primary:hover:not(:disabled) { background: rgba(37,99,235,.34); }
+.h3ct-extend-btn:disabled { opacity: .45; cursor: default; }
+.h3ct-extend-btn:focus-visible, .h3ct-extend-status:focus-visible { outline: 2px solid #8fbcff; outline-offset: 2px; }
 .h3ct-retime-body { display: flex; flex-direction: column; gap: 6px; }
 .h3ct-retime-speed-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .h3ct-retime-speed-row select { flex: 1 1 auto; min-width: 0; }
@@ -990,6 +1018,15 @@ const CSS = `
 .h3ct-raw-prompt { display: flex; flex-direction: column; min-width: 0; }
 .h3ct-structure[hidden], .h3ct-raw-prompt[hidden], .h3ct-panel .h3cm-wrap[hidden] { display: none; }
 .h3ct-raw-banner[hidden], .h3ct-trigger-notice[hidden] { display: none !important; }
+.h3ct-trigger-notice { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; padding: 6px 9px; border: 1px solid #354155; border-left: 2px solid #4fdbc8; border-radius: 6px; background: #1a1b21; font-size: 11px; line-height: 1.4; color: #bbcac6; }
+.h3ct-trigger-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px; background: rgba(79,219,200,0.14); border: 1px solid rgba(79,219,200,0.35); color: #4fdbc8; font-size: 10px; font-weight: 600; letter-spacing: 0.03em; white-space: nowrap; flex: none; }
+.h3ct-trigger-source { color: #e2e2e9; font-weight: 500; }
+.h3ct-trigger-tokens { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #4fdbc8; }
+.h3ct-trigger-notice[data-state="unwired"] { flex-wrap: nowrap; padding: 4px 8px; border-left-color: #5b84c9; }
+.h3ct-trigger-notice[data-state="unwired"] .h3ct-trigger-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9aa5b6; }
+.h3ct-trigger-reveal { flex: none; margin-left: auto; padding: 2px 8px; min-height: var(--h3c-target-min, 24px); font-size: 11px; line-height: 1.25; white-space: nowrap; }
+.h3ct-chip-reveal-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.h3ct-chip-reveal { padding: 2px 8px; min-height: var(--h3c-target-min, 24px); font-size: 11px; line-height: 1.25; white-space: nowrap; }
 .h3ct-structure > .h3sw-section { border-top: 0; }
 .h3ct-structure > .h3sw-section > .h3sw-head { min-height: 30px; padding: 2px 0; font-size: 12px; color: #aab1bd; }
 .h3ct-structure > .h3sw-section > .h3sw-body { padding-left: 0; }
@@ -1774,6 +1811,38 @@ export class TimelineEditor {
       this.commit();
     }, joins);
     this.lengthGridBadge = el('span', 'h3ct-grid-badge');
+    this.extendCard = el('div', 'h3ct-extend-card');
+    this.extendCard.hidden = true;
+    const extendHeadRow = el('div', 'h3ct-extend-head');
+    extendHeadRow.append(el('span', 'h3ct-extend-title', 'Generative Extend'));
+    this.extendStatusBtn = el('button', 'h3ct-extend-status');
+    this.extendStatusBtn.type = 'button';
+    this.extendStatusBtn.hidden = true;
+    this.extendStatusBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const box = this.state?.boxes?.[this.selected];
+      const ge = box?.generative_extend;
+      const dir = ge?.direction === 'head' ? 'head' : 'tail';
+      this.openExtendDialog(this.selected, { direction: dir, anchorEl: this.extendStatusBtn });
+    });
+    extendHeadRow.append(this.extendStatusBtn);
+    const extendActions = el('div', 'h3ct-extend-actions');
+    this.extendHeadBtn = el('button', 'h3ct-extend-btn', '+Head');
+    this.extendHeadBtn.type = 'button';
+    this.extendHeadBtn.setAttribute('aria-haspopup', 'dialog');
+    this.extendHeadBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.openExtendDialog(this.selected, { direction: 'head', anchorEl: this.extendHeadBtn });
+    });
+    this.extendTailBtn = el('button', 'h3ct-extend-btn is-primary', '+Tail');
+    this.extendTailBtn.type = 'button';
+    this.extendTailBtn.setAttribute('aria-haspopup', 'dialog');
+    this.extendTailBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.openExtendDialog(this.selected, { direction: 'tail', anchorEl: this.extendTailBtn });
+    });
+    extendActions.append(this.extendHeadBtn, this.extendTailBtn);
+    this.extendCard.append(extendHeadRow, extendActions);
     this.lengthSettings = section('Exact length', (on) => {
       const controls = model.clipControlState(this.state, this.selected, {
         readOnly: this.readOnly,
@@ -2135,6 +2204,7 @@ export class TimelineEditor {
       this.clipColorRow,
       this.joinSettings.root,
       this.lengthSettings.root,
+      this.extendCard,
       this.retimeSettings.root,
       this.seedSettings.root,
     );
@@ -2551,6 +2621,8 @@ export class TimelineEditor {
     this.cast.destroy();
     this.sceneMap?.destroy?.();
     this.bridges?.destroy?.();
+    this._closeRoughCutModal?.();
+    this._closeRoughCutModal = null;
     this.timelineIndex?.destroy?.();
     this._loraCatalog?.destroy?.();
     this.bulkInspector?.destroy?.();
@@ -2911,6 +2983,10 @@ export class TimelineEditor {
     return true;
   }
 
+  runUndoableMutation(mutateFn, options = {}) {
+    return commitWithUndoToast(this, mutateFn, options);
+  }
+
   promptCarryMs() {
     const layer = this.pickedLayer?.();
     if (layer) return 0;
@@ -3009,22 +3085,26 @@ export class TimelineEditor {
     const root = el('div', 'h3ct-trigger-notice');
     root.setAttribute('role', 'note');
     root.setAttribute('aria-label', 'Trigger words');
-    root.style.cssText = 'position:relative;z-index:1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px;padding:6px 9px;border:1px solid #354155;border-left:2px solid #4fdbc8;border-radius:6px;background:#1a1b21;font-size:11px;line-height:1.4;color:#bbcac6';
     const badge = el('span', 'h3ct-trigger-badge', 'Trigger words');
-    badge.style.cssText = 'display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:rgba(79,219,200,0.14);border:1px solid rgba(79,219,200,0.35);color:#4fdbc8;font-size:10px;font-weight:600;letter-spacing:0.03em;white-space:nowrap';
     const text = el('span', 'h3ct-trigger-text');
     const lead = el('span', 'h3ct-trigger-lead');
     const source = el('strong', 'h3ct-trigger-source');
-    source.style.cssText = 'color:#e2e2e9;font-weight:500';
     const tokensPrefix = el('span', 'h3ct-trigger-tokens-prefix');
     const tokens = el('code', 'h3ct-trigger-tokens');
-    tokens.style.cssText = 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#4fdbc8';
     const tokensSuffix = el('span', 'h3ct-trigger-tokens-suffix');
     const tail = el('span', 'h3ct-trigger-tail');
     text.append(lead, source, tokensPrefix, tokens, tokensSuffix, tail);
-    root.append(badge, text);
+    const revealBtn = button(
+      OPTIONAL_SOCKET_COPY.trigger_words.revealLabel,
+      OPTIONAL_SOCKET_COPY.trigger_words.revealTooltip,
+      () => this.host?.revealOptionalSocket?.('trigger_words'),
+      'h3ct-trigger-reveal',
+    );
+    revealBtn.dataset.revealSocket = 'trigger_words';
+    revealBtn.hidden = true;
+    root.append(badge, text, revealBtn);
     root.hidden = true;
-    this._triggerNoticeSlot = { root, lead, source, tokensPrefix, tokens, tokensSuffix, tail, sig: '' };
+    this._triggerNoticeSlot = { root, lead, source, tokensPrefix, tokens, tokensSuffix, tail, revealBtn, sig: '' };
     return this._triggerNoticeSlot;
   }
 
@@ -3040,11 +3120,33 @@ export class TimelineEditor {
       }
       const info = structured ? null : this.host?.triggerWordsInfo?.();
       const formatted = formatTriggerWordsNotice(info);
+      const canReveal = !structured && typeof this.host?.revealOptionalSocket === 'function';
       if (!formatted.visible) {
-        slot.root.hidden = true;
-        slot.sig = 'hidden';
+        if (!canReveal) {
+          slot.root.hidden = true;
+          slot.root.dataset.state = 'hidden';
+          slot.revealBtn.hidden = true;
+          slot.sig = 'hidden';
+        } else {
+          slot.root.hidden = false;
+          slot.root.dataset.state = 'unwired';
+          slot.revealBtn.hidden = false;
+          if (slot.sig !== 'unwired-reveal') {
+            slot.sig = 'unwired-reveal';
+            setText(slot.lead, OPTIONAL_SOCKET_COPY.trigger_words.unwiredHint);
+            setText(slot.source, '');
+            slot.source.hidden = true;
+            setText(slot.tokensPrefix, '');
+            setText(slot.tokens, '');
+            slot.tokens.hidden = true;
+            setText(slot.tokensSuffix, '');
+            setText(slot.tail, '');
+          }
+        }
       } else {
         slot.root.hidden = false;
+        slot.root.dataset.state = 'wired';
+        slot.revealBtn.hidden = true;
         if (slot.sig !== formatted.signature) {
           slot.sig = formatted.signature;
           setText(slot.lead, formatted.lead);
@@ -3972,22 +4074,36 @@ export class TimelineEditor {
     }
   }
 
-  locateClipAtFrame(globalFrame = this.playheadFrame, { preferSplitInterior = false } = {}) {
+  locateClipAtFrame(globalFrame = this.playheadFrame, { preferSplitInterior = false, boxIndex = null } = {}) {
     if (!this.state.boxes.length || !Number.isFinite(globalFrame)) return null;
     const f = Math.round(globalFrame);
     const duration = (item, i) => model.visibleFrames(this.state, i);
     const spans = tracks.placements(this.state, duration).map((p, index) => ({ ...p, index }));
-    const inInterior = (p) => p.start < f && f < p.end;
-    const inClosed = (p) => p.start <= f && f <= p.end;
-    const selSpan = spans[this.selected];
+    const isEnabled = (p) => Boolean(p && this.state.boxes[p.index]?.disabled !== true);
+    const inInterior = (p) => isEnabled(p) && p.start < f && f < p.end;
+    const inClosed = (p) => isEnabled(p) && p.start <= f && f <= p.end;
     let hit = null;
-    if (selSpan && (preferSplitInterior ? inInterior(selSpan) : inClosed(selSpan))) {
-      hit = selSpan;
+    if (boxIndex != null) {
+      const explicitSpan = Number.isInteger(boxIndex) && boxIndex >= 0 && boxIndex < spans.length ? spans[boxIndex] : null;
+      if (explicitSpan && (preferSplitInterior ? inInterior(explicitSpan) : inClosed(explicitSpan))) {
+        hit = explicitSpan;
+      } else {
+        return null;
+      }
+    }
+    if (!hit) {
+      const selSpan = spans[this.selected];
+      if (selSpan && (preferSplitInterior ? inInterior(selSpan) : inClosed(selSpan))) {
+        hit = selSpan;
+      }
     }
     if (!hit && tracks.enabled(this.state)) {
       const visible = tracks.visibleSpans(this.state, duration);
       const visHit = visible.find((s) => s.id && (preferSplitInterior ? (s.start < f && f < s.end) : (s.start <= f && f <= s.end)));
-      if (visHit) hit = spans.find((p) => p.id === visHit.id) ?? null;
+      if (visHit) {
+        const candidate = spans.find((p) => p.id === visHit.id) ?? null;
+        if (candidate && isEnabled(candidate)) hit = candidate;
+      }
     }
     if (!hit) {
       hit = spans.find(preferSplitInterior ? inInterior : inClosed) ?? spans.find(inClosed) ?? null;
@@ -3998,9 +4114,9 @@ export class TimelineEditor {
     return { index: hit.index, box, start: hit.start, end: hit.end, localFrame };
   }
 
-  splitAtPlayhead(globalFrame = this.playheadFrame) {
+  splitAtPlayhead(globalFrame = this.playheadFrame, { boxIndex = null } = {}) {
     if (this.readOnly.length || this.promptDraftsReady?.() === false) return null;
-    const target = this.locateClipAtFrame(globalFrame, { preferSplitInterior: true });
+    const target = this.locateClipAtFrame(globalFrame, { preferSplitInterior: true, boxIndex });
     if (!target) {
       this.followNote = 'Move the playhead inside a clip to split it.';
       this.renderHint();
@@ -5416,6 +5532,65 @@ export class TimelineEditor {
     this.seamBannerEl.replaceChildren(...rows);
   }
 
+  runSingleOrFreshPreflightGate({
+    steps = [],
+    title = 'Continuity Preflight',
+    opener = null,
+    manageBatchBusy = false,
+    allowUpstreamPromotion = true,
+  } = {}) {
+    const normalizedSteps = Array.isArray(steps) ? steps.map((s) => ({ ...s })) : [];
+    if (this.readOnly?.length || !normalizedSteps.length || !this.state?.boxes?.length) {
+      return { action: 'proceed', steps: normalizedSteps };
+    }
+    const boxStatuses = new Map();
+    if (this.statusById) {
+      for (const box of this.state.boxes) {
+        const rawStatus = this.statusOf(box)?.status;
+        if (typeof rawStatus === 'string' && rawStatus) {
+          const normalizedStatus = (rawStatus === 'next' || rawStatus === 'waiting') ? 'pending' : rawStatus;
+          boxStatuses.set(box.id, normalizedStatus);
+        }
+      }
+    }
+    const contextFrames = this.host?.context?.() ?? null;
+    const report = runContinuityPreflight(this.state, {
+      steps: normalizedSteps,
+      contextFrames,
+      boxStatuses,
+    });
+    if (!report?.warnings?.length) {
+      return { action: 'proceed', steps: normalizedSteps, report };
+    }
+    return (async () => {
+      if (manageBatchBusy) {
+        this.batchBusy = true;
+        this.expandedTimeline?.syncQueuingState?.();
+        this.renderHead();
+      }
+      try {
+        const result = await openContinuityPreflightDialog({
+          timeline: this.state,
+          steps: normalizedSteps,
+          boxStatuses,
+          contextFrames,
+          title,
+          opener,
+          editor: this,
+          canMutateTimeline: !this.readOnly?.length,
+          allowUpstreamPromotion: Boolean(allowUpstreamPromotion),
+        });
+        return result ?? { action: 'cancel', steps: normalizedSteps };
+      } finally {
+        if (manageBatchBusy) {
+          this.batchBusy = false;
+          this.expandedTimeline?.syncQueuingState?.();
+          this.renderHead();
+        }
+      }
+    })();
+  }
+
   async queue() {
     if (this.promptDraftsReady?.() === false) return;
     if (this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
@@ -5430,7 +5605,45 @@ export class TimelineEditor {
       return;
     }
     if (!outdated && !rerenderable) {
-      await this.submit(remaining);
+      const unrenderedSteps = [];
+      const staleOrMissing = this.stale || !this.status?.ok;
+      for (let i = 0; i < (this.state.boxes?.length ?? 0); i += 1) {
+        const box = this.state.boxes[i];
+        const boxStatus = this.statusOf(box);
+        const include = staleOrMissing
+          ? box.imported !== true
+          : needsAutoRender(box, boxStatus);
+        if (include) {
+          unrenderedSteps.push({
+            kind: 'box',
+            id: box.id,
+            number: i + 1,
+            role: boxStatus?.status === 'outdated' ? 'outdated' : 'unrendered',
+          });
+        }
+      }
+      if (unrenderedSteps.length > 0) {
+        const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+          ? document.activeElement
+          : this.renderButton;
+        const canPromote = !this.host?.isManaged?.() && typeof this.host.queueSteps === 'function';
+        const gate = await this.runSingleOrFreshPreflightGate({
+          steps: unrenderedSteps,
+          title: unrenderedSteps.length === 1
+            ? `Continuity Preflight · Clip ${unrenderedSteps[0].number}`
+            : 'Continuity Preflight · Sequence',
+          opener,
+          manageBatchBusy: true,
+          allowUpstreamPromotion: canPromote,
+        });
+        if (gate.action === 'cancel') return;
+        if (canPromote && gate.action === 'promote_steps' && gate.steps?.length) {
+          await this.submitSteps(gate.steps);
+          return;
+        }
+      }
+      const nextRemaining = this.remaining();
+      if (nextRemaining > 0) await this.submit(nextRemaining);
       return;
     }
     if (typeof this.host.batchPreflight !== 'function') {
@@ -5566,6 +5779,35 @@ export class TimelineEditor {
     }
   }
 
+  closeExtendDialog(options = {}) {
+    return closeExtendDialog(options);
+  }
+
+  openExtendDialog(indexOrId, { direction = 'tail', anchorEl = null, initialDeltaFrames = null, mount = null, onClose = null } = {}) {
+    if (this.promptDraftsReady?.() === false) return null;
+    if (this.readOnly?.length) return null;
+    const boxes = this.state?.boxes ?? [];
+    const idx = typeof indexOrId === 'number'
+      ? indexOrId
+      : boxes.findIndex((b) => b?.id === indexOrId);
+    if (idx < 0 || idx >= boxes.length) return null;
+    if (tracks.isBoxOnLockedTrack(this.state, boxes[idx])) {
+      this.host?.showToast?.(tracks.trackLockedMessage(this.state, boxes[idx].track));
+      return null;
+    }
+    if (!this.isClipRendered(idx)) return null;
+    if (this.selected !== idx) this.select(idx);
+    return openExtendDialog({
+      editor: this,
+      idx,
+      direction,
+      anchorEl,
+      initialDeltaFrames,
+      mount,
+      onClose,
+    });
+  }
+
   async extendClip(indexOrId, options = {}) {
     if (this.promptDraftsReady?.() === false) return null;
     if (this.readOnly?.length) return null;
@@ -5575,6 +5817,9 @@ export class TimelineEditor {
       : boxes.findIndex((b) => b?.id === indexOrId);
     if (idx < 0 || idx >= boxes.length) throw new Error('Clip not found.');
     const box = boxes[idx];
+    if (tracks.isBoxOnLockedTrack(this.state, box)) {
+      throw new Error(tracks.trackLockedMessage(this.state, box.track));
+    }
     const direction = options.direction;
     const deltaFrames = Number(options.deltaFrames ?? options.delta_frames);
     const snapMode = options.snapMode ?? options.snap_mode ?? 'grid';
@@ -5668,8 +5913,44 @@ export class TimelineEditor {
   }
 
   async queueNext() {
-    if(this.promptDraftsReady?.()===false)return;
+    if (this.promptDraftsReady?.() === false) return;
+    if (this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
     if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
+    if (this.promptDraftsReady?.() === false || this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
+    if (this.remaining() <= 0) return;
+    const nextNum = this.nextBox();
+    const nextBoxObj = nextNum != null ? this.state.boxes[nextNum - 1] : null;
+    if (nextBoxObj) {
+      const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+        ? document.activeElement
+        : this.renderNextButton;
+      const staleOrMissing = this.stale || !this.status?.ok;
+      const nextBoxStatus = this.statusOf(nextBoxObj);
+      const targetStatus = nextBoxStatus?.status;
+      const isLayerOnlyTarget = !staleOrMissing
+        && !needsAutoRender(nextBoxObj, nextBoxStatus)
+        && videosToRender(nextBoxObj, nextBoxStatus).length > 0;
+      const canPromote = !this.host?.isManaged?.()
+        && typeof this.host.queueSteps === 'function'
+        && !isLayerOnlyTarget;
+      const gate = await this.runSingleOrFreshPreflightGate({
+        steps: [{
+          kind: 'box',
+          id: nextBoxObj.id,
+          number: nextNum,
+          role: targetStatus === 'outdated' ? 'outdated' : 'unrendered',
+        }],
+        title: `Continuity Preflight · Clip ${nextNum}`,
+        opener,
+        manageBatchBusy: true,
+        allowUpstreamPromotion: canPromote,
+      });
+      if (gate.action === 'cancel') return;
+      if (canPromote && gate.action === 'promote_steps' && gate.steps?.length) {
+        await this.submitSteps(gate.steps);
+        return;
+      }
+    }
     if (this.remaining() > 0) await this.submit(1);
   }
 
@@ -5713,9 +5994,7 @@ export class TimelineEditor {
     this.queueBatch = true;
     if (this.boxRenderButton) this.boxRenderButton.disabled = true;
     if (this.boxRebuildButton) this.boxRebuildButton.disabled = true;
-    const editBackup = (isBoxTarget && model.hasRenderableClipEdits(this.state, boxIndex))
-      ? structuredClone(box)
-      : null;
+    let editBackup = null;
     const restoreEditBackup = () => {
       if (!editBackup) return;
       const cur = this.state.boxes[boxIndex];
@@ -5725,6 +6004,52 @@ export class TimelineEditor {
       }
     };
     try {
+      if (patchId == null) {
+        const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+          ? document.activeElement
+          : (rebuild ? this.boxRebuildButton : this.boxRenderButton);
+        const targetStatus = this.statusById ? this.statusOf(box)?.status : null;
+        const canPromote = isBoxTarget
+          && clamped === 1
+          && !rebuild
+          && !this.host?.isManaged?.()
+          && typeof this.host.queueSteps === 'function';
+        const gateOrPromise = this.runSingleOrFreshPreflightGate({
+          steps: [{
+            kind: 'box',
+            id: box.id,
+            number: boxIndex + 1,
+            role: targetStatus === 'outdated' ? 'outdated' : 'unrendered',
+          }],
+          title: `Continuity Preflight · Clip ${boxIndex + 1}`,
+          opener,
+          allowUpstreamPromotion: canPromote,
+        });
+        const gate = typeof gateOrPromise?.then === 'function' ? await gateOrPromise : gateOrPromise;
+        if (gate.action === 'cancel') {
+          return outcome;
+        }
+        if (!same()) {
+          this.setStatus({ ok: false, error: `Queued 0 of ${clamped} takes. The selected clip changed; ${clamped} takes were not queued.` });
+          return outcome;
+        }
+        if (canPromote && gate.action === 'promote_steps' && gate.steps?.length) {
+          const ok = await this.submitSteps(gate.steps);
+          if (ok) {
+            outcome.queued = clamped;
+            outcome.remaining = 0;
+          }
+          return outcome;
+        }
+      }
+      const liveBox = this.state.boxes[boxIndex];
+      if (!liveBox || liveBox.id !== id) {
+        this.setStatus({ ok: false, error: `Queued 0 of ${clamped} takes. The selected clip changed; ${clamped} takes were not queued.` });
+        return outcome;
+      }
+      editBackup = (isBoxTarget && model.hasRenderableClipEdits(this.state, boxIndex))
+        ? structuredClone(liveBox)
+        : null;
       if (editBackup) {
         this.host.undoStep?.();
         model.commitClipEditsForRender(this.state, boxIndex, this.host.context());
@@ -5743,9 +6068,12 @@ export class TimelineEditor {
         this.setStatus({ ok: false, error: `Queued 0 of ${clamped} takes. The selected clip changed; ${clamped} takes were not queued.` });
         return outcome;
       }
-      const seedTarget = patchObj ?? layerObj ?? box;
-      const savedSeed = seedTarget.seed ?? (patchObj ? box.seed : undefined);
-      const seedMode = seedTarget.seed_mode ?? box.seed_mode ?? 'fixed';
+      const activeBox = this.state.boxes[boxIndex];
+      const activeLayer = layerId != null ? (activeBox.layers ?? []).find((item) => item.id === layerId) ?? layerObj : null;
+      const activePatch = patchId != null ? (activeBox.patches ?? []).find((item) => item.id === patchId) ?? patchObj : null;
+      const seedTarget = activePatch ?? activeLayer ?? activeBox;
+      const savedSeed = seedTarget.seed ?? (activePatch ? activeBox.seed : undefined);
+      const seedMode = seedTarget.seed_mode ?? activeBox.seed_mode ?? 'fixed';
       const seeds = allocateBatchSeeds(clamped, savedSeed, seedMode);
       outcome.seeds = seeds;
       // Commit ONCE before the loop; never overwrite a fixed saved seed.
@@ -6648,11 +6976,13 @@ export class TimelineEditor {
     root.replaceChildren(el('summary', null, CACHED_REF_COPY.sectionTitle(refs.length)));
     root.open = opened;
     const connected = this.host.connected();
+    const canRevealSocket = typeof this.host.revealOptionalSocket === 'function';
     fillReferenceSwitches(this.referencesEl, this.referenceOptions(), this.state.disabled_refs ?? [],
       (names, enabled) => this.setReferencesEnabled(names, enabled), {
         replace:ref=>this.replacements.open(ref.name),restore:ref=>this.replacements.restore(ref.name),preview:ref=>this.replacements.preview(ref),
         clearDescriptions:this.host.describeImage?()=>this.replacements.clearAll():undefined,
-        revealReferences:typeof this.host.revealOptionalSocket==='function'?()=>this.host.revealOptionalSocket('images'):undefined,
+        revealSocket:canRevealSocket?(group)=>this.host.revealOptionalSocket(group):undefined,
+        unwiredGroups:unwiredReferenceGroups(connected),
       });
     const occupied = new Set([...connected.images, ...connected.audios].filter(ref => !ref.refmod).map(ref => ref.name));
     const images = Math.max(99, highestSlot(this.state) + 1);
@@ -7156,7 +7486,7 @@ export class TimelineEditor {
       item.addEventListener('contextmenu', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        this.trackEditor?._openClipContextMenu?.(event, index);
+        this.trackEditor?._openClipContextMenu?.(index, item, event);
       });
       item.dataset.status = status?.status ?? '';
       item.dataset.loop = !isLoopClosing ? '' : loopInfo?.stale ? 'stale' : (loopInfo && !loopInfo.ready) ? 'warn' : 'on';
@@ -7224,6 +7554,29 @@ export class TimelineEditor {
           spd !== 1 ? (pitch ? 'Pitch preserved' : 'Varispeed pitch') : '',
         ].filter(Boolean).join(' · ');
         label.append(retimeBadge);
+      }
+      const pendingExtend = formatPendingExtendBadge(box, status?.status);
+      if (pendingExtend) {
+        const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
+        const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(this.state, box.track) : '';
+        if (!this.readOnly.length && !trackLocked) {
+          const extBadge = el('button', 'h3ct-extend-badge', pendingExtend.label);
+          extBadge.type = 'button';
+          extBadge.dataset.extendBadge = box.id;
+          extBadge.setAttribute('aria-label', pendingExtend.ariaLabel(index + 1));
+          extBadge.title = pendingExtend.title({ readOnly: false, trackLocked: false });
+          extBadge.addEventListener('pointerdown', (event) => event.stopPropagation());
+          extBadge.addEventListener('click', (event) => {
+            event.stopPropagation();
+            this.openExtendDialog(index, { direction: pendingExtend.direction, anchorEl: extBadge });
+          });
+          label.append(extBadge);
+        } else {
+          const extBadge = el('span', 'h3ct-extend-badge', pendingExtend.label);
+          extBadge.dataset.extendBadge = box.id;
+          extBadge.title = pendingExtend.title({ readOnly: this.readOnly.length > 0, trackLocked, trackLockedMessage });
+          label.append(extBadge);
+        }
       }
       item.append(label);
       if (isMissing && !this.readOnly.length && typeof this.host.importVideo === 'function') {
@@ -8967,6 +9320,7 @@ export class TimelineEditor {
           : '';
     this.framesInput.value = String(controls.frames.value);
     this.framesInput.dataset.h3cCommittedValue = this.framesInput.value;
+    this.renderExtendPanel();
     const retimeDisabled = locked || isFreezeBox;
     const matchedPreset = model.CLIP_SPEED_PRESETS.find((p) => Math.abs(p - curSpeed) < 1e-6);
     this.retimeSpeedSelect.value = matchedPreset !== undefined ? String(matchedPreset) : 'custom';
@@ -9386,9 +9740,41 @@ export class TimelineEditor {
     this._videoPickCutawayBtn.disabled = !!cutawayBlocked || this.readOnly.length > 0;
   }
 
+  roughCutAdvisorDisabledReason() {
+    if (!(this.state?.boxes?.length > 0)) return 'Add at least one clip to analyze rough-cut pacing.';
+    return '';
+  }
+
+  openRoughCutAdvisor({ opener = null, dispatcher = null } = {}) {
+    if (this.roughCutAdvisorDisabledReason()) return null;
+    this._closeRoughCutModal?.();
+    this.expandedTimeline?._stopInlineVideo?.();
+    this.expandedTimeline?._closeSubPopover?.();
+    const resolvedDispatcher = dispatcher
+      ?? (this.expandedTimeline?.active ? this.expandedTimeline.root : null)
+      ?? this.root;
+    const promise = openRoughCutAdvisorModal({
+      editor: this,
+      dispatcher: resolvedDispatcher,
+      opener,
+      onOpen: (closeFn) => { this._closeRoughCutModal = closeFn; },
+    });
+    promise?.finally?.(() => {
+      this._closeRoughCutModal = null;
+    });
+    return promise;
+  }
+
+  cutawayAssistantDisabledReason(index = this.selected) {
+    if (!(this.state?.boxes?.length > 0)) return 'Add at least one clip to insert a cutaway layer.';
+    if (this.readOnly?.length) return 'Read-only timeline: cutaway layers cannot be added.';
+    const ctxFrames = this.host?.context?.() ?? 39;
+    return cutawayBlockedReason(this.state, index, ctxFrames) || '';
+  }
+
   openCutawayAssistant(index = this.selected) {
     const ctxFrames = this.host.context?.() ?? 39;
-    if (this.readOnly.length || cutawayBlockedReason(this.state, index, ctxFrames)) return null;
+    if (this.cutawayAssistantDisabledReason(index)) return null;
     const mount = this.panelEl?.closest?.('.h3cx-studio')
       ?? (this.panelEl?.isConnected ? (document.body ?? this.panelEl) : (document.body ?? this.root));
     return openCutawayAssistantDialog({
@@ -9397,14 +9783,118 @@ export class TimelineEditor {
       contextFrames: ctxFrames,
       container: mount,
       onCommit: (choice) => {
-        this.host.undoStep?.();
-        const applied = applyCutawayRecipe(this.state, index, {...choice, context_frames: ctxFrames, mutate: true});
-        this.picked = choice.select_layer !== false ? applied.layer_id : null;
-        this.commit();
-        this.host.undoStep?.();
-        return applied;
+        const outcome = this.runUndoableMutation((state) => {
+          const applied = applyCutawayRecipe(state, index, {...choice, context_frames: ctxFrames, mutate: true});
+          this.picked = choice.select_layer !== false ? applied.layer_id : null;
+          return applied;
+        }, {
+          toast: (applied) => `Added cutaway layer${applied?.layer_label ? ` (${applied.layer_label})` : ''} to Clip ${index + 1}`,
+        });
+        return outcome.committed ? outcome.result : null;
       },
     });
+  }
+
+  continuitySheetDisabledReason() {
+    if (!(this.state?.boxes?.length > 0)) return 'Add at least one clip to open the continuity sheet.';
+    return '';
+  }
+
+  openContinuitySheet(opener = null) {
+    if (this.continuitySheetDisabledReason()) return null;
+    return this.checks?.continuitySheet?.open?.(opener ?? this.checks?.sheetButton ?? null) ?? null;
+  }
+
+  joinRepairDisabledReason() {
+    const boxes = this.state?.boxes ?? [];
+    if (boxes.length < 2) return 'Requires at least two clips with an incoming join.';
+    if (this.readOnly?.length) return 'Read-only timeline: join repairs are disabled.';
+    return '';
+  }
+
+  openJoinRepair() {
+    if (this.joinRepairDisabledReason()) return false;
+    const boxes = this.state?.boxes ?? [];
+    let targetIdx = this.selected;
+    if (!(targetIdx > 0 && targetIdx < boxes.length)) {
+      targetIdx = 1;
+      this.select(targetIdx);
+    }
+    const targetBox = boxes[targetIdx] ?? this.box();
+    if (this.picked != null) {
+      this.picked = null;
+      this.renderPanel();
+    }
+    this.inspect({ kind: 'clip', box: targetBox?.id ?? null, reveal: true });
+    this.setTab('takes');
+    if (this.continuityDetails) this.continuityDetails.open = true;
+    if (this.checks?.repairAssistant) {
+      this.checks.repairAssistant.setOpen(true, { force: true });
+      this.checks.render();
+      const focusEl = this.checks.repairAssistant.root?.querySelector?.('button:not(:disabled)')
+        ?? this.checks.fixJoinButton
+        ?? this.checks.repairAssistant.root;
+      focusEl?.focus?.({ preventScroll: true });
+    }
+    return true;
+  }
+
+  seamInspectorDisabledReason() {
+    const boxes = this.state?.boxes ?? [];
+    const overlaps = this.state?.overlaps ?? [];
+    if (boxes.length < 2 && overlaps.length === 0) {
+      return 'Requires at least two clips to inspect a seam.';
+    }
+    return '';
+  }
+
+  openSeamInspector({ index = null, overlap = null } = {}) {
+    if (this.seamInspectorDisabledReason()) return null;
+    const boxes = this.state?.boxes ?? [];
+    const resolvedIndex = Number.isInteger(index)
+      ? index
+      : (this.selected > 0 && this.selected < boxes.length ? this.selected : (boxes.length > 1 ? 1 : 0));
+    return this.bridges?.openSeamInspector?.({ index: resolvedIndex, overlap }) ?? null;
+  }
+
+  transcriptPanelDisabledReason() {
+    if (!this.audioLanes?.text) {
+      return 'Import timed text (SRT, WebVTT, or Whisper JSON) to use the Transcript Panel.';
+    }
+    return '';
+  }
+
+  openTranscriptPanel() {
+    if (this.transcriptPanelDisabledReason()) return false;
+    this.audioLanes.renderText();
+    this.audioLanes.selectText({ reveal: true });
+    const focusEl = this.audioLanes.transcriptPanel?.searchInput
+      ?? this.audioLanes.transcriptPanel?.root;
+    focusEl?.focus?.({ preventScroll: true });
+    return true;
+  }
+
+  beatEditDisabledReason() {
+    const clips = this.audioLanes?.clips?.length ? this.audioLanes.clips : (this.state?.audio_clips ?? []);
+    if (!clips.length) return 'Add an audio track to use Beat-Edit Controls.';
+    return '';
+  }
+
+  openBeatEditControls() {
+    if (this.beatEditDisabledReason()) return false;
+    const clips = this.audioLanes?.clips?.length ? this.audioLanes.clips : (this.state?.audio_clips ?? []);
+    const activeSlot = clips.find((c) => c.slot === this.audioLanes.selected)?.slot ?? clips[0]?.slot;
+    if (activeSlot != null) {
+      this.audioLanes.selectAudio(activeSlot, null, { reveal: true });
+    }
+    this.audioLanes.renderBeatControls();
+    const stampBtn = this.audioLanes.beatEdit?.stampButton;
+    const beatBtn = this.audioLanes.beatButton;
+    const focusEl = (stampBtn && !stampBtn.disabled ? stampBtn : null)
+      ?? (beatBtn && !beatBtn.disabled ? beatBtn : null)
+      ?? this.audioLanes.beatEdit?.root;
+    focusEl?.focus?.({ preventScroll: true });
+    return true;
   }
 
   // Settings for the clip's videos: each video with Remove, and the switch's swap frames, fade and sound.
@@ -10574,10 +11064,56 @@ export class TimelineEditor {
     }
   }
 
+  renderExtendPanel() {
+    if (!this.extendCard) return;
+    const box = this.box();
+    if (!box) {
+      this.extendCard.hidden = true;
+      return;
+    }
+    const locked = this.readOnly.length > 0;
+    const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
+    const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(this.state, box.track) : '';
+    const isRenderedSelected = this.isClipRendered(this.selected);
+    const ctxFrames = this.host.context?.() ?? 39;
+    this.extendCard.hidden = !isRenderedSelected;
+    if (isRenderedSelected) {
+      const headElig = canGenerativeExtend(this.state, this.selected, 'head', { contextFrames: ctxFrames });
+      const tailElig = canGenerativeExtend(this.state, this.selected, 'tail', { contextFrames: ctxFrames });
+      this.extendHeadBtn.dataset.inspectorExtendHead = box.id;
+      this.extendHeadBtn.disabled = locked || trackLocked || !headElig.allowed;
+      this.extendHeadBtn.title = formatExtendButtonTooltip('head', headElig, { readOnly: locked, trackLocked, trackLockedMessage, isRendered: true });
+      this.extendHeadBtn.setAttribute('aria-label', `+Head — extend start of Clip ${this.selected + 1}`);
+
+      this.extendTailBtn.dataset.inspectorExtendTail = box.id;
+      this.extendTailBtn.disabled = locked || trackLocked || !tailElig.allowed;
+      this.extendTailBtn.title = formatExtendButtonTooltip('tail', tailElig, { readOnly: locked, trackLocked, trackLockedMessage, isRendered: true });
+      this.extendTailBtn.setAttribute('aria-label', `+Tail — extend end of Clip ${this.selected + 1}`);
+
+      const selStatus = this.statusOf(box)?.status;
+      const pendingExtend = formatPendingExtendBadge(box, selStatus);
+      if (pendingExtend) {
+        this.extendStatusBtn.hidden = false;
+        setText(this.extendStatusBtn, pendingExtend.label);
+        this.extendStatusBtn.dataset.extendBadge = box.id;
+        this.extendStatusBtn.disabled = locked || trackLocked;
+        this.extendStatusBtn.title = pendingExtend.title({ readOnly: locked, trackLocked, trackLockedMessage });
+        this.extendStatusBtn.setAttribute('aria-label', pendingExtend.ariaLabel(this.selected + 1));
+      } else {
+        this.extendStatusBtn.hidden = true;
+        delete this.extendStatusBtn.dataset.extendBadge;
+      }
+    } else {
+      this.extendStatusBtn.hidden = true;
+      delete this.extendStatusBtn.dataset.extendBadge;
+    }
+  }
+
   renderPanelInfo(cache = null, { dirtyOthers = true } = {}) {
     this.syncInspectorTabCapabilities();
     const box = this.box();
     if (!box) return;
+    this.renderExtendPanel();
     this._syncTriggerWordsNotice();
     const context = this.host.context();
     const renderIndex = cache?.renderIndex ?? model.buildAudioIndex(this.state);
@@ -10835,12 +11371,31 @@ export class TimelineEditor {
 
   renderChips(connected) {
     const refs = [...connected.images, ...connected.audios, ...(connected.videos ?? []), ...(connected.video_audios ?? [])];
-    const sig = refs.map((ref) => `${ref.name}|${ref.title ?? ''}|${ref.preview ?? ''}`).join('\n');
+    const canReveal = typeof this.host?.revealOptionalSocket === 'function';
+    const sig = `${canReveal ? '1' : '0'}\n${refs.map((ref) => `${ref.name}|${ref.title ?? ''}|${ref.preview ?? ''}`).join('\n')}`;
     if (this._chipsSig === sig && this.chipsEl.firstChild) return;
     this._chipsSig = sig;
     this.chipsEl.replaceChildren();
     if (!refs.length) {
       this.chipsEl.append(el('span', 'h3ct-hint', 'Connect images, videos, paired video audio or standalone audio. Mention @image1, @video1, @video_audio1 or @audio1.'));
+      if (canReveal) {
+        const actions = el('div', 'h3ct-chip-reveal-actions');
+        actions.setAttribute('role', 'group');
+        actions.setAttribute('aria-label', 'Reveal reference sockets');
+        for (const group of ['images', 'videos', 'video_audios', 'audios']) {
+          const copy = OPTIONAL_SOCKET_COPY[group];
+          if (!copy) continue;
+          const revealBtn = button(
+            copy.revealLabel,
+            copy.revealTooltip,
+            () => this.host.revealOptionalSocket(group),
+            'h3ct-chip-reveal',
+          );
+          revealBtn.dataset.revealSocket = group;
+          actions.append(revealBtn);
+        }
+        this.chipsEl.append(actions);
+      }
       return;
     }
     this.chipsEl.append(el('span', 'h3ct-label', 'References'));

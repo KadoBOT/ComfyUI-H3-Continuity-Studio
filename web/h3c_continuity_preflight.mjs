@@ -1,9 +1,13 @@
 // Zero-GPU pre-render sequence continuity preflight guard & 1-click undo-safe auto-fix engine.
 // Mirrored 1-to-1 with h3_continuity/continuity_preflight.py.
 // Pure DOM + stdlib JS (zero ComfyUI imports) so tests run directly under node --test with fake_dom.mjs.
+import {createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 
 export const STYLE_ID = 'h3c-continuity-preflight-style';
+let preflightDialogSeq = 0;
 
 export const GRID = 17;
 export const MIN_FRESH_FRAMES = 22;
@@ -235,6 +239,94 @@ const CSS = `
   border-color: var(--h3b-pressed-line); background: var(--h3c-accent-surface); color: var(--h3c-accent-text);
 }
 .h3ccp-toggle:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
+
+.h3ccp-dialog:not([open]) { display: none; }
+.h3ccp-dialog[open] {
+  position: fixed; inset: 0; margin: auto; padding: 0;
+  width: min(560px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
+  max-height: min(640px, 84dvh);
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--h3c-surface); color: var(--h3c-text);
+  border: 1px solid var(--h3c-border-strong); border-radius: var(--h3c-dialog-radius);
+  font: 14px/1.45 system-ui, sans-serif;
+  box-shadow: var(--h3c-dialog-shadow);
+}
+.h3ccp-dialog:modal { overscroll-behavior: contain; }
+.h3ccp-dialog::backdrop {
+  background: var(--h3c-backdrop);
+  backdrop-filter: var(--h3c-backdrop-blur);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.h3ccp-dialog * { box-sizing: border-box; }
+.h3ccp-dialog [hidden] { display: none !important; }
+.h3ccp-dialog-head {
+  flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 16px 20px 14px; border-bottom: 1px solid var(--h3c-border-strong);
+  background: var(--h3c-surface);
+}
+.h3ccp-dialog-title {
+  margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3;
+  color: var(--h3c-text-strong);
+}
+.h3ccp-dialog-subtitle {
+  margin: 3px 0 0; font-size: 12px; color: var(--h3c-text-muted);
+}
+.h3ccp-dialog-close {
+  flex: 0 0 auto; min-width: 28px; min-height: 28px; padding: 0 6px;
+  border: 1px solid transparent; border-radius: var(--h3c-control-radius);
+  background: transparent; color: var(--h3c-text-muted); font-size: 18px; line-height: 1; cursor: pointer;
+}
+.h3ccp-dialog-close:hover {
+  background: var(--h3b-hover); color: var(--h3c-text-strong);
+}
+.h3ccp-dialog-close:focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
+}
+.h3ccp-dialog-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
+}
+.h3ccp-dialog .h3ccp-guard {
+  padding: 14px; gap: 12px; border-radius: 8px;
+}
+.h3ccp-dialog .h3ccp-list {
+  gap: 10px; max-height: 320px;
+}
+.h3ccp-dialog .h3ccp-item {
+  padding: 10px 12px; gap: 5px; border-radius: 6px;
+  border-left: 3px solid var(--h3c-warning-border);
+}
+.h3ccp-dialog .h3ccp-item-error {
+  border-left-color: var(--h3c-danger-surface-border);
+}
+.h3ccp-dialog-foot {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
+  padding: 12px 20px; border-top: 1px solid var(--h3c-border-strong);
+  background: var(--h3c-surface-low);
+}
+.h3ccp-dialog-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 32px; padding: 5px 14px; border-radius: var(--h3c-control-radius);
+  border: 1px solid var(--h3b-line); background: var(--h3b-bg); color: var(--h3b-text);
+  font: 500 13px/1.25 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
+}
+.h3ccp-dialog-btn:hover:not(:disabled) {
+  background: var(--h3b-hover); border-color: var(--h3b-hover-line);
+}
+.h3ccp-dialog-btn:focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
+}
+.h3ccp-dialog-btn:disabled { opacity: 0.45; cursor: default; }
+.h3ccp-dialog-btn-primary {
+  background: var(--h3b-accent); border-color: var(--h3b-accent-line);
+  color: var(--h3c-text-on-accent); font-weight: 600;
+}
+.h3ccp-dialog-btn-primary:hover:not(:disabled) {
+  background: var(--h3b-accent-hover); border-color: var(--h3b-accent-hover-line);
+}
 `;
 
 export function ensureContinuityPreflightStyle() {
@@ -803,19 +895,122 @@ function hasCastBinding(box, carriedPlace = null) {
   return Boolean(carriedPlace);
 }
 
-function activeLookInfo(ent, indexById, index) {
-  let lookStart = 0;
+function layoutTrackScope(norm, layout) {
+  if (!layout.isTracks) return null;
+  return {
+    track: norm.boxes.map((box) => box.track || 'v1'),
+    start: layout.starts,
+  };
+}
+
+function validScopeIndex(scope, idx) {
+  return Boolean(scope && Array.isArray(scope.track) && Array.isArray(scope.start) && idx >= 0 && idx < scope.track.length && idx < scope.start.length);
+}
+
+function orderKey(index, scope = null) {
+  if (!scope || !validScopeIndex(scope, index)) return [index, index];
+  return [scope.start[index], index];
+}
+
+function compareOrderKey(aIdx, bIdx, scope = null) {
+  const [aStart, aI] = orderKey(aIdx, scope);
+  const [bStart, bI] = orderKey(bIdx, scope);
+  return (aStart - bStart) || (aI - bI);
+}
+
+function activeLookInfo(ent, indexById, index, scope = null) {
+  if (!isRecord(ent)) return {lookNum: 0, lookStart: null, chosenLook: null};
+  const looks = Array.isArray(ent.looks) ? ent.looks : [];
+  if (looks.length === 0) return {lookNum: 0, lookStart: null, chosenLook: null};
+  if (!scope) {
+    let lookNum = 0;
+    let bestAt = -1;
+    let chosenLook = null;
+    for (let i = 0; i < looks.length; i += 1) {
+      const lk = looks[i];
+      if (!isRecord(lk) || typeof lk.from !== 'string') continue;
+      const at = indexById.get(lk.from);
+      if (at != null && bestAt < at && at <= index) {
+        lookNum = i + 1;
+        bestAt = at;
+        chosenLook = lk;
+      }
+    }
+    return lookNum ? {lookNum, lookStart: bestAt, chosenLook} : {lookNum: 0, lookStart: null, chosenLook: null};
+  }
+  if (!validScopeIndex(scope, index)) return {lookNum: 0, lookStart: null, chosenLook: null};
+  const targetTrack = scope.track[index];
+  const targetStart = scope.start[index];
+  let lookNum = 0;
+  let bestStart = null;
+  let bestAt = null;
   let chosenLook = null;
-  let bestAt = -1;
-  for (const lk of ent.looks ?? []) {
-    const at = indexById.get(lk.from ?? '');
-    if (at != null && bestAt < at && at <= index) {
+  for (let i = 0; i < looks.length; i += 1) {
+    const lk = looks[i];
+    if (!isRecord(lk) || typeof lk.from !== 'string') continue;
+    const at = indexById.get(lk.from);
+    if (at == null || !validScopeIndex(scope, at) || scope.track[at] !== targetTrack) continue;
+    const lkStart = scope.start[at];
+    if (lkStart <= targetStart && (bestStart === null || lkStart > bestStart)) {
+      lookNum = i + 1;
+      bestStart = lkStart;
       bestAt = at;
       chosenLook = lk;
-      lookStart = at;
     }
   }
-  return {lookStart, chosenLook};
+  return lookNum ? {lookNum, lookStart: bestAt, chosenLook} : {lookNum: 0, lookStart: null, chosenLook: null};
+}
+
+function inLookWindow(srcIdx, targetIdx, lookStart, scope = null) {
+  if (srcIdx < 0 || targetIdx < 0 || srcIdx === targetIdx) return false;
+  if (!scope) {
+    if (srcIdx >= targetIdx) return false;
+    if (lookStart != null && srcIdx < lookStart) return false;
+    return true;
+  }
+  if (!validScopeIndex(scope, srcIdx) || !validScopeIndex(scope, targetIdx)) return false;
+  if (scope.track[srcIdx] !== scope.track[targetIdx]) return false;
+  const srcStart = scope.start[srcIdx];
+  if (srcStart >= scope.start[targetIdx]) return false;
+  if (lookStart != null) {
+    if (!validScopeIndex(scope, lookStart)) return false;
+    if (srcStart < scope.start[lookStart]) return false;
+  }
+  return true;
+}
+
+function validEntityPins(ent, indexById, index, {scope = null, lookStart = undefined, played = null} = {}) {
+  if (!isRecord(ent) || !Array.isArray(ent.pins) || ent.pins.length === 0) return [];
+  const effLookStart = lookStart === undefined ? activeLookInfo(ent, indexById, index, scope).lookStart : lookStart;
+  const valid = [];
+  for (let order = 0; order < ent.pins.length; order += 1) {
+    const pin = ent.pins[order];
+    if (!isRecord(pin) || typeof pin.box !== 'string' || !Number.isInteger(pin.frame) || pin.frame < 0) continue;
+    const pIdx = indexById.get(pin.box);
+    if (pIdx == null) continue;
+    if (!inLookWindow(pIdx, index, effLookStart, scope)) continue;
+    if (played != null && pin.frame >= played[pIdx]) continue;
+    const [rankStart, rankIdx] = orderKey(pIdx, scope);
+    valid.push([rankStart, rankIdx, order, pin.frame]);
+  }
+  return valid;
+}
+
+function bestEntityPin(pins) {
+  let best = null;
+  for (const cand of pins) {
+    if (
+      best == null
+      || cand[0] > best[0]
+      || (cand[0] === best[0] && (
+        cand[1] > best[1]
+        || (cand[1] === best[1] && (cand[2] > best[2] || (cand[2] === best[2] && cand[3] > best[3])))
+      ))
+    ) {
+      best = cand;
+    }
+  }
+  return best;
 }
 
 function framepackBoxEntities(norm, idx) {
@@ -870,8 +1065,8 @@ function boxMentionedImages(box) {
   return mentioned;
 }
 
-function shownByPicture(box, indexById, index, ent) {
-  const {chosenLook} = activeLookInfo(ent, indexById, index);
+function shownByPicture(box, indexById, index, ent, scope = null) {
+  const {chosenLook} = activeLookInfo(ent, indexById, index, scope);
   const own = chosenLook ? (chosenLook.pictures ?? []) : (ent.base_pictures ?? []);
   if (!own.length) return false;
   const mentioned = boxMentionedImages(box);
@@ -918,24 +1113,19 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
   } else if (mem === 'cast') {
     const sched = box.schedule;
     if (norm.bible_entities.size > 0 && isRecord(sched)) {
+      const scope = layoutTrackScope(norm, layout);
+      const {indexById, played} = layout;
       for (const entId of sched.entities ?? []) {
         const ent = norm.bible_entities.get(entId);
         if (!ent || ent.kind !== 'character') continue;
-        let lookStart = 0;
-        for (const lk of ent.looks ?? []) {
-          const at = layout.indexById.get(lk.from ?? '');
-          if (at != null && lookStart < at && at <= index) lookStart = at;
-        }
-        let pinnedIdx = null;
-        for (const pin of ent.pins ?? []) {
-          const pIdx = layout.indexById.get(pin.box);
-          if (pIdx != null && lookStart <= pIdx && pIdx < index) pinnedIdx = pIdx;
-        }
-        if (pinnedIdx != null) {
-          addDep(pinnedIdx, 'memory');
+        const {lookStart} = activeLookInfo(ent, indexById, index, scope);
+        const validPins = validEntityPins(ent, indexById, index, {scope, lookStart, played});
+        const bestPin = bestEntityPin(validPins);
+        if (bestPin != null) {
+          addDep(bestPin[1], 'memory');
         } else {
           for (const cand of trackSlice.slice(0, -1)) {
-            if (cand < lookStart) continue;
+            if (!inLookWindow(cand, index, lookStart, scope)) continue;
             const cSched = boxes[cand].schedule;
             if (isRecord(cSched) && (cSched.entities ?? []).includes(entId)) {
               addDep(cand, 'memory');
@@ -947,16 +1137,10 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       const placeId = sched.place;
       if (placeId) {
         const placeEnt = norm.bible_entities.get(placeId);
-        let placeStart = 0;
-        if (placeEnt) {
-          for (const lk of placeEnt.looks ?? []) {
-            const at = layout.indexById.get(lk.from ?? '');
-            if (at != null && placeStart < at && at <= index) placeStart = at;
-          }
-        }
+        const placeStart = placeEnt ? activeLookInfo(placeEnt, indexById, index, scope).lookStart : null;
         for (let p = trackSlice.length - 2; p >= 0; p -= 1) {
           const cand = trackSlice[p];
-          if (cand < placeStart) continue;
+          if (!inLookWindow(cand, index, placeStart, scope)) continue;
           const cSched = boxes[cand].schedule;
           if (isRecord(cSched) && cSched.place === placeId) {
             addDep(cand, 'memory');
@@ -972,6 +1156,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
   } else if (mem === 'framepack') {
     const byId = norm.bible_entities;
     const {indexById, isTracks, starts, played} = layout;
+    const scope = layoutTrackScope(norm, layout);
     const isNewSceneCut = Boolean(box.cut && box.new_scene);
 
     let tier0 = null;
@@ -1010,14 +1195,10 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       const placeId = isRecord(sched) && typeof sched.place === 'string' && sched.place ? sched.place : null;
       if (placeId) {
         const placeEnt = byId.get(placeId);
-        const placeLookStart = placeEnt ? activeLookInfo(placeEnt, indexById, index).lookStart : 0;
+        const placeLookStart = placeEnt ? activeLookInfo(placeEnt, indexById, index, scope).lookStart : null;
         const placeMatches = [];
         for (const src of trackSlice.slice(0, -1)) {
-          if (!isTracks) {
-            if (src >= index || src < placeLookStart) continue;
-          } else {
-            if (starts[src] >= starts[index] || starts[src] < starts[placeLookStart]) continue;
-          }
+          if (!inLookWindow(src, index, placeLookStart, scope)) continue;
           const srcSched = boxes[src].schedule;
           if (isRecord(srcSched) && srcSched.place === placeId) {
             placeMatches.push(src);
@@ -1050,7 +1231,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
 
     const targetEntities = framepackBoxEntities(norm, index);
     const unshownTargetList = [...targetEntities]
-      .filter((eid) => !byId.has(eid) || !shownByPicture(box, indexById, index, byId.get(eid)))
+      .filter((eid) => !byId.has(eid) || !shownByPicture(box, indexById, index, byId.get(eid), scope))
       .sort();
     const unshownTargetSet = new Set(unshownTargetList);
     if (unshownTargetList.length > 0 && byId.size > 0) {
@@ -1060,31 +1241,15 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       for (const eid of unshownTargetList) {
         const ent = byId.get(eid);
         if (!ent) continue;
-        const {lookStart} = activeLookInfo(ent, indexById, index);
-        let bestPin = null;
-        const entPins = ent.pins ?? [];
-        for (let order = 0; order < entPins.length; order += 1) {
-          const pin = entPins[order];
-          const pIdx = indexById.get(pin.box);
-          const pFrame = pin.frame;
-          if (pIdx != null && lookStart <= pIdx && pIdx < index && pFrame >= 0 && pFrame < played[pIdx]) {
-            if (
-              bestPin == null
-              || pIdx > bestPin[0]
-              || (pIdx === bestPin[0] && (order > bestPin[1] || (order === bestPin[1] && pFrame > bestPin[2])))
-            ) {
-              bestPin = [pIdx, order, pFrame];
-            }
-          }
-        }
+        const {lookStart} = activeLookInfo(ent, indexById, index, scope);
+        const bestPin = bestEntityPin(validEntityPins(ent, indexById, index, {scope, lookStart, played}));
         let chosenSrcFrame = null;
         if (bestPin != null) {
-          chosenSrcFrame = [bestPin[0], bestPin[2]];
+          chosenSrcFrame = [bestPin[1], bestPin[3]];
         } else if (!entitiesInActivePlace.has(eid)) {
           for (let p = trackBefore.length - 1; p >= 0; p -= 1) {
             const src = trackBefore[p];
-            if (!isTracks && src < lookStart) continue;
-            if (isTracks && starts[src] < starts[lookStart]) continue;
+            if (!inLookWindow(src, index, lookStart, scope)) continue;
             if (framepackBoxEntities(norm, src).has(eid)) {
               chosenSrcFrame = [src, Math.max(0, played[src] - 5)];
               break;
@@ -1133,7 +1298,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       }
     }
 
-    const pool = [...poolMap.values()].sort((a, b) => (a.source - b.source) || (a.frame - b.frame));
+    const pool = [...poolMap.values()].sort((a, b) => compareOrderKey(a.source, b.source, scope) || (a.frame - b.frame));
 
     const coveredBoxes = new Set();
     const coveredEnt = new Set();
@@ -1216,7 +1381,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       }
       chosenMid = selectedPositions
         .map((p) => midCandidates[p])
-        .sort((a, b) => (a.source - b.source) || (a.frame - b.frame));
+        .sort((a, b) => compareOrderKey(a.source, b.source, scope) || (a.frame - b.frame));
     }
 
     if (tier0 != null) addDep(tier0[0], 'memory');
@@ -1287,22 +1452,36 @@ function expandPlanBoxes(plan, selectedKeys) {
   return order.filter((boxId) => included.has(boxId)).map((boxId) => ({kind: 'box', id: boxId}));
 }
 
+function normalizeBoxStatus(status) {
+  if (typeof status !== 'string') return '';
+  const normalized = status.trim().toLowerCase();
+  if (normalized === 'next' || normalized === 'waiting') return 'pending';
+  return normalized;
+}
+
 function resolveQueuedAndStatuses(norm, layout, {plan, steps, selectedKeys, boxStatuses}) {
   const statuses = new Map();
   if (isRecord(plan) && isRecord(plan.box_meta)) {
     for (const [boxId, meta] of Object.entries(plan.box_meta)) {
       if (isRecord(meta) && typeof meta.status === 'string') {
-        statuses.set(boxId, meta.status);
+        const normStatus = normalizeBoxStatus(meta.status);
+        if (normStatus) statuses.set(boxId, normStatus);
       }
     }
   }
   if (boxStatuses instanceof Map) {
     for (const [k, v] of boxStatuses.entries()) {
-      if (typeof k === 'string' && typeof v === 'string') statuses.set(k, v);
+      if (typeof k === 'string' && typeof v === 'string') {
+        const normStatus = normalizeBoxStatus(v);
+        if (normStatus) statuses.set(k, normStatus);
+      }
     }
   } else if (isRecord(boxStatuses)) {
     for (const [k, v] of Object.entries(boxStatuses)) {
-      if (typeof k === 'string' && typeof v === 'string') statuses.set(k, v);
+      if (typeof k === 'string' && typeof v === 'string') {
+        const normStatus = normalizeBoxStatus(v);
+        if (normStatus) statuses.set(k, normStatus);
+      }
     }
   }
 
@@ -2014,10 +2193,54 @@ export function applyContinuityAutoFixes(
     }
 
     if (simSteps) {
+      const renderPosById = new Map();
+      const layoutForOrder = buildLayout(norm);
+      layoutForOrder.renderOrder.forEach((boxIdx, pos) => {
+        renderPosById.set(norm.boxes[boxIdx].id, pos);
+      });
       simSteps.sort((a, b) => (
-        ((a.kind === 'box' ? (indexById.get(a.id) ?? 999999) : 999999))
-        - ((b.kind === 'box' ? (indexById.get(b.id) ?? 999999) : 999999))
+        ((a.kind === 'box' ? (renderPosById.get(a.id) ?? indexById.get(a.id) ?? 999999) : 999999))
+        - ((b.kind === 'box' ? (renderPosById.get(b.id) ?? indexById.get(b.id) ?? 999999) : 999999))
       ));
+      const {statuses: resolvedStatuses} = resolveQueuedAndStatuses(norm, layoutForOrder, {
+        plan,
+        steps: simSteps,
+        selectedKeys: (selectedKeys != null || addedKeys.length > 0) ? nextSelectedSet : null,
+        boxStatuses,
+      });
+      const boxLastPos = new Map();
+      simSteps.forEach((s, pos) => {
+        if (s.kind === 'box' && typeof s.id === 'string') boxLastPos.set(s.id, pos);
+      });
+      for (let pos = 0; pos < simSteps.length; pos += 1) {
+        const s = simSteps[pos];
+        if (s.kind !== 'box' || typeof s.id === 'string' === false) continue;
+        const boxIdx = indexById.get(s.id);
+        if (boxIdx == null) continue;
+        let followingId = isRecord(plan?.box_meta?.[s.id]) && typeof plan.box_meta[s.id].following_id === 'string'
+          ? plan.box_meta[s.id].following_id
+          : null;
+        if (!followingId) {
+          const nextIdx = layoutForOrder.nextAdj[boxIdx];
+          if (nextIdx != null && !layoutForOrder.fresh[nextIdx]) {
+            const nextBox = norm.boxes[nextIdx];
+            if (nextBox && !isExcluded(nextBox)) {
+              const nextStatus = resolvedStatuses.get(nextBox.id) ?? 'done';
+              if (nextStatus === 'done' || nextStatus === 'outdated') {
+                followingId = nextBox.id;
+              }
+            }
+          }
+        }
+        const followerScheduledAfter = Boolean(
+          followingId && (boxLastPos.get(followingId) ?? -1) > pos,
+        );
+        if (followerScheduledAfter) {
+          s.unfreeze_ending = true;
+        } else {
+          delete s.unfreeze_ending;
+        }
+      }
     }
   }
 
@@ -2070,6 +2293,7 @@ export function applyContinuityAutoFixes(
     selection_expanded: addedKeys.length > 0,
     added_keys: addedKeys,
     selected_keys: selectedKeys instanceof Set ? selectedKeys : [...nextSelectedSet],
+    steps: simSteps ? simSteps.map((s) => ({...s})) : null,
     preflight: post,
     undo,
   };
@@ -2138,10 +2362,12 @@ export function createContinuityPreflightPanel({
   onUndoAutoFix = null,
   onQueueAnyway = null,
   onToggleIncludeUpstream = null,
+  autoFixLabel = 'Auto-Fix Safe Continuity Gaps',
+  allowIncludeUpstream = true,
 } = {}) {
   ensureContinuityPreflightStyle();
 
-  let includeUpstream = true;
+  let includeUpstream = Boolean(allowIncludeUpstream);
 
   const root = el('section', 'h3ccp-guard');
   root.setAttribute('aria-label', 'Continuity preflight guard');
@@ -2164,19 +2390,27 @@ export function createContinuityPreflightPanel({
   const actionsRight = el('div', 'h3ccp-actions-right');
 
   const autoFixBtn = el('button', 'h3ccp-btn h3ccp-btn-autofix', 'Auto-Fix Safe Continuity Gaps');
+  if (autoFixLabel && autoFixLabel !== 'Auto-Fix Safe Continuity Gaps') {
+    autoFixBtn.textContent = autoFixLabel;
+  }
   autoFixBtn.type = 'button';
   autoFixBtn.dataset.action = 'autofix-continuity';
   autoFixBtn.addEventListener('click', () => {
-    if (!autoFixBtn.disabled) onAutoFix?.({includeUpstream});
+    if (!autoFixBtn.disabled) onAutoFix?.({includeUpstream: allowIncludeUpstream && includeUpstream});
   });
 
   // Button-based aria-pressed toggle (never an <input type="checkbox">) so clip-list checkbox selectors stay exact.
   const upstreamToggleBtn = el('button', 'h3ccp-toggle', 'Include missing upstream clips: On');
   upstreamToggleBtn.type = 'button';
   upstreamToggleBtn.dataset.action = 'toggle-include-upstream';
-  upstreamToggleBtn.setAttribute('aria-pressed', 'true');
+  upstreamToggleBtn.setAttribute('aria-pressed', includeUpstream ? 'true' : 'false');
+  if (!allowIncludeUpstream) {
+    upstreamToggleBtn.hidden = true;
+    upstreamToggleBtn.disabled = true;
+  }
   upstreamToggleBtn.title = 'Expand batch selection to include missing or outdated upstream continuation and memory prerequisites during Auto-Fix';
   upstreamToggleBtn.addEventListener('click', () => {
+    if (!allowIncludeUpstream || upstreamToggleBtn.disabled) return;
     includeUpstream = !includeUpstream;
     upstreamToggleBtn.setAttribute('aria-pressed', includeUpstream ? 'true' : 'false');
     upstreamToggleBtn.textContent = `Include missing upstream clips: ${includeUpstream ? 'On' : 'Off'}`;
@@ -2240,9 +2474,10 @@ export function createContinuityPreflightPanel({
       undoBtn.hidden = true;
     }
 
+    const effectiveIncludeUpstream = Boolean(allowIncludeUpstream && includeUpstream);
     const fixableWarnings = warnings.filter((w) => (
       w.auto_fixable
-      && (w.kind === 'upstream_prerequisite_missing' ? includeUpstream : canMutateTimeline)
+      && (w.kind === 'upstream_prerequisite_missing' ? effectiveIncludeUpstream : canMutateTimeline)
     ));
     const hasUpstreamWarnings = warnings.some((w) => w.kind === 'upstream_prerequisite_missing' && w.auto_fixable);
 
@@ -2259,7 +2494,7 @@ export function createContinuityPreflightPanel({
         el('span', 'h3ccp-kind-badge', KIND_BADGE_LABELS[w.kind] || w.kind),
       );
       const fixLabel = formatAutoFixBadge(w);
-      if (fixLabel && (w.kind === 'upstream_prerequisite_missing' ? includeUpstream : canMutateTimeline)) {
+      if (fixLabel && (w.kind === 'upstream_prerequisite_missing' ? effectiveIncludeUpstream : canMutateTimeline)) {
         top.append(el('span', 'h3ccp-fix-badge', fixLabel));
       }
       const msg = el('div', 'h3ccp-msg', w.message);
@@ -2276,7 +2511,7 @@ export function createContinuityPreflightPanel({
       ? `Apply ${fixableWarnings.length} undoable continuity ${fixableWarnings.length === 1 ? 'fix' : 'fixes'} in one transaction`
       : '';
 
-    upstreamToggleBtn.hidden = !(hasUpstreamWarnings || fixableWarnings.length > 0);
+    upstreamToggleBtn.hidden = !allowIncludeUpstream || !(hasUpstreamWarnings || fixableWarnings.length > 0);
 
     queueAnywayBtn.hidden = warnings.length === 0;
     queueAnywayBtn.disabled = stepsCount === 0;
@@ -2293,4 +2528,269 @@ export function createContinuityPreflightPanel({
     },
     update,
   };
+}
+
+export function openContinuityPreflightDialog({
+  timeline = null,
+  steps = [],
+  boxStatuses = null,
+  contextFrames = null,
+  title = 'Continuity Preflight',
+  subtitle = 'Review continuity and timing issues before queueing this render.',
+  opener = null,
+  mount = typeof document !== 'undefined' ? document.body : null,
+  editor = null,
+  history = null,
+  undoStep = null,
+  commit = null,
+  canMutateTimeline = true,
+  allowUpstreamPromotion = true,
+  onAutoFix = null,
+} = {}) {
+  const baseSteps = Array.isArray(steps) ? steps.map((s) => ({...s})) : [];
+  const activeTimeline = timeline ?? editor?.state ?? null;
+  if (!mount || typeof document === 'undefined' || !activeTimeline) {
+    return Promise.resolve({
+      action: 'proceed',
+      steps: baseSteps,
+      autoFixed: false,
+      appliedFixes: [],
+      promotedUpstream: false,
+    });
+  }
+
+  ensureContinuityPreflightStyle();
+  ensureFocusStyle();
+
+  let currentSteps = baseSteps.map((s) => ({...s}));
+  let currentReport = null;
+  const autoFixHistory = [];
+  const aggregatedAutoFix = () => (
+    autoFixHistory.length > 0
+      ? {applied: autoFixHistory.flatMap((entry) => entry.applied ?? [])}
+      : null
+  );
+  let promotedUpstream = false;
+  let confirmRender = null;
+
+  const titleId = `h3ccp-dialog-title-${++preflightDialogSeq}`;
+  const dialog = el('dialog', 'h3ccp-dialog');
+  dialog.tabIndex = -1;
+  dialog.setAttribute('data-h3c-surface', '');
+  dialog.setAttribute('aria-labelledby', titleId);
+  dialog.setAttribute('closedby', 'any');
+
+  const head = el('div', 'h3ccp-dialog-head');
+  const titleWrap = el('div');
+  const titleEl = el('h2', 'h3ccp-dialog-title', title);
+  titleEl.id = titleId;
+  const subtitleEl = el('p', 'h3ccp-dialog-subtitle', subtitle);
+  titleWrap.append(titleEl, subtitleEl);
+  const closeBtn = el('button', 'h3ccp-dialog-close', '×');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', 'Close');
+  head.append(titleWrap, closeBtn);
+
+  const body = el('div', 'h3ccp-dialog-body');
+  const foot = el('div', 'h3ccp-dialog-foot');
+  const cancelBtn = el('button', 'h3ccp-dialog-btn', 'Cancel');
+  cancelBtn.type = 'button';
+  const renderBtn = el('button', 'h3ccp-dialog-btn h3ccp-dialog-btn-primary', 'Render');
+  renderBtn.type = 'button';
+  renderBtn.dataset.action = 'confirm-preflight-render';
+  renderBtn.hidden = true;
+  renderBtn.disabled = true;
+  foot.append(cancelBtn, renderBtn);
+
+  const preflightPanel = createContinuityPreflightPanel({
+    autoFixLabel: 'Apply Safe Fixes',
+    allowIncludeUpstream: Boolean(allowUpstreamPromotion),
+    onAutoFix: ({includeUpstream}) => {
+      const effectiveInclude = Boolean(allowUpstreamPromotion && includeUpstream);
+      const fixRes = applyContinuityAutoFixes(activeTimeline, {
+        steps: currentSteps,
+        contextFrames,
+        boxStatuses,
+        includeUpstream: effectiveInclude,
+        mutateTimeline: canMutateTimeline,
+        editor,
+        history,
+        undoStep,
+        commit,
+      });
+      if (effectiveInclude && fixRes.added_keys.length > 0 && Array.isArray(fixRes.steps) && fixRes.steps.length > 0) {
+        currentSteps = fixRes.steps.map((s) => ({...s}));
+        promotedUpstream = true;
+      }
+      if (fixRes.applied.length > 0) {
+        autoFixHistory.push(fixRes);
+        onAutoFix?.(fixRes);
+      }
+      render();
+      const focusTarget = (!renderBtn.hidden && !renderBtn.disabled)
+        ? renderBtn
+        : (!preflightPanel.queueAnywayButton.hidden && !preflightPanel.queueAnywayButton.disabled)
+          ? preflightPanel.queueAnywayButton
+          : (!preflightPanel.undoButton.hidden ? preflightPanel.undoButton : cancelBtn);
+      focusTarget?.focus?.();
+    },
+    onUndoAutoFix: () => {
+      if (!autoFixHistory.length) return;
+      for (let i = autoFixHistory.length - 1; i >= 0; i -= 1) {
+        autoFixHistory[i].undo?.();
+      }
+      autoFixHistory.length = 0;
+      currentSteps = baseSteps.map((s) => ({...s}));
+      promotedUpstream = false;
+      render();
+      const focusTarget = (!preflightPanel.autoFixButton.hidden && !preflightPanel.autoFixButton.disabled)
+        ? preflightPanel.autoFixButton
+        : (!preflightPanel.queueAnywayButton.hidden && !preflightPanel.queueAnywayButton.disabled)
+          ? preflightPanel.queueAnywayButton
+          : cancelBtn;
+      focusTarget?.focus?.();
+    },
+    onQueueAnyway: () => {
+      confirmRender?.();
+    },
+    onToggleIncludeUpstream: () => {
+      render();
+      preflightPanel.upstreamToggleButton?.focus?.();
+    },
+  });
+
+  body.append(preflightPanel.root);
+  dialog.append(head, body, foot);
+  const announcer = createLiveAnnouncer({container: dialog});
+  let hasRendered = false;
+  let lastAnnouncement = '';
+
+  function render() {
+    currentReport = runContinuityPreflight(activeTimeline, {
+      steps: currentSteps,
+      contextFrames,
+      boxStatuses,
+    });
+    preflightPanel.update({
+      report: currentReport,
+      stepsCount: currentSteps.length,
+      lastAutoFix: aggregatedAutoFix(),
+      canMutateTimeline,
+    });
+
+    const warningsCount = currentReport.warnings.length;
+    if (warningsCount === 0) {
+      renderBtn.hidden = false;
+      renderBtn.disabled = currentSteps.length === 0;
+      renderBtn.textContent = promotedUpstream && currentSteps.length > 1
+        ? `Render ${currentSteps.length} clips in order`
+        : 'Render';
+    } else {
+      renderBtn.hidden = true;
+      renderBtn.disabled = true;
+    }
+
+    const announcement = warningsCount === 0
+      ? 'Continuity preflight issues resolved. Ready to render.'
+      : `${warningsCount} continuity preflight ${warningsCount === 1 ? 'issue' : 'issues'} found.`;
+    if (hasRendered && announcement !== lastAnnouncement) {
+      announcer.announce(announcement, {politeness: 'polite', dedupe: true});
+    }
+    lastAnnouncement = announcement;
+    hasRendered = true;
+  }
+
+  render();
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let controller = null;
+    const docRef = typeof document !== 'undefined' ? document : null;
+    const winRef = typeof globalThis.window !== 'undefined' && globalThis.window !== docRef
+      ? globalThis.window
+      : null;
+    const hasWinEvents = Boolean(
+      winRef
+      && typeof winRef.addEventListener === 'function'
+      && typeof winRef.removeEventListener === 'function',
+    );
+    const hasDocEvents = Boolean(
+      docRef
+      && typeof docRef.addEventListener === 'function'
+      && typeof docRef.removeEventListener === 'function',
+    );
+    const onCaptureKeyDown = (event) => {
+      if (settled || !dialog.open) return;
+      if (event.key === 'Escape') {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        finish({action: 'cancel'});
+        return;
+      }
+      if (!dialog.contains(event.target)) {
+        const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+        if (
+          event.key === ' '
+          || event.key === 'Spacebar'
+          || event.key === 'Backspace'
+          || event.key === 'Delete'
+          || ((event.ctrlKey || event.metaKey) && ['z', 'y', 'k', 's'].includes(keyLower))
+        ) {
+          event.preventDefault?.();
+        }
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        dialog.focus?.({preventScroll: true});
+      }
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (hasWinEvents) winRef.removeEventListener('keydown', onCaptureKeyDown, true);
+      if (hasDocEvents) docRef.removeEventListener('keydown', onCaptureKeyDown, true);
+      announcer.destroy();
+      dialog.returnValue = '';
+      controller?.close({restoreFocus: true});
+      resolve(result);
+    };
+
+    confirmRender = () => {
+      if (!currentSteps.length) return;
+      const summaryFix = aggregatedAutoFix();
+      finish({
+        action: (allowUpstreamPromotion && promotedUpstream) ? 'promote_steps' : 'proceed',
+        steps: currentSteps.map((s) => ({...s})),
+        autoFixed: Boolean(summaryFix?.applied?.length),
+        appliedFixes: summaryFix?.applied ?? [],
+        promotedUpstream: Boolean(allowUpstreamPromotion && promotedUpstream),
+      });
+    };
+
+    closeBtn.addEventListener('click', () => finish({action: 'cancel'}));
+    cancelBtn.addEventListener('click', () => finish({action: 'cancel'}));
+    renderBtn.addEventListener('click', () => {
+      if (!renderBtn.disabled) confirmRender();
+    });
+
+    if (hasWinEvents) winRef.addEventListener('keydown', onCaptureKeyDown, true);
+    if (hasDocEvents) docRef.addEventListener('keydown', onCaptureKeyDown, true);
+    controller = openAccessibleModalDialog(dialog, {
+      mount,
+      previousFocus: opener,
+      initialFocus: () => (
+        (!preflightPanel.autoFixButton.hidden && !preflightPanel.autoFixButton.disabled)
+          ? preflightPanel.autoFixButton
+          : (!preflightPanel.queueAnywayButton.hidden && !preflightPanel.queueAnywayButton.disabled)
+            ? preflightPanel.queueAnywayButton
+            : (!renderBtn.hidden && !renderBtn.disabled)
+              ? renderBtn
+              : cancelBtn
+      ),
+      fallbackFocus: () => mount,
+      stopKeydownPropagation: true,
+      removeOnClose: true,
+      onClose: () => finish({action: 'cancel'}),
+    });
+  });
 }
