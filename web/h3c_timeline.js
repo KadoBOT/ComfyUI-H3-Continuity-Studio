@@ -1146,6 +1146,7 @@ export class TimelineHost {
   }
 
   dismissModelPreflight() {
+    this._preflightResetToken = (this._preflightResetToken || 0) + 1;
     this.feedMessage = null;
     this._setModelPreflight(null, null, { reason: 'dismissed' });
   }
@@ -1179,6 +1180,7 @@ export class TimelineHost {
   }
 
   async runPendingPreflightAction() {
+    if (this.removed) return null;
     const token = this._preflightResetToken;
     const pendingAction = this._pendingPreflightAction;
     this.feedMessage = null;
@@ -1226,8 +1228,11 @@ export class TimelineHost {
       return report;
     }
     this.feedMessage = null;
-    this._setModelPreflight(null, null, { reason: 'resolved' });
+    if (this._isMissingModelFailure()) {
+      this.lastEndedPromptId = null;
+    }
     if (retry && typeof pendingAction === 'function') {
+      this._setModelPreflight(null, null, { reason: 'resolved' });
       try {
         await pendingAction({ skipPreflight: true });
       } catch (error) {
@@ -1236,6 +1241,10 @@ export class TimelineHost {
         this.showProgress();
         throw error;
       }
+    } else if (typeof pendingAction === 'function') {
+      this._setModelPreflight({ ...report, resolved: true }, pendingAction, { reason: 'resolved' });
+    } else {
+      this._setModelPreflight(null, null, { reason: 'resolved' });
     }
     return report;
   }
@@ -1261,6 +1270,7 @@ export class TimelineHost {
     const parts = String(nodeId ?? '').split(':').filter(Boolean);
     if (!root || !parts.length) return { node: null, graph: root ?? null };
     let graph = root;
+    const visited = new Set([root]);
     for (let i = 0; i < parts.length; i += 1) {
       const part = parts[i];
       const numericId = Number(part);
@@ -1270,9 +1280,10 @@ export class TimelineHost {
       if (!found) return { node: null, graph };
       if (i === parts.length - 1) return { node: found, graph };
       const nextGraph = found.subgraph ?? found.innerGraph ?? null;
-      if (!nextGraph || typeof nextGraph.getNodeById !== 'function') {
+      if (!nextGraph || typeof nextGraph.getNodeById !== 'function' || visited.has(nextGraph)) {
         return { node: null, graph };
       }
+      visited.add(nextGraph);
       graph = nextGraph;
     }
     return { node: null, graph };
@@ -1414,7 +1425,7 @@ export class TimelineHost {
       } else if (typeof canvas?.setGraph === 'function') {
         try {
           const result = canvas.setGraph(targetGraph);
-          switched = result !== false;
+          switched = result !== false && canvas.graph === targetGraph;
         } catch {
           switched = false;
         }
@@ -1429,7 +1440,11 @@ export class TimelineHost {
         }
       }
     } else if (canvas && targetGraph && canvas.graph !== targetGraph) {
-      canvas.setGraph?.(targetGraph);
+      try {
+        canvas.setGraph?.(targetGraph);
+      } catch {
+        /* ignore */
+      }
     }
 
     shown.close();
@@ -1442,9 +1457,6 @@ export class TimelineHost {
       const message = `Selected outer subgraph node "${label}". Open it to edit nested node ${rawId}.`;
       this.feedMessage = message;
       this.showProgress();
-      if (shown.host === this && typeof shown.showStatusToast === 'function') {
-        shown.showStatusToast(message);
-      }
       app.extensionManager?.toast?.add?.({
         severity: 'info',
         summary: 'H3 Continuity Studio',
@@ -2331,6 +2343,10 @@ export class TimelineHost {
       resetHostProjectClients(this);
       abortHostStoryJobs(this);
       this._resetBatchState?.();
+    } else if ((project.timeline && typeof project.timeline === 'object') || typeof project.revision === 'number') {
+      this.modelPreflight = null;
+      this._pendingPreflightAction = null;
+      this._preflightResetToken = (this._preflightResetToken || 0) + 1;
     }
     if (project.id) {
       if (project.id !== prevProjectId && !(typeof project.folder === 'string' && project.folder.trim())) {
@@ -2389,6 +2405,7 @@ export class TimelineHost {
     if (shown.host === this) {
       if (!switchedProject && preserveSelection && typeof shown.onExternalProjectSynced === 'function') {
         shown.onExternalProjectSynced(note, checkpoints);
+        shown.syncModelPreflight?.();
       } else {
         shown.onProjectSwitched?.();
       }

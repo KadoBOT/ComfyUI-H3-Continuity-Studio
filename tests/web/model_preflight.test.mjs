@@ -3029,3 +3029,322 @@ test('TimelineHost.relinkWorkflowModels clears missing-model failure alert, pres
     clearTimeout(host.referenceTimer);
   }
 });
+
+test('TimelineHost preflight review regressions: same-project reload invalidation, dismiss mid-flight race, silent setGraph no-op, recheck({ retry: false }) resolution, cycle guard, and removed guard', async () => {
+  setupStudioDom();
+  const { workflow, output: starterOutput } = loadStarterWorkflowPrompt({ mismatchLoaders: true });
+  const liveOutput = structuredClone(starterOutput);
+  const promptCalls = [];
+  const listeners = new Map();
+  let promptCounter = 0;
+
+  const makeGraphNode = (wfNode, inputKey) => {
+    const widget = inputKey ? {
+      name: inputKey,
+      value: liveOutput[String(wfNode.id)].inputs[inputKey],
+      callback(val) {
+        liveOutput[String(wfNode.id)].inputs[inputKey] = val;
+      },
+    } : null;
+    return {
+      id: wfNode.id,
+      type: wfNode.type,
+      title: wfNode.title,
+      widgets: widget ? [widget] : [],
+      setDirtyCanvas() {},
+    };
+  };
+
+  const loaderInputByNode = { 1: 'unet_name', 2: 'clip_name', 3: 'vae_name', 4: 'vae_name' };
+  const graphNodes = new Map(workflow.nodes.map((n) => [n.id, makeGraphNode(n, loaderInputByNode[n.id])]));
+
+  // Nested subgraph 20:30 for silent setGraph no-op test.
+  const subChildNode = { id: 30, type: 'VAELoader', title: 'Subgraph VAE', widgets: [] };
+  const subGraph = {
+    id: 'sub-20-noop',
+    getNodeById(id) { return Number(id) === 30 ? subChildNode : null; },
+  };
+  const outerSubgraphNode = {
+    id: 20,
+    type: 'SubgraphNode',
+    title: 'Silent Group',
+    subgraph: subGraph,
+    widgets: [],
+  };
+  graphNodes.set(20, outerSubgraphNode);
+
+  // Cyclic subgraph 40:40:40 for _resolveWorkflowNode cycle guard test.
+  const cyclicGraph = {
+    id: 'sub-cycle',
+    getNodeById(id) { return Number(id) === 40 ? cyclicNode : null; },
+  };
+  const cyclicNode = {
+    id: 40,
+    type: 'SubgraphNode',
+    title: 'Cyclic Group',
+    subgraph: cyclicGraph,
+    widgets: [],
+  };
+  graphNodes.set(40, cyclicNode);
+
+  const rootGraph = {
+    id: 'g-preflight-regressions',
+    getNodeById(id) { return graphNodes.get(Number(id)) ?? graphNodes.get(id) ?? null; },
+    setDirtyCanvas() {},
+  };
+
+  const canvasState = {
+    graph: rootGraph,
+    selected: null,
+    centered: null,
+    silentNoOpSetGraph: false,
+    throwOnRootSetGraph: false,
+  };
+  const extToasts = [];
+  let deferGraphToPrompt = null;
+
+  const comfyApp = {
+    rootGraph,
+    graph: rootGraph,
+    canvas: {
+      get graph() { return canvasState.graph; },
+      set graph(g) { canvasState.graph = g; },
+      setGraph(g) {
+        if (canvasState.silentNoOpSetGraph && g !== rootGraph) {
+          // Silently no-op: returns undefined without changing canvas.graph
+          return undefined;
+        }
+        if (canvasState.throwOnRootSetGraph && g === rootGraph) {
+          throw new Error('Root setGraph failed');
+        }
+        canvasState.graph = g;
+      },
+      deselectAllNodes() { canvasState.selected = null; },
+      selectNode(n) { canvasState.selected = n; },
+      centerOnNode(n) { canvasState.centered = n; },
+      setDirty() {},
+    },
+    extensionManager: {
+      toast: {
+        add(payload) { extToasts.push(payload); },
+      },
+    },
+    ui: { settings: { getSettingValue: () => 0 } },
+    registerExtension() {},
+    async graphToPrompt() {
+      if (deferGraphToPrompt) await deferGraphToPrompt;
+      return { output: structuredClone(liveOutput), workflow: structuredClone(workflow) };
+    },
+  };
+
+  const comfyApi = {
+    emit(type, detail) {
+      for (const fn of listeners.get(type) ?? []) fn({ detail });
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    async fetchApi(url, init = {}) {
+      if (url === '/object_info') {
+        return { ok: true, status: 200, json: async () => STARTER_OBJECT_INFO_INSTALLED };
+      }
+      if (url === '/prompt') {
+        promptCounter += 1;
+        promptCalls.push(JSON.parse(init.body));
+        return { ok: true, status: 200, text: async () => JSON.stringify({ prompt_id: `p-reg-${promptCounter}` }), json: async () => ({ prompt_id: `p-reg-${promptCounter}` }) };
+      }
+      if (url.startsWith('/h3c/timeline/batches')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, batches: [], active_batch_id: null }), json: async () => ({ ok: true, batches: [], active_batch_id: null }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }), json: async () => ({ ok: true }) };
+    },
+  };
+
+  const prevApp = globalThis.__H3C_TEST_APP__;
+  const prevApi = globalThis.__H3C_TEST_API__;
+  const savedAppProps = prevApp ? { ...prevApp } : null;
+  const savedApiProps = prevApi ? { ...prevApi } : null;
+  const emitApi = (type, detail) => {
+    if (prevApi && typeof savedApiProps?.emit === 'function') {
+      savedApiProps.emit(type, detail);
+    } else {
+      for (const fn of listeners.get(type) ?? []) fn({ detail });
+    }
+  };
+  if (prevApp) Object.assign(prevApp, comfyApp);
+  else globalThis.__H3C_TEST_APP__ = comfyApp;
+  if (prevApi) {
+    Object.assign(prevApi, { fetchApi: comfyApi.fetchApi, emit: emitApi });
+  } else {
+    globalThis.__H3C_TEST_API__ = comfyApi;
+  }
+
+  const { TimelineHost } = await import('../../web/h3c_timeline.js');
+  const node = {
+    id: 5,
+    graph: rootGraph,
+    properties: {},
+    widgets: [
+      { name: 'timeline', value: liveOutput['5'].inputs.timeline, computeSize: () => [200, 20] },
+      { name: 'name', value: 'regression_seq' },
+      { name: 'context_frames', value: 39 },
+    ],
+    inputs: [],
+    outputs: [],
+    size: [440, 320],
+    addDOMWidget: () => ({ serialize: false, options: {} }),
+    addWidget: () => ({ serialize: false, options: {} }),
+    setDirtyCanvas() {},
+  };
+
+  const host = new TimelineHost(node);
+  host.saved = { ready: Promise.resolve(), flush: async () => {}, changed() {}, destroy() {} };
+
+  const relinkAllFour = () => host.relinkWorkflowModels([
+    { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+    { nodeId: '2', inputName: 'clip_name', value: 'minimax-h3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors' },
+    { nodeId: '3', inputName: 'vae_name', value: 'minimax-h3/minimax_h3_video_vae_int8_convrot.safetensors' },
+    { nodeId: '4', inputName: 'vae_name', value: 'minimax-h3/minimax_h3_audio_vae_fp32.safetensors' },
+  ]);
+
+  try {
+    // 1) Same-project revision reload via applyLoadedProject() clears modelPreflight, _pendingPreflightAction, and bumps _preflightResetToken.
+    host.projectStore.bind('proj-same', 1, 'sig-1');
+    const blocked = await host.queue(1, 1);
+    assert.deepEqual(blocked, { preflightBlocked: true });
+    await relinkAllFour();
+    assert.equal(host.modelPreflight?.resolved, true);
+    assert.equal(host.hasPendingPreflightAction(), true);
+    const tokenBeforeReload = host._preflightResetToken;
+
+    const reloadedTimeline = JSON.parse(liveOutput['5'].inputs.timeline);
+    host.applyLoadedProject({
+      id: 'proj-same',
+      revision: 2,
+      disk_sig: 'sig-2',
+      sequence: 'regression_seq',
+      timeline: reloadedTimeline,
+    }, { preserveSelection: true });
+
+    assert.equal(host.modelPreflight, null, 'same-project revision reload must clear modelPreflight');
+    assert.equal(host.hasPendingPreflightAction(), false, 'same-project revision reload must clear _pendingPreflightAction');
+    assert.ok(host._preflightResetToken > tokenBeforeReload, 'same-project revision reload must bump _preflightResetToken');
+    await host.runPendingPreflightAction();
+    assert.equal(promptCalls.length, 0, 'Render now after same-project reload must NOT queue stale render');
+
+    // 2) Dismissing preflight while relinkWorkflowModels or recheckModelPreflight is in flight must NOT resurrect banner or pendingAction.
+    liveOutput['1'].inputs.unet_name = 'minimax-h3\\missing.safetensors';
+    await host.queue(1, 1);
+    assert.equal(host.hasPendingPreflightAction(), true);
+
+    let releaseRelink;
+    deferGraphToPrompt = new Promise((r) => { releaseRelink = r; });
+    const inFlightRelink = host.relinkWorkflowModels([
+      { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+    ]);
+    const tokenBeforeDismiss = host._preflightResetToken;
+    host.dismissModelPreflight();
+    assert.ok(host._preflightResetToken > tokenBeforeDismiss, 'dismissModelPreflight must increment _preflightResetToken');
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
+    releaseRelink();
+    deferGraphToPrompt = null;
+    const relinkRes = await inFlightRelink;
+    assert.equal(relinkRes, null, 'in-flight relink must abort after dismissModelPreflight');
+    assert.equal(host.modelPreflight, null, 'dismissed banner must not be resurrected by in-flight relink');
+    assert.equal(host.hasPendingPreflightAction(), false, 'dismissed pendingAction must not be resurrected by in-flight relink');
+
+    // Same race check for in-flight recheckModelPreflight.
+    liveOutput['1'].inputs.unet_name = 'minimax-h3\\missing.safetensors';
+    await host.queue(1, 1);
+    liveOutput['1'].inputs.unet_name = 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors';
+    let releaseRecheck;
+    deferGraphToPrompt = new Promise((r) => { releaseRecheck = r; });
+    const inFlightRecheck = host.recheckModelPreflight({ retry: false });
+    host.dismissModelPreflight();
+    releaseRecheck();
+    deferGraphToPrompt = null;
+    const recheckRes = await inFlightRecheck;
+    assert.equal(recheckRes, null, 'in-flight recheck must abort after dismissModelPreflight');
+    assert.equal(host.modelPreflight, null, 'dismissed banner must not be resurrected by in-flight recheck');
+    assert.equal(host.hasPendingPreflightAction(), false, 'dismissed pendingAction must not be resurrected by in-flight recheck');
+
+    // 3) recheckModelPreflight({ retry: false }) when report.ok clears missing_model failure alert and transitions to resolved ready state.
+    await host.queue(1, 1);
+    assert.equal(promptCalls.length, 1);
+    emitApi('execution_start', { prompt_id: 'p-reg-1' });
+    emitApi('execution_error', {
+      prompt_id: 'p-reg-1',
+      node_id: '1',
+      node_type: 'UNETLoader',
+      exception_message: "Value not in list: unet_name: 'minimax-h3\\missing.safetensors' not in [...]",
+    });
+    assert.equal(host.lastEndedPromptId, 'p-reg-1');
+    assert.ok(host.watch().failure);
+    const recheckOk = await host.recheckModelPreflight({ retry: false });
+    assert.equal(recheckOk.ok, true);
+    assert.equal(host.lastEndedPromptId, null, 'recheckModelPreflight({ retry: false }) must clear missing_model failure');
+    assert.equal(host.watch().failure, null);
+    assert.equal(host.modelPreflight?.resolved, true, 'recheckModelPreflight({ retry: false }) must transition to resolved ready banner');
+    assert.equal(host.hasPendingPreflightAction(), true, 'recheckModelPreflight({ retry: false }) must preserve pendingAction');
+    host.dismissModelPreflight();
+
+    // Non-model failure (CUDA OOM) must NOT be cleared by recheckModelPreflight({ retry: false }).
+    await host.queue(1, 1);
+    assert.equal(promptCalls.length, 2);
+    emitApi('execution_start', { prompt_id: 'p-reg-2' });
+    emitApi('execution_error', {
+      prompt_id: 'p-reg-2',
+      node_id: '10',
+      node_type: 'KSampler',
+      exception_message: 'CUDA out of memory',
+    });
+    await host.recheckModelPreflight({ retry: false });
+    assert.equal(host.lastEndedPromptId, 'p-reg-2', 'non-model failure must remain intact after recheckModelPreflight');
+    host.dismissSingleClipFailure();
+    host.dismissModelPreflight();
+
+    // 4) focusWorkflowNode handles silent canvas.setGraph no-op by falling back to outerNode + toast, and catches non-nested setGraph throws.
+    canvasState.graph = rootGraph;
+    canvasState.silentNoOpSetGraph = true;
+    canvasState.selected = null;
+    canvasState.centered = null;
+    extToasts.length = 0;
+    host.feedMessage = null;
+    assert.equal(host.focusWorkflowNode('20:30'), true);
+    assert.equal(canvasState.graph, rootGraph, 'silent setGraph no-op must keep canvas on rootGraph');
+    assert.equal(canvasState.selected, outerSubgraphNode, 'silent setGraph no-op must fall back to outer wrapper node');
+    assert.equal(canvasState.centered, outerSubgraphNode, 'silent setGraph no-op must center on outer wrapper node');
+    assert.match(host.feedMessage || '', /Silent Group.*20:30/);
+    assert.equal(extToasts.length, 1, 'silent setGraph no-op fallback must emit extensionManager toast');
+    canvasState.silentNoOpSetGraph = false;
+
+    // Non-nested branch: canvas currently on subGraph, switching back to rootGraph throws -> caught cleanly.
+    canvasState.graph = subGraph;
+    canvasState.throwOnRootSetGraph = true;
+    assert.equal(host.focusWorkflowNode('1'), true);
+    canvasState.throwOnRootSetGraph = false;
+    canvasState.graph = rootGraph;
+
+    // 5) _resolveWorkflowNode cycle guard terminates cleanly on cyclic subgraph references.
+    const cyclicRes = host._resolveWorkflowNode('40:40:40:40');
+    assert.equal(cyclicRes.node, null, 'cyclic subgraph path must terminate and return null');
+
+    // 6) runPendingPreflightAction early-returns null without executing pendingAction when host.removed is true.
+    let pendingCalled = 0;
+    host._setModelPreflight({ ok: true, resolved: true, missing: [] }, () => { pendingCalled += 1; });
+    host.removed = true;
+    const removedRun = await host.runPendingPreflightAction();
+    assert.equal(removedRun, null);
+    assert.equal(pendingCalled, 0, 'removed host must not invoke pendingAction');
+  } finally {
+    if (prevApp && savedAppProps) Object.assign(prevApp, savedAppProps);
+    if (prevApi && savedApiProps) Object.assign(prevApi, savedApiProps);
+    host.removed = true;
+    clearTimeout(host.timer);
+    clearTimeout(host.stillTimer);
+    clearTimeout(host.referenceTimer);
+  }
+});
