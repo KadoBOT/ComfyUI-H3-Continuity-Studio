@@ -1,7 +1,7 @@
 // Descript-style Interactive Transcript & Paper-Edit Panel for H3 Continuity Studio.
 // Pure client-side DOM over existing `timed_text` / `text_lanes`, `TimelineEditor`, and `h3c_timed_text.mjs`.
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {
   conformTimedText,
@@ -9,9 +9,10 @@ import {
   formatVtt,
   textClock,
   validateTimedText,
-} from './h3c_timed_text.mjs?v=690557b38fc1';
+} from './h3c_timed_text.mjs?v=108c84884148';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {RANGE_EDIT_COPY} from './h3c_copy.mjs?v=9c6375399648';
+import {commitWithUndoToast} from './h3c_history.mjs?v=a95ce4ce3274';
+import {RANGE_EDIT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
 
 const STYLE_ID = 'h3c-transcript-panel-style';
 const PLAYHEAD_HOOK = Symbol.for('h3c.transcriptPlayheadListeners');
@@ -673,21 +674,33 @@ export class TranscriptPanel {
 
     const win = this._computeSnappedWindow(cls);
     try {
-      editor.host?.undoStep?.();
-      const patchId = model.addPatch(editor.state, cls.boxIndex, {
-        kind: 'ai_chunk',
-        in_frame: cls.localIn,
-        out_frame: cls.localOut,
-        snapped_start: win?.snapped_start ?? null,
-        snapped_end: win?.snapped_end ?? null,
-        exit_mode: 'keep_ending',
-        audio_mode: 'regenerate',
-      }, {bypassOverlapping: true});
-      editor.selected = cls.boxIndex;
-      if ('selectionAnchor' in editor) editor.selectionAnchor = cls.boxIndex;
-      if (editor.selectedIds) editor.selectedIds = new Set([box.id]);
-      editor.commit?.();
-      editor.host?.undoStep?.();
+      const outcome = commitWithUndoToast(editor, () => {
+        const patchId = model.addPatch(editor.state, cls.boxIndex, {
+          kind: 'ai_chunk',
+          in_frame: cls.localIn,
+          out_frame: cls.localOut,
+          snapped_start: win?.snapped_start ?? null,
+          snapped_end: win?.snapped_end ?? null,
+          exit_mode: 'keep_ending',
+          audio_mode: 'regenerate',
+        }, {bypassOverlapping: true});
+        editor.selected = cls.boxIndex;
+        if ('selectionAnchor' in editor) editor.selectionAnchor = cls.boxIndex;
+        if (editor.selectedIds) editor.selectedIds = new Set([box.id]);
+        return patchId;
+      }, {
+        toast: () => `Prepared AI chunk patch on Clip ${cls.boxIndex + 1} (f${cls.localIn}–f${cls.localOut})`,
+      });
+      if (!outcome.committed) {
+        if (outcome.readOnly) {
+          this.showError('Timeline is read-only.');
+          return {routed: 'none', reason: 'readonly'};
+        }
+        const msg = editor.followNote || 'Could not commit timeline changes.';
+        this.showError(msg);
+        return {routed: 'none', reason: 'commit_failed', error: msg};
+      }
+      const patchId = outcome.result;
       editor.inspect?.({kind: 'patch', boxId: box.id, patchId});
       this.showError('');
       this.showNotice(`Prepared AI visual+audio chunk on Clip ${cls.boxIndex + 1} (f${cls.localIn}–f${cls.localOut}).`);
@@ -733,10 +746,21 @@ export class TranscriptPanel {
         if (typeof editor.updatePatch === 'function') {
           editor.updatePatch(box.id, existing.id, updates);
         } else {
-          editor.host?.undoStep?.();
-          model.updatePatch(editor.state, cls.boxIndex, existing.id, updates);
-          editor.commit?.();
-          editor.host?.undoStep?.();
+          const outcome = commitWithUndoToast(editor, () => {
+            model.updatePatch(editor.state, cls.boxIndex, existing.id, updates);
+            return existing.id;
+          }, {
+            toast: () => `${audioMode === 'duck' ? `Ducked (${gainDb} dB)` : 'Muted'} words on Clip ${cls.boxIndex + 1} (f${cls.localIn}–f${cls.localOut})`,
+          });
+          if (!outcome.committed) {
+            if (outcome.readOnly) {
+              this.showError('Timeline is read-only.');
+              return {routed: 'none', reason: 'readonly'};
+            }
+            const msg = editor.followNote || 'Could not commit timeline changes.';
+            this.showError(msg);
+            return {routed: 'none', reason: 'commit_failed', error: msg};
+          }
         }
       }
       editor.selected = cls.boxIndex;
@@ -769,20 +793,32 @@ export class TranscriptPanel {
     }
 
     try {
-      editor.host?.undoStep?.();
-      const patchId = model.addPatch(editor.state, cls.boxIndex, {
-        kind: 'audio_patch',
-        in_frame: cls.localIn,
-        out_frame: cls.localOut,
-        audio_mode: audioMode,
-        fade_in: 0,
-        fade_out: 0,
-        ...(audioMode === 'duck' ? {gain_db: gainDb} : {}),
-      }, {bypassOverlapping: true});
-      editor.selected = cls.boxIndex;
-      if (editor.selectedIds) editor.selectedIds = new Set([box.id]);
-      editor.commit?.();
-      editor.host?.undoStep?.();
+      const outcome = commitWithUndoToast(editor, () => {
+        const patchId = model.addPatch(editor.state, cls.boxIndex, {
+          kind: 'audio_patch',
+          in_frame: cls.localIn,
+          out_frame: cls.localOut,
+          audio_mode: audioMode,
+          fade_in: 0,
+          fade_out: 0,
+          ...(audioMode === 'duck' ? {gain_db: gainDb} : {}),
+        }, {bypassOverlapping: true});
+        editor.selected = cls.boxIndex;
+        if (editor.selectedIds) editor.selectedIds = new Set([box.id]);
+        return patchId;
+      }, {
+        toast: () => `${audioMode === 'duck' ? `Ducked (${gainDb} dB)` : 'Muted'} words on Clip ${cls.boxIndex + 1} (f${cls.localIn}–f${cls.localOut})`,
+      });
+      if (!outcome.committed) {
+        if (outcome.readOnly) {
+          this.showError('Timeline is read-only.');
+          return {routed: 'none', reason: 'readonly'};
+        }
+        const msg = editor.followNote || 'Could not commit timeline changes.';
+        this.showError(msg);
+        return {routed: 'none', reason: 'commit_failed', error: msg};
+      }
+      const patchId = outcome.result;
       editor.inspect?.({kind: 'patch', boxId: box.id, patchId});
       this.showError('');
       this.showNotice(
@@ -871,12 +907,23 @@ export class TranscriptPanel {
       try {
         const activeTake = editor.activeTakeCreatedFor?.(splitTarget.boxIndex) ?? null;
         const patchMap = editor.patchCreatedMapFor?.(splitTarget.boxIndex) ?? null;
-        editor.host?.undoStep?.();
-        res = model.splitClipAt(editor.state, splitTarget.boxIndex, splitTarget.localFrame, activeTake, patchMap);
-        editor.selected = res.rightIndex;
-        if (editor.selectedIds) editor.selectedIds = new Set([res.rightId]);
-        editor.commit?.();
-        editor.host?.undoStep?.();
+        const outcome = commitWithUndoToast(editor, () => {
+          const splitRes = model.splitClipAt(editor.state, splitTarget.boxIndex, splitTarget.localFrame, activeTake, patchMap);
+          editor.selected = splitRes.rightIndex;
+          if (editor.selectedIds) editor.selectedIds = new Set([splitRes.rightId]);
+          return splitRes;
+        }, {
+          toast: () => `Split Clip ${splitTarget.boxIndex + 1} at f${splitTarget.frame}`,
+        });
+        if (!outcome.committed) {
+          if (outcome.readOnly) {
+            this.showError('Timeline is read-only.');
+          } else {
+            this.showError(editor.followNote || 'Could not commit timeline changes.');
+          }
+          return null;
+        }
+        res = outcome.result;
       } catch (error) {
         this.showError(error?.message ?? String(error));
         return null;

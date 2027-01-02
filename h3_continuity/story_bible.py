@@ -10,6 +10,15 @@ import json
 import re
 
 from . import h3_prompt_compile as compiler, prompt_spec as ps_mod, timeline as rules, tracks
+from ._look_scope import (
+    active_look_info,
+    active_look_start,
+    in_look_window,
+    look_at,
+    order_key,
+    pictures_at,
+    valid_entity_pins,
+)
 
 DEFINITION = re.compile(r"(?m)^(<Subject [1-9]\d*>)\s+is\s+(.+?)\s*$")
 
@@ -171,63 +180,10 @@ def track_scope(timeline):
     }
 
 
-def look_at(entity, ids, index, *, position=None, scope=None):
-    """0 for the entity's description, or k for looks[k-1]: its latest look starting at or before box `index` of the
-    box ids `ids`. A look whose box is missing has no effect. When `scope` is given for a multi-track timeline,
-    only looks on the target clip's track are considered and ordered by chronological box start."""
-    if not entity["looks"]:
-        return 0
-    if position is None:
-        position = {box: number for number, box in enumerate(ids)}
-    if scope is None:
-        chosen, start = 0, -1
-        for number, look in enumerate(entity["looks"], 1):
-            at = position.get(look["from"])
-            if at is not None and start < at <= index:
-                chosen, start = number, at
-        return chosen
-    target_track, target_start = scope["track"][index], scope["start"][index]
-    chosen, best_start = 0, None
-    for number, look in enumerate(entity["looks"], 1):
-        at = position.get(look["from"])
-        if at is None or scope["track"][at] != target_track:
-            continue
-        look_start = scope["start"][at]
-        if look_start <= target_start and (best_start is None or look_start > best_start):
-            chosen, best_start = number, look_start
-    return chosen
-
-
 def wording(entity, ids, index, *, position=None, scope=None):
     """The entity's wording at box `index` of the box ids `ids`."""
     look = look_at(entity, ids, index, position=position, scope=scope)
     return entity["looks"][look - 1]["description"] if look else entity["description"]
-
-
-def pictures_at(entity, ids, index, *, position=None, scope=None):
-    """The entity's pictures at box `index` of the box ids `ids`: those of its latest look starting at or before the
-    box that has pictures, else its own. A look whose box is missing has no effect."""
-    if not entity["looks"]:
-        return list(entity["pictures"])
-    if position is None:
-        position = {box: number for number, box in enumerate(ids)}
-    if scope is None:
-        chosen, start = entity["pictures"], -1
-        for look in entity["looks"]:
-            at = position.get(look["from"])
-            if look.get("pictures") and at is not None and start < at <= index:
-                chosen, start = look["pictures"], at
-        return list(chosen)
-    target_track, target_start = scope["track"][index], scope["start"][index]
-    chosen, best_start = entity["pictures"], None
-    for look in entity["looks"]:
-        at = position.get(look["from"])
-        if not look.get("pictures") or at is None or scope["track"][at] != target_track:
-            continue
-        look_start = scope["start"][at]
-        if look_start <= target_start and (best_start is None or look_start > best_start):
-            chosen, best_start = look["pictures"], look_start
-    return list(chosen)
 
 
 def owned(entity):

@@ -2,16 +2,20 @@
 import { setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
-import { CACHED_REF_COPY } from './h3c_copy.mjs?v=9c6375399648';
+import { CACHED_REF_COPY, OPTIONAL_SOCKET_COPY } from './h3c_copy.mjs?v=57ebc74834cd';
+import { REFERENCE_SOCKET_GROUPS, isCanvasWiredRef } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 
 const CSS = `
 .h3cr-switches { min-width:0; padding:8px; border:1px solid var(--border-color,#343a46); border-radius:6px; }
 .h3cr-switches > summary { cursor:pointer; font-weight:600; }
 .h3cx-library .h3cr-switches > summary { display:none; }
 .h3cr-hint { margin:6px 0; font-size:11px; color:#aab1bd; }
-.h3cr-actions { display:flex; gap:6px; margin:8px 0; }
+.h3cr-actions { display:flex; gap:6px; margin:8px 0; flex-wrap:wrap; }
 .h3cr-actions button { min-height:var(--h3c-target-min,24px); padding:3px 8px; font:inherit; color:var(--h3b-text); background:var(--comfy-input-bg,var(--h3b-bg)); border:1px solid var(--border-color,var(--h3b-line)); border-radius:5px; cursor:pointer; }
 .h3cr-actions button:hover { border-color:var(--h3c-state-active-border); }
+.h3cr-reveal-more { margin-top:8px; padding-top:8px; border-top:1px solid var(--h3c-border-subtle); }
+.h3cr-reveal-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin:6px 0 2px; }
+.h3cr-reveal-socket { min-width:0; min-height:var(--h3c-target-min,24px); padding:4px 8px; font-size:11px; line-height:1.25; text-align:center; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .h3cr-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,104px),1fr)); gap:6px; }
 .h3cr-card { position:relative; display:flex; flex-direction:column; min-width:0; overflow:hidden;
   border:1px solid #2c313c; border-radius:6px; background:#1a1c22; transition:border-color 120ms ease; }
@@ -58,7 +62,19 @@ const CSS = `
 }
 `;
 
-export function fillReferenceSwitches(root, refs, disabled, changed, {replace, restore, preview: showPreview, clearDescriptions, replacementProblem, revealReferences} = {}) {
+function inferUnwiredReferenceGroups(refs) {
+  const wired = new Set();
+  for (const ref of refs) {
+    if (!isCanvasWiredRef(ref) || typeof ref.name !== 'string') continue;
+    if (ref.name.startsWith('video_audio')) wired.add('video_audios');
+    else if (ref.name.startsWith('video')) wired.add('videos');
+    else if (ref.name.startsWith('audio')) wired.add('audios');
+    else if (ref.name.startsWith('image')) wired.add('images');
+  }
+  return REFERENCE_SOCKET_GROUPS.filter((group) => !wired.has(group));
+}
+
+export function fillReferenceSwitches(root, refs, disabled, changed, {replace, restore, preview: showPreview, clearDescriptions, replacementProblem, revealReferences, revealSocket, unwiredGroups} = {}) {
   const element = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
   ensureThemeStyle();
   if (!document.getElementById?.('h3cr-style')) {
@@ -67,6 +83,27 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
   root.classList.add('h3cr-switches');
   const unique = [...new Map((refs ?? []).filter(ref => typeof ref?.name === 'string' && ref.name).map(ref => [ref.name, ref])).values()];
   const blocked = name => typeof name === 'string' && name.startsWith('video_audio') && disabled.includes(name.replace('video_audio', 'video'));
+  const targetUnwiredGroups = Array.isArray(unwiredGroups)
+    ? unwiredGroups.filter((group) => REFERENCE_SOCKET_GROUPS.includes(group))
+    : inferUnwiredReferenceGroups(unique);
+  const buildRevealGrid = (ariaLabel) => {
+    const grid = element('div');
+    grid.className = 'h3cr-reveal-grid';
+    grid.setAttribute('role', 'group');
+    grid.setAttribute('aria-label', ariaLabel);
+    for (const group of targetUnwiredGroups) {
+      const copy = OPTIONAL_SOCKET_COPY[group];
+      if (!copy) continue;
+      const revealBtn = element('button', copy.revealLabel);
+      revealBtn.type = 'button';
+      revealBtn.className = 'h3ct-button h3cr-reveal-socket';
+      revealBtn.dataset.revealSocket = group;
+      revealBtn.title = copy.revealTooltip;
+      revealBtn.addEventListener('click', () => revealSocket(group));
+      grid.append(revealBtn);
+    }
+    return grid;
+  };
   root.replaceChildren(element('summary', 'References'));
   if(clearDescriptions&&unique.some(ref=>ref.name.startsWith('image'))) {
     const clear=element('button','Clear all cached descriptions');clear.type='button';clear.className='h3ct-button';
@@ -76,7 +113,9 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
     const hint = element('p', 'Connect references to the linked Timeline to enable or disable them here.');
     hint.className = 'h3cr-hint';
     root.append(hint);
-    if (typeof revealReferences === 'function') {
+    if (typeof revealSocket === 'function' && targetUnwiredGroups.length) {
+      root.append(buildRevealGrid('Reveal reference sockets'));
+    } else if (typeof revealReferences === 'function') {
       const actions = element('div');
       actions.className = 'h3cr-actions';
       const revealBtn = element('button', 'Reveal references socket');
@@ -162,5 +201,11 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
     }
     card.append(media, foot);
     groups[input.checked ? 'enabled' : 'disabled'].append(card);
+  }
+  if (typeof revealSocket === 'function' && targetUnwiredGroups.length) {
+    const more = element('div');
+    more.className = 'h3cr-reveal-more';
+    more.append(buildRevealGrid('Reveal unwired reference sockets'));
+    root.append(more);
   }
 }
