@@ -4,7 +4,7 @@
 import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import {visibleLength} from './h3c_tracks.mjs?v=b260649e5924';
 import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {setText, syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {DIALOGUE_CUE_COPY, formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
@@ -303,6 +303,9 @@ export class DialoguePanel {
     injectStyle();
     this.editor = editor;
     this._importLock = createAsyncLock();
+    this._cueRows = new Map();
+    this._draftControls = null;
+    this._wasReadOnly = false;
     this.root = el('details', 'h3ct-audio-settings h3cd');
     this.summary = el('summary', null, 'Dialogue cues');
     this.slotSelect = el('select', 'h3ct-select');
@@ -316,7 +319,7 @@ export class DialoguePanel {
     });
     this.importButton = button('Import transcript…', 'Add cues from a timed transcript or subtitle file of this recording '
       + '(SRT, WebVTT, or Whisper JSON); segments and speaker prefixes keep their speaker', () => {
-      if (!this._importLock.busy) this.upload.click();
+      if (!this.isReadOnly() && !this._importLock.busy) this.upload.click();
     });
     this.storyButton = button('From Story', "Add cues from the dialogue Story planned for each clip, placed through this recording's clip",
       () => this.fromStory());
@@ -363,24 +366,39 @@ export class DialoguePanel {
     return this.editor.stale ? undefined : this.editor.status?.dialogue?.cues?.find((item) => item.id === id);
   }
 
+  isReadOnly() {
+    return Boolean(this.editor.readOnly?.length);
+  }
+
+  commitDialogueChange(mutate, {renderPanel = true, successMessage = null} = {}) {
+    if (this.isReadOnly()) return false;
+    this.editor.host?.undoStep?.();
+    if (mutate() === false) return false;
+    const committed = this.editor.commit(renderPanel) === true;
+    this.editor.host?.undoStep?.();
+    if (committed && successMessage !== null) setText(this.message, successMessage);
+    return committed;
+  }
+
   add(found, what) {
-    const state = this.editor.state;
-    state.dialogue ??= {version: 1, cues: []};
-    state.dialogue.cues = [...(state.dialogue.cues ?? []), ...found.cues];
-    this.message.textContent = `Added ${found.cues.length} cue${found.cues.length === 1 ? '' : 's'} from ${what}`
+    const successMessage = `Added ${found.cues.length} cue${found.cues.length === 1 ? '' : 's'} from ${what}`
       + `${found.skipped ? `; skipped ${found.skipped}` : ''}. Check each against the recording.`;
-    this.editor.commit();
+    return this.commitDialogueChange(() => {
+      const state = this.editor.state;
+      state.dialogue ??= {version: 1, cues: []};
+      state.dialogue.cues = [...(state.dialogue.cues ?? []), ...found.cues];
+    }, {renderPanel: true, successMessage});
   }
 
   async importTranscript(file) {
-    if (this.editor.readOnly?.length) return;
+    if (this.isReadOnly()) return;
     if (!this.clip()) return;
     const result = await runAsyncAction({
       button: this.importButton,
       busyLabel: 'Importing…',
       lock: this._importLock,
       onBusyChange: () => {
-        this.importButton.disabled = !this.clip() || this._importLock.busy;
+        this.importButton.disabled = this.isReadOnly() || !this.clip() || this._importLock.busy;
       },
     }, async () => {
       const originalState = this.editor.state;
@@ -392,14 +410,14 @@ export class DialoguePanel {
           throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
         }
         const text = await file.text();
-        if (originalState !== this.editor.state || this.editor.readOnly?.length) {
+        if (originalState !== this.editor.state || this.isReadOnly()) {
           throw new Error('The project changed; import the file again.');
         }
         const activeClip = this.clips().find((item) => item.slot === targetSlot);
         if (!activeClip) throw new Error('The recording changed; import the file again.');
         return {found: cuesFromTranscript(text, activeClip, this.cues, {filename: file.name}), filename: file.name};
       } catch (error) {
-        this.message.textContent = formatUserError(error, 'Could not import subtitle file. Try again.');
+        setText(this.message, formatUserError(error, 'Could not import subtitle file. Try again.'));
         return null;
       }
     });
@@ -407,27 +425,34 @@ export class DialoguePanel {
   }
 
   fromStory() {
+    if (this.isReadOnly()) return;
     const clip = this.clip();
     if (clip) this.add(cuesFromStory(this.editor.state, clip, this.cues, this.editor.host.context()), 'the Story');
   }
 
   lock() {
+    if (this.isReadOnly()) return false;
     const clip = this.clip();
-    if (!clip) return;
-    clip.locked = true;
-    this.editor.commit();
+    if (!clip) return false;
+    return this.commitDialogueChange(() => {
+      clip.locked = true;
+    });
   }
 
   // `change(copy)` edits a copy of cue `index`; the cue takes it only when the server would accept it.
   edit(index, change) {
-    const cue = this.cues[index], copy = structuredClone(cue);
+    if (this.isReadOnly()) return false;
+    const cue = this.cues[index];
+    if (!cue) return false;
+    const copy = structuredClone(cue);
     change(copy);
     const problem = cueProblem(copy);
-    if (problem) { this.message.textContent = problem; this.render(true); return; }
-    this.message.textContent = '';
-    this.editor.state.dialogue.cues[index] = copy;
-    this.editor.commit(false);
+    if (problem) { setText(this.message, problem); this.render(true, {forceValues: true}); return false; }
+    const committed = this.commitDialogueChange(() => {
+      this.editor.state.dialogue.cues[index] = copy;
+    }, {renderPanel: false, successMessage: ''});
     this.render(true);
+    return committed;
   }
 
   audition(cue) {
@@ -437,7 +462,7 @@ export class DialoguePanel {
     if (this.player.dataset.source !== src) { this.player.src = src; this.player.dataset.source = src; }
     this.player.currentTime = cue.start;
     this.stopAt = cue.end;
-    this.player.play().catch(() => { this.message.textContent = 'The recording could not play here.'; });
+    this.player.play().catch(() => { setText(this.message, 'The recording could not play here.'); });
   }
 
   timeInput(label, value, onChange) {
@@ -448,117 +473,218 @@ export class DialoguePanel {
     return input;
   }
 
-  cueRow(cue, index) {
-    const row = el('div', 'h3cd-cue');
-    const item = this.serverCue(cue.id);
-    const top = el('div', 'h3ct-row');
-    const speaker = el('input', 'h3ct-input');
-    speaker.value = cue.speaker ?? ''; speaker.placeholder = 'Speaker'; speaker.setAttribute('aria-label', `Cue ${cue.id} speaker`);
-    speaker.addEventListener('change', () => this.edit(index, (copy) => { copy.speaker = speaker.value; }));
-    const portrayal = el('select', 'h3ct-select');
-    portrayal.setAttribute('aria-label', `Cue ${cue.id} portrayal`);
-    portrayal.title = 'On screen: the speaker is visible and their lips move. Voiceover: no visible lips move with it. '
-      + 'Unknown keeps the footage protected like on-screen speech';
-    for (const [value, label] of PORTRAYALS) {
-      const option = el('option', null, label); option.value = value; portrayal.append(option);
+  cueRow(cue, index, {readOnly = this.isReadOnly(), forceValues = false} = {}) {
+    const cueId = cue.id;
+    let entry = this._cueRows.get(cueId);
+    if (!entry) {
+      const row = el('div', 'h3cd-cue');
+      const top = el('div', 'h3ct-row');
+      const playButton = button('▶', 'Play this cue from the recording', () => {
+        const current = this.cues.find((item) => item.id === cueId);
+        if (current) this.audition(current);
+      });
+      const editCurrent = (change) => {
+        const liveIndex = this.cues.findIndex((item) => item.id === cueId);
+        if (liveIndex >= 0) this.edit(liveIndex, change);
+      };
+      const startInput = this.timeInput(`Cue ${cueId} start`, cue.start, (value) => editCurrent((copy) => { copy.start = value; }));
+      const endInput = this.timeInput(`Cue ${cueId} end`, cue.end, (value) => editCurrent((copy) => { copy.end = value; }));
+      const slotHint = el('span', 'h3ct-hint', `s of @${cue.recording.slot}`);
+      const speaker = el('input', 'h3ct-input');
+      speaker.placeholder = 'Speaker'; speaker.setAttribute('aria-label', `Cue ${cueId} speaker`);
+      speaker.addEventListener('change', () => editCurrent((copy) => { copy.speaker = speaker.value; }));
+      const portrayal = el('select', 'h3ct-select');
+      portrayal.setAttribute('aria-label', `Cue ${cueId} portrayal`);
+      portrayal.title = 'On screen: the speaker is visible and their lips move. Voiceover: no visible lips move with it. '
+        + 'Unknown keeps the footage protected like on-screen speech';
+      for (const [value, label] of PORTRAYALS) {
+        const option = el('option', null, label); option.value = value; portrayal.append(option);
+      }
+      portrayal.addEventListener('change', () => editCurrent((copy) => { copy.portrayal = portrayal.value; }));
+      const checked = el('input');
+      checked.type = 'checkbox';
+      checked.setAttribute('aria-label', `Cue ${cueId} checked against the recording`);
+      checked.addEventListener('change', async () => {
+        if (this.isReadOnly()) {
+          this.render(true, {forceValues: true});
+          return;
+        }
+        const liveIndex = this.cues.findIndex((item) => item.id === cueId);
+        if (liveIndex < 0) return;
+        const current = this.cues[liveIndex];
+        const copy = structuredClone(current);
+        await setChecked(copy, checked.checked, this.editor.state);
+        if (this.isReadOnly()) return;
+        const afterIndex = this.cues.findIndex((item) => item.id === cueId);
+        if (afterIndex < 0 || this.cues[afterIndex] !== current) return;
+        this.commitDialogueChange(() => {
+          this.editor.state.dialogue.cues[afterIndex] = copy;
+        }, {renderPanel: false});
+        this.render(true);
+      });
+      const checkField = labelled('Checked', checked);
+      checkField.title = 'The words and times match the recording this slot plays now; editing them clears the check';
+      const removeButton = button('Remove', 'Remove this cue', () => {
+        if (this.isReadOnly()) return;
+        const liveIndex = this.cues.findIndex((item) => item.id === cueId);
+        if (liveIndex < 0) return;
+        this.commitDialogueChange(() => {
+          this.editor.state.dialogue.cues = this.cues.filter((_, i) => i !== liveIndex);
+        });
+      });
+      top.append(playButton, startInput, el('span', 'h3ct-hint', '–'), endInput, slotHint, speaker, portrayal, checkField, removeButton);
+      const text = el('textarea', 'h3ct-text');
+      text.rows = 1; text.setAttribute('aria-label', `Cue ${cueId} words`);
+      text.addEventListener('change', () => editCurrent((copy) => { copy.text = text.value; }));
+      const state = el('div', 'h3cd-state h3ct-hint', '');
+      row.append(top, text, state);
+      entry = {row, playButton, startInput, endInput, slotHint, speaker, portrayal, checked, removeButton, text, state};
+      this._cueRows.set(cueId, entry);
     }
-    portrayal.value = cue.portrayal;
-    portrayal.addEventListener('change', () => this.edit(index, (copy) => { copy.portrayal = portrayal.value; }));
-    const checked = el('input');
-    checked.type = 'checkbox';
-    checked.checked = item ? item.aligned && item.state !== 'changed' : !!cue.aligned;
-    checked.setAttribute('aria-label', `Cue ${cue.id} checked against the recording`);
-    checked.addEventListener('change', async () => {
-      const copy = structuredClone(cue);
-      await setChecked(copy, checked.checked, this.editor.state);
-      if (this.cues[index] !== cue) return;
-      this.editor.state.dialogue.cues[index] = copy;
-      this.editor.commit(false);
-      this.render(true);
-    });
-    const checkField = labelled('Checked', checked);
-    checkField.title = 'The words and times match the recording this slot plays now; editing them clears the check';
-    top.append(button('▶', 'Play this cue from the recording', () => this.audition(cue)),
-      this.timeInput(`Cue ${cue.id} start`, cue.start, (value) => this.edit(index, (copy) => { copy.start = value; })),
-      el('span', 'h3ct-hint', '–'),
-      this.timeInput(`Cue ${cue.id} end`, cue.end, (value) => this.edit(index, (copy) => { copy.end = value; })),
-      el('span', 'h3ct-hint', `s of @${cue.recording.slot}`), speaker, portrayal, checkField,
-      button('Remove', 'Remove this cue', () => {
-        this.editor.state.dialogue.cues = this.cues.filter((other) => other !== cue);
-        this.editor.commit();
-      }));
-    const text = el('textarea', 'h3ct-text');
-    text.rows = 1; text.value = cue.text; text.setAttribute('aria-label', `Cue ${cue.id} words`);
-    text.addEventListener('change', () => this.edit(index, (copy) => { copy.text = text.value; }));
+    const item = this.serverCue(cueId);
+    const active = document.activeElement;
+    const nextStart = String(Number(cue.start.toFixed(3)));
+    if ((forceValues || active !== entry.startInput) && entry.startInput.value !== nextStart) entry.startInput.value = nextStart;
+    const nextEnd = String(Number(cue.end.toFixed(3)));
+    if ((forceValues || active !== entry.endInput) && entry.endInput.value !== nextEnd) entry.endInput.value = nextEnd;
+    setText(entry.slotHint, `s of @${cue.recording.slot}`);
+    const nextSpeaker = cue.speaker ?? '';
+    if ((forceValues || active !== entry.speaker) && entry.speaker.value !== nextSpeaker) entry.speaker.value = nextSpeaker;
+    const nextPortrayal = cue.portrayal;
+    if ((forceValues || active !== entry.portrayal) && entry.portrayal.value !== nextPortrayal) entry.portrayal.value = nextPortrayal;
+    const nextChecked = item ? Boolean(item.aligned && item.state !== 'changed') : !!cue.aligned;
+    if ((forceValues || active !== entry.checked) && entry.checked.checked !== nextChecked) entry.checked.checked = nextChecked;
+    const nextText = cue.text;
+    if ((forceValues || active !== entry.text) && entry.text.value !== nextText) entry.text.value = nextText;
+
+    entry.playButton.disabled = false;
+    entry.startInput.disabled = readOnly;
+    entry.endInput.disabled = readOnly;
+    entry.speaker.disabled = readOnly;
+    entry.portrayal.disabled = readOnly;
+    entry.checked.disabled = readOnly;
+    entry.removeButton.disabled = readOnly;
+    entry.text.disabled = readOnly;
+
     const line = cueStatusLine(item);
     const problem = !!item && (item.state !== 'bound' || item.cut);
-    const state = el('div', `h3cd-state h3ct-hint${problem ? ' problem' : ''}`, line);
-    row.classList.toggle('problem', problem);
-    row.append(top, text, state);
-    return row;
+    setText(entry.state, line);
+    entry.state.classList.toggle('problem', problem);
+    entry.row.classList.toggle('problem', problem);
+    return entry.row;
   }
 
-  renderDraft(clip) {
-    this.draftEl.replaceChildren();
-    if (!clip) return;
-    this.draft = this.draft?.recording?.slot === clip.slot ? this.draft : newCue(this.cues, clip);
-    const draft = this.draft;
-    const text = el('textarea', 'h3ct-text');
-    text.rows = 1; text.placeholder = 'The exact words spoken'; text.value = draft.text;
-    text.setAttribute('aria-label', 'New cue words');
-    text.addEventListener('input', () => { draft.text = text.value; });
-    const speaker = el('input', 'h3ct-input');
-    speaker.placeholder = 'Speaker'; speaker.value = draft.speaker; speaker.setAttribute('aria-label', 'New cue speaker');
-    speaker.addEventListener('input', () => { draft.speaker = speaker.value; });
-    const portrayal = el('select', 'h3ct-select');
-    portrayal.setAttribute('aria-label', 'New cue portrayal');
-    for (const [value, label] of PORTRAYALS) {
-      const option = el('option', null, label); option.value = value; portrayal.append(option);
+  renderDraft(clip, readOnly = this.isReadOnly()) {
+    if (!clip) {
+      if (this.draftEl.childNodes.length) this.draftEl.replaceChildren();
+      this._draftControls = null;
+      return;
     }
-    portrayal.value = draft.portrayal;
-    portrayal.addEventListener('change', () => { draft.portrayal = portrayal.value; });
-    const row = el('div', 'h3ct-row');
-    row.append(el('span', 'h3ct-label', 'New cue'),
-      this.timeInput('New cue start', draft.start, (value) => { draft.start = value; }), el('span', 'h3ct-hint', '–'),
-      this.timeInput('New cue end', draft.end, (value) => { draft.end = value; }),
-      el('span', 'h3ct-hint', `s of @${clip.slot}`), speaker, portrayal,
-      button('Add cue', 'Add this cue to the recording', () => {
-        draft.id = freeIds(this.cues)();
-        const problem = cueProblem(draft);
-        if (problem) { this.message.textContent = problem; return; }
+    const resetDraft = this.draft?.recording?.slot !== clip.slot;
+    if (resetDraft) this.draft = newCue(this.cues, clip);
+    const draft = this.draft;
+    let controls = this._draftControls;
+    if (!controls) {
+      const text = el('textarea', 'h3ct-text');
+      text.rows = 1; text.placeholder = 'The exact words spoken';
+      text.setAttribute('aria-label', 'New cue words');
+      text.addEventListener('input', () => { if (this.draft) this.draft.text = text.value; });
+      const speaker = el('input', 'h3ct-input');
+      speaker.placeholder = 'Speaker'; speaker.setAttribute('aria-label', 'New cue speaker');
+      speaker.addEventListener('input', () => { if (this.draft) this.draft.speaker = speaker.value; });
+      const portrayal = el('select', 'h3ct-select');
+      portrayal.setAttribute('aria-label', 'New cue portrayal');
+      for (const [value, label] of PORTRAYALS) {
+        const option = el('option', null, label); option.value = value; portrayal.append(option);
+      }
+      portrayal.addEventListener('change', () => { if (this.draft) this.draft.portrayal = portrayal.value; });
+      const startInput = this.timeInput('New cue start', draft.start, (value) => { if (this.draft) this.draft.start = value; });
+      const endInput = this.timeInput('New cue end', draft.end, (value) => { if (this.draft) this.draft.end = value; });
+      const slotHint = el('span', 'h3ct-hint', `s of @${clip.slot}`);
+      const addButton = button('Add cue', 'Add this cue to the recording', () => {
+        if (this.isReadOnly()) return;
+        const currentDraft = this.draft;
+        if (!currentDraft) return;
+        currentDraft.id = freeIds(this.cues)();
+        const problem = cueProblem(currentDraft);
+        if (problem) { setText(this.message, problem); return; }
         this.draft = null;
-        this.add({cues: [draft], skipped: 0}, 'the form');
-      }));
-    this.draftEl.append(row, text);
+        if (!this.add({cues: [currentDraft], skipped: 0}, 'the form')) {
+          this.draft = currentDraft;
+        }
+      });
+      const row = el('div', 'h3ct-row');
+      row.append(el('span', 'h3ct-label', 'New cue'), startInput, el('span', 'h3ct-hint', '–'), endInput, slotHint, speaker, portrayal, addButton);
+      controls = {row, startInput, endInput, slotHint, speaker, portrayal, addButton, text};
+      this._draftControls = controls;
+    }
+    const active = document.activeElement;
+    const nextStart = String(Number(draft.start.toFixed(3)));
+    if ((resetDraft || active !== controls.startInput) && controls.startInput.value !== nextStart) controls.startInput.value = nextStart;
+    const nextEnd = String(Number(draft.end.toFixed(3)));
+    if ((resetDraft || active !== controls.endInput) && controls.endInput.value !== nextEnd) controls.endInput.value = nextEnd;
+    setText(controls.slotHint, `s of @${clip.slot}`);
+    if ((resetDraft || active !== controls.speaker) && controls.speaker.value !== draft.speaker) controls.speaker.value = draft.speaker;
+    if ((resetDraft || active !== controls.portrayal) && controls.portrayal.value !== draft.portrayal) controls.portrayal.value = draft.portrayal;
+    if ((resetDraft || active !== controls.text) && controls.text.value !== draft.text) controls.text.value = draft.text;
+
+    controls.startInput.disabled = readOnly;
+    controls.endInput.disabled = readOnly;
+    controls.speaker.disabled = readOnly;
+    controls.portrayal.disabled = readOnly;
+    controls.addButton.disabled = readOnly;
+    controls.text.disabled = readOnly;
+
+    syncChildren(this.draftEl, [controls.row, controls.text]);
   }
 
-  // Rebuilds unless a cue field has focus; `force` rebuilds anyway, after an edit made here.
-  render(force = false) {
+  // Reconciles cue rows in place; `force` updates even while typing, and `forceValues` reverts rejected inputs.
+  render(force = false, {forceValues = false} = {}) {
     const state = this.editor.state, clips = this.clips();
     const cues = this.cues;
+    const readOnly = this.isReadOnly();
     const checked = cues.filter((cue) => this.serverCue(cue.id)?.aligned).length;
     setText(this.summary, `Dialogue cues${cues.length ? ` · ${cues.length}${this.editor.stale ? '' : `, ${checked} checked`}` : ''}`);
     this.root.hidden = !clips.length && !cues.length;
-    const signature = JSON.stringify([state.dialogue, clips.map((clip) => [clip.slot, clip.file, clip.locked, clip.box_windows]),
-      state.boxes.map(box=>[box.id,box.frames,promptDialogueLines(box.prompt).length]),
+    const signature = JSON.stringify([readOnly, state.dialogue, clips.map((clip) => [clip.slot, clip.file, clip.locked, clip.box_windows]),
+      (state.boxes ?? []).map((box) => [box.id, box.frames, promptDialogueLines(box.prompt).length]),
       this.editor.stale ? null : this.editor.status?.dialogue]);
     const typing = this.root.contains(document.activeElement) && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
-    if (!force && (this.signature === signature || typing)) return;
+    if (!force && (this.signature === signature || (typing && readOnly === this._wasReadOnly))) return;
     this.signature = signature;
-    const chosen = this.slotSelect.value;
-    this.slotSelect.replaceChildren(...clips.map((clip) => {
-      const option = el('option', null, `@${clip.slot} · ${clip.title ?? 'Audio'}${clip.locked ? ' · locked' : ''}`);
-      option.value = clip.slot;
-      return option;
-    }));
-    if (clips.some((clip) => clip.slot === chosen)) this.slotSelect.value = chosen;
+    const optionSpecs = clips.map((clip) => [clip.slot, `@${clip.slot} · ${clip.title ?? 'Audio'}${clip.locked ? ' · locked' : ''}`]);
+    const sameOptions = this.slotSelect.options.length === optionSpecs.length
+      && optionSpecs.every(([value, label], index) => {
+        const opt = this.slotSelect.options[index];
+        return opt.value === value && opt.textContent === label;
+      });
+    if (!sameOptions) {
+      const chosen = this.slotSelect.value;
+      this.slotSelect.replaceChildren(...optionSpecs.map(([value, label]) => {
+        const option = el('option', null, label);
+        option.value = value;
+        return option;
+      }));
+      if (clips.some((clip) => clip.slot === chosen)) this.slotSelect.value = chosen;
+    }
+    this.slotSelect.disabled = false;
     const clip = this.clip();
-    this.importButton.disabled = !clip || this._importLock.busy;
-    this.storyButton.disabled = !clip;
+    this.importButton.disabled = readOnly || !clip || this._importLock.busy;
+    this.storyButton.disabled = readOnly || !clip;
     this.storyButton.hidden = !hasStoryDialogue(state);
+    this.lockButton.disabled = readOnly || !clip || clip.locked === true;
     this.lockButton.hidden = !clip || clip.locked === true;
-    if (!clip) this.message.textContent = 'Upload a recording to an audio lane to add its cues.';
-    this.list.replaceChildren(...cues.map((cue, index) => this.cueRow(cue, index)));
-    this.renderDraft(clip);
+    if (readOnly) setText(this.message, 'Read-only timeline: dialogue cues cannot be edited here.');
+    else if (!clip) setText(this.message, 'Upload a recording to an audio lane to add its cues.');
+    else if (this._wasReadOnly) setText(this.message, '');
+    this._wasReadOnly = readOnly;
+
+    const activeIds = new Set(cues.map((cue) => cue.id));
+    for (const id of this._cueRows.keys()) {
+      if (!activeIds.has(id)) this._cueRows.delete(id);
+    }
+    const rows = cues.map((cue, index) => this.cueRow(cue, index, {readOnly, forceValues}));
+    syncChildren(this.list, rows);
+    this.renderDraft(clip, readOnly);
   }
 }

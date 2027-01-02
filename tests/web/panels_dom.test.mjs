@@ -31,14 +31,23 @@ function replacementItem(extra = {}) {
 }
 
 function editor(value, status, extra = {}) {
-  return {state: value, selected: 1, stale: false, status, queuing: false, commits: 0,
-    host: {projectAttached: false, context: () => 25, viewUrl: (file) => `/view?filename=${file.filename}`},
+  const events = [];
+  const target = {state: value, selected: 1, stale: false, status, queuing: false, commits: 0, undoSteps: 0, events,
+    readOnly: [],
+    host: {projectAttached: false, context: () => 25, viewUrl: (file) => `/view?filename=${file.filename}`,
+      undoStep() { target.undoSteps += 1; events.push('undoStep'); }},
     box() { return this.state.boxes[this.selected]; },
     statusOf(box) { return this.status.boxes.find((item) => item.id === box?.id); },
     bridgeStatusOf(id) { return this.status.bridges?.find((item) => item.box === id); },
-    commit() { this.commits += 1; },
+    commit(renderPanel = true) {
+      if (this.readOnly?.length) return false;
+      this.commits += 1;
+      events.push(`commit:${renderPanel}`);
+      return true;
+    },
     queueBridge() { this.queued = true; },
     ...extra};
+  return target;
 }
 
 const done = [{id: 'a', status: 'done'}, {id: 'b', status: 'done'}];
@@ -239,4 +248,180 @@ test('checking a cue whose recording changed binds it to the new file', async ()
   assert.equal(target.commits, 1);
   assert.deepEqual(value.dialogue.cues[0].recording, {slot: 'audio1', file: fresh});
   assert.notEqual(value.dialogue.cues[0].aligned, 'an older key');
+});
+
+test('editing a cue reconciles rows in place, preserves focus across Tab, keeps draft inputs mounted, and reverts invalid edits', () => {
+  const cue = {id: 'c1', recording: {slot: 'audio1', file: wav}, start: 1, end: 3, text: 'Hello there.', speaker: 'Mara',
+    portrayal: 'on_screen'};
+  const value = state({audio_clips: [clip({in_full_video: true})], dialogue: {version: 1, cues: [cue]}});
+  const status = {ok: true, boxes: done, dialogue: {cues: [
+    {id: 'c1', slot: 'audio1', state: 'bound', aligned: false, placed: true, cut: false, sequence: [1, 3], frames: [24, 72],
+      segments: []}]}};
+  const target = editor(value, status);
+  const panel = new DialoguePanel(target);
+  panel.render();
+
+  const row = panel.list.children[0];
+  const startInput = findAll(panel.list, (node) => node.getAttribute('aria-label') === 'Cue c1 start')[0];
+  const endInput = findAll(panel.list, (node) => node.getAttribute('aria-label') === 'Cue c1 end')[0];
+  const draftWords = findAll(panel.draftEl, (node) => node.getAttribute('aria-label') === 'New cue words')[0];
+
+  // Simulate user editing start, pressing Tab so focus moves to end, and typing in end before start's change commits.
+  startInput.value = '1.5';
+  document.activeElement = endInput;
+  endInput.value = '2.75';
+  startInput.fire('change');
+
+  assert.equal(value.dialogue.cues[0].start, 1.5);
+  assert.equal(panel.list.children[0] === row, true, 'existing cue row node should remain mounted');
+  assert.equal(panel.list.contains(endInput), true, 'focused end input should remain attached to panel.list');
+  assert.equal(document.activeElement === endInput, true, 'focus should stay on Cue c1 end');
+  assert.equal(endInput.value, '2.75', 'focused input value should not be overwritten by reconciliation');
+  assert.equal(
+    findAll(panel.draftEl, (node) => node.getAttribute('aria-label') === 'New cue words')[0] === draftWords,
+    true,
+    'draft inputs should remain mounted when slot and read-only state are unchanged',
+  );
+
+  // Validation rejection reverts the focused invalid input in place without committing.
+  const commitsBefore = target.commits;
+  const undoStepsBefore = target.undoSteps;
+  document.activeElement = startInput;
+  startInput.value = '9';
+  startInput.fire('change');
+  assert.equal(target.commits, commitsBefore);
+  assert.equal(target.undoSteps, undoStepsBefore);
+  assert.equal(startInput.value, '1.5', 'rejected edit should revert the focused input');
+  assert.match(panel.message.textContent, /end after its start/i);
+
+  document.activeElement = null;
+});
+
+test('every dialogue mutation brackets editor.commit() with host.undoStep()', async () => {
+  const cue = {id: 'c1', recording: {slot: 'audio1', file: wav}, start: 1, end: 2, text: 'Hello there.', speaker: 'Mara',
+    portrayal: 'on_screen'};
+  const value = state({audio_clips: [clip({in_full_video: true})], dialogue: {version: 1, cues: [cue]}});
+  const target = editor(value, {ok: true, boxes: done, dialogue: {cues: [
+    {id: 'c1', slot: 'audio1', state: 'bound', aligned: false, placed: true, cut: false, sequence: [1, 2], frames: [24, 48],
+      segments: []}]}});
+  const panel = new DialoguePanel(target);
+  panel.render();
+
+  // 1. lock()
+  target.events.length = 0;
+  panel.lockButton.click();
+  assert.deepEqual(target.events, ['undoStep', 'commit:true', 'undoStep']);
+
+  // 2. add() via Add cue
+  target.events.length = 0;
+  const words = findAll(panel.draftEl, (node) => node.getAttribute('aria-label') === 'New cue words')[0];
+  words.value = 'Second line.';
+  words.fire('input');
+  buttonNamed(panel.draftEl, 'Add cue').click();
+  assert.deepEqual(target.events, ['undoStep', 'commit:true', 'undoStep']);
+  assert.match(panel.message.textContent, /^Added 1 cue from the form/);
+
+  // 3. edit()
+  target.events.length = 0;
+  const speaker = findAll(panel.list, (node) => node.getAttribute('aria-label') === 'Cue c1 speaker')[0];
+  speaker.value = 'Elena';
+  speaker.fire('change');
+  assert.deepEqual(target.events, ['undoStep', 'commit:false', 'undoStep']);
+  assert.equal(value.dialogue.cues[0].speaker, 'Elena');
+
+  // 4. checked handler
+  target.events.length = 0;
+  const checkbox = findAll(panel.list, (node) => node.getAttribute('aria-label') === 'Cue c1 checked against the recording')[0];
+  checkbox.checked = true;
+  checkbox.fire('change');
+  for (let tries = 0; tries < 100 && target.events.length < 3; tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(target.events, ['undoStep', 'commit:false', 'undoStep']);
+
+  // 5. Remove
+  target.events.length = 0;
+  buttonNamed(panel.list.children[0], 'Remove').click();
+  assert.deepEqual(target.events, ['undoStep', 'commit:true', 'undoStep']);
+  assert.deepEqual(value.dialogue.cues.map((item) => item.id), ['c2']);
+});
+
+test('read-only timelines disable dialogue edit controls, keep inspection enabled, and block all writes and false confirmations', async () => {
+  const cue = {id: 'c1', recording: {slot: 'audio1', file: wav}, start: 1, end: 2, text: 'Hello there.', speaker: 'Mara',
+    portrayal: 'on_screen'};
+  const value = state({
+    boxes: [
+      {id: 'a', frames: 107, prompt: 'Mara says: <d>Hello there.</d>', seed: 1},
+      {id: 'b', frames: 107, prompt: 'Two.', seed: 2, cut: true},
+    ],
+    audio_clips: [clip({in_full_video: true})],
+    dialogue: {version: 1, cues: [cue]},
+  });
+  const target = editor(value, {ok: true, boxes: done, dialogue: {cues: [
+    {id: 'c1', slot: 'audio1', state: 'bound', aligned: false, placed: true, cut: false, sequence: [1, 2], frames: [24, 48],
+      segments: []}]}});
+  const panel = new DialoguePanel(target);
+  panel.render();
+
+  // Confirm an editable write sets a confirmation message first, then switching to read-only clears it and disables controls.
+  const draftWords = findAll(panel.draftEl, (node) => node.getAttribute('aria-label') === 'New cue words')[0];
+  draftWords.value = 'Before lock.';
+  draftWords.fire('input');
+  buttonNamed(panel.draftEl, 'Add cue').click();
+  assert.match(panel.message.textContent, /^Added 1 cue from the form/);
+
+  const snapshot = JSON.stringify(value);
+  target.commits = 0;
+  target.undoSteps = 0;
+  target.readOnly = ['newer-studio-feature'];
+  // Even with an input focused, switching to read-only updates disabled states immediately via the render signature.
+  const startInput = findAll(panel.list, (node) => node.getAttribute('aria-label') === 'Cue c1 start')[0];
+  document.activeElement = startInput;
+  panel.render();
+  document.activeElement = null;
+
+  assert.equal(panel.importButton.disabled, true);
+  assert.equal(panel.storyButton.disabled, true);
+  assert.equal(panel.lockButton.disabled, true);
+  assert.equal(buttonNamed(panel.draftEl, 'Add cue').disabled, true);
+  assert.equal(buttonNamed(panel.list.children[0], 'Remove').disabled, true);
+  assert.equal(panel.slotSelect.disabled, false, 'slotSelect must remain enabled in read-only mode');
+  assert.equal(buttonNamed(panel.list.children[0], '▶').disabled, false, 'cue audition button must remain enabled in read-only mode');
+
+  for (const control of findAll(panel.list, (node) => ['INPUT', 'SELECT', 'TEXTAREA'].includes(node.tagName))) {
+    assert.equal(control.disabled, true, `${control.getAttribute('aria-label')} must be disabled in read-only mode`);
+  }
+  for (const control of findAll(panel.draftEl, (node) => ['INPUT', 'SELECT', 'TEXTAREA'].includes(node.tagName))) {
+    assert.equal(control.disabled, true, `${control.getAttribute('aria-label')} must be disabled in read-only mode`);
+  }
+  assert.doesNotMatch(panel.message.textContent, /^Added /);
+  assert.match(panel.message.textContent, /read-only/i);
+
+  // Triggering every write handler directly in read-only mode performs zero state writes and zero confirmation messages.
+  panel.add({cues: [{...cue, id: 'c9'}], skipped: 0}, 'the form');
+  panel.lock();
+  panel.fromStory();
+  panel.edit(0, (copy) => { copy.text = 'Mutated'; });
+  const checkbox = findAll(panel.list, (node) => node.getAttribute('aria-label') === 'Cue c1 checked against the recording')[0];
+  checkbox.checked = true;
+  checkbox.fire('change');
+  buttonNamed(panel.list.children[0], 'Remove').dispatchEvent({type: 'click', bubbles: true, preventDefault() {}});
+  buttonNamed(panel.draftEl, 'Add cue').dispatchEvent({type: 'click', bubbles: true, preventDefault() {}});
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(JSON.stringify(value), snapshot, 'read-only mode must never mutate editor.state');
+  assert.equal(target.commits, 0);
+  assert.equal(target.undoSteps, 0);
+  assert.doesNotMatch(panel.message.textContent, /^Added /);
+
+  // Switching back to editable re-enables controls and clears the read-only notice.
+  target.readOnly = [];
+  panel.render();
+  assert.equal(panel.importButton.disabled, false);
+  assert.equal(panel.lockButton.disabled, false);
+  assert.equal(buttonNamed(panel.draftEl, 'Add cue').disabled, false);
+  assert.equal(panel.message.textContent, '');
+
+  // If editor.commit() returns false, add() must not write a success message.
+  target.commit = () => false;
+  panel.add({cues: [{...cue, id: 'c10'}], skipped: 0}, 'the form');
+  assert.equal(panel.message.textContent, '');
 });
