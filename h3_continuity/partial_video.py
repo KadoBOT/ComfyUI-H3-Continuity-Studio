@@ -152,6 +152,9 @@ def _prepare(folder, parsed, manifest, done, soundtrack, *, blend_seams=True):
         )
         if bridge_suppressed:
             items.append(["cut_transition_bridges", bridge_suppressed])
+    cg_fp = sequence_mastering.grade_fingerprint(parsed)
+    if cg_fp:
+        items.append(["color_grade", cg_fp])
     prefix = "smallest-clip-size-1" if blend_seams else "fast-draft-1"
     fingerprint = hashlib.sha1(json.dumps([prefix, items], sort_keys=True).encode("utf-8")).hexdigest()
     return found, source, len(rendered), fingerprint, ""
@@ -366,11 +369,17 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
         kwargs["seams"] = merged_seams
     if any(item is not None for item in merged_transitions):
         kwargs["transitions"] = merged_transitions
-    if sequence_mastering.is_video_active(opts):
+    from . import timeline as _rules
+    has_grades = parsed is not None and _rules.has_active_color_grades(parsed)
+    if sequence_mastering.is_video_active(opts) or has_grades:
         kwargs["color_match"] = opts["color_match"]
         kwargs["window_scenes"] = sequence_mastering.window_scenes_for_partial(
             found, window_part_indices, timeline=parsed
         )
+        if parsed is not None:
+            partial_look = _rules.timeline_look_lut(parsed)
+            if partial_look is not None:
+                kwargs["look_lut"] = partial_look
     if stage_only:
         kwargs["stage_only"] = True
     written, note = media.build_full_video(os.path.join(folder, f"{name}_partial.mp4"), windows, audio, crf, **kwargs)
@@ -456,7 +465,7 @@ def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_
             and os.path.isfile(os.path.join(folder, record["file"]))
             and sequence_mastering.options_match(record.get("mastering"), opts)):
         return record, False, ""
-    build_fp = sequence_mastering.cache_tag(fingerprint, opts)
+    build_fp = sequence_mastering.cache_tag(fingerprint, opts, timeline=parsed)
     job_key = os.path.normcase(folder)
     with _LOCK:
         job = _JOBS.get(job_key) or {}

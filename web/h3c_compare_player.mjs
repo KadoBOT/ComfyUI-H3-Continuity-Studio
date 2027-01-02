@@ -3,12 +3,12 @@
 // Zero ComfyUI imports: pure DOM so it runs cleanly in both browsers and Node unit tests.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=16b364896c84';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { seedValue } from './h3c_project.mjs?v=13b1a5354f5a';
-import * as model from './h3c_timeline_model.mjs?v=0da58d32e495';
+import * as model from './h3c_timeline_model.mjs?v=487508172fba';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=e16ca317f029';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=e2b0340addbe';
 import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=108685bf3792';
 import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=3b3385518055';
 import { VideoScopesDrawer } from './h3c_video_scopes.mjs?v=96af25537cd6';

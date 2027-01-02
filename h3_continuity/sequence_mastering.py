@@ -157,11 +157,83 @@ def options_match(recorded: dict[str, Any] | None, requested: dict[str, Any] | N
     return normalize_options(recorded) == normalize_options(requested)
 
 
-def cache_tag(base_sources: str, options: dict[str, Any] | None = None) -> str:
-    """Return `base_sources` when mastering is off, else a deterministic SHA-1 combining sources and mastering."""
+def grade_fingerprint(
+    timeline: Any = None,
+    *,
+    window_grades: list[dict[str, Any] | None] | None = None,
+    look_lut: dict[str, Any] | str | None = None,
+    lut_dir: Any = None,
+) -> str | None:
+    """Return a deterministic SHA-1 digest of active primary color grades and referenced `.cube` LUT hashes, or None."""
+    from . import clip_edits, lut as lut_mod
+
+    active_grades: list[tuple[str, dict[str, Any]]] = []
+    lut_names: set[str] = set()
+
+    if timeline is not None:
+        boxes = getattr(timeline, "boxes", None) or []
+        grades = getattr(timeline, "color_grade", None) or []
+        for idx, box in enumerate(boxes):
+            g = grades[idx] if idx < len(grades) else None
+            if clip_edits.is_color_grade_active(g):
+                active_grades.append((str(getattr(box, "id", idx)), g))
+                if isinstance(g.get("lut_name"), str) and g["lut_name"]:
+                    lut_names.add(g["lut_name"])
+        if look_lut is None:
+            look_lut = getattr(timeline, "look_lut", None)
+    elif window_grades is not None:
+        for idx, g in enumerate(window_grades):
+            if clip_edits.is_color_grade_active(g):
+                active_grades.append((str(idx), g))
+                if isinstance(g.get("lut_name"), str) and g["lut_name"]:
+                    lut_names.add(g["lut_name"])
+
+    norm_look = clip_edits.normalize_look_lut(look_lut) if look_lut is not None else None
+    has_look = clip_edits.is_look_lut_active(norm_look)
+    if has_look and norm_look is not None:
+        lut_names.add(norm_look["lut_name"])
+
+    if not active_grades and not has_look:
+        return None
+
+    lut_hashes: dict[str, str] = {}
+    resolved_dir = lut_mod.resolve_lut_directory(lut_dir)
+    for name in sorted(lut_names):
+        try:
+            loaded = lut_mod.load_lut_from_dir(resolved_dir, name)
+            lut_hashes[name] = loaded.sha256
+        except (FileNotFoundError, ValueError, OSError):
+            lut_hashes[name] = "missing"
+
+    payload = {
+        "grades": active_grades,
+        "look_lut": norm_look if has_look else None,
+        "lut_hashes": lut_hashes,
+    }
+    return hashlib.sha1(json.dumps(["color-grade-1", payload], sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def cache_tag(
+    base_sources: str,
+    options: dict[str, Any] | None = None,
+    *,
+    timeline: Any = None,
+    color_grade_hash: str | None = None,
+    lut_dir: Any = None,
+) -> str:
+    """Return `base_sources` when mastering and grading are off, else a deterministic SHA-1 combining sources, mastering, and active grades/LUTs."""
     opts = normalize_options(options)
-    if opts == DEFAULT_OPTIONS:
+    g_hash = color_grade_hash
+    if g_hash is None and isinstance(options, dict) and isinstance(options.get("color_grade_hash"), str):
+        g_hash = options["color_grade_hash"] or None
+    if g_hash is None and timeline is not None:
+        g_hash = grade_fingerprint(timeline, lut_dir=lut_dir)
+    if opts == DEFAULT_OPTIONS and not g_hash:
         return base_sources
+    if g_hash:
+        return hashlib.sha1(
+            json.dumps(["sequence-mastering-2", base_sources, opts, g_hash], sort_keys=True).encode("utf-8")
+        ).hexdigest()
     return hashlib.sha1(
         json.dumps(["sequence-mastering-1", base_sources, opts], sort_keys=True).encode("utf-8")
     ).hexdigest()
@@ -445,6 +517,20 @@ class ClipColorGrader:
     # Optional incoming boundary residual delta (dL, da, db) ramped out over `boundary_ramp_frames`
     boundary_delta_lab: tuple[float, float, float] = (0.0, 0.0, 0.0)
     boundary_ramp_frames: int = 0
+    # Optional user primary color grade and `.cube` LUTs (evaluated after automatic color_match)
+    primary_grade: dict[str, Any] | None = None
+    clip_lut: Any = None
+    look_lut: Any = None
+    look_lut_intensity: float = 1.0
+    lut_interpolation: str = "trilinear"
+
+    @property
+    def has_user_grade(self) -> bool:
+        return self.primary_grade is not None or self.clip_lut is not None or self.look_lut is not None
+
+    @property
+    def has_any_grade(self) -> bool:
+        return not self.is_identity or self.boundary_ramp_frames > 0 or self.has_user_grade
 
     @classmethod
     def identity(cls) -> "ClipColorGrader":
@@ -549,17 +635,39 @@ class ClipColorGrader:
         return np.stack((l_out, a_out, b_out), axis=-1)
 
     def grade_srgb(self, rgb: np.ndarray, frame_idx: int = 0, total_frames: int = 1) -> np.ndarray:
-        """Grade float32 `[H, W, 3]` sRGB (`[0, 1]`) at clip-local frame `frame_idx`."""
+        """Grade float32 `[H, W, 3]` sRGB (`[0, 1]`) at clip-local frame `frame_idx`.
+
+        Pipeline order:
+        1. Automatic continuity `color_match` (`scene_lock` / `seam_grade`) in CIELAB.
+        2. Per-clip user primary color grade (exposure, WB, lift/gamma/gain, contrast, saturation).
+        3. Per-clip `.cube` 1D/3D LUT with intensity blend and soft gamut clamping.
+        4. Sequence-level `look_lut` with intensity blend and soft gamut clamping.
+        """
         has_ramp = (
             self.boundary_ramp_frames > 0
             and frame_idx < self.boundary_ramp_frames
             and any(abs(v) > 1e-4 for v in self.boundary_delta_lab)
         )
-        if self.is_identity and not has_ramp:
+        has_match = (not self.is_identity) or has_ramp
+        if not has_match and not self.has_user_grade:
             return np.asarray(rgb, dtype=np.float32)
-        lab = srgb_to_lab(rgb)
-        graded_lab = self.grade_lab(lab, frame_idx=frame_idx, total_frames=total_frames)
-        return lab_to_srgb(graded_lab, soft_gamut=True)
+        out = np.asarray(rgb, dtype=np.float32)
+        if has_match:
+            lab = srgb_to_lab(out)
+            graded_lab = self.grade_lab(lab, frame_idx=frame_idx, total_frames=total_frames)
+            out = lab_to_srgb(graded_lab, soft_gamut=True)
+        if self.has_user_grade:
+            from . import lut as lut_mod
+
+            out = lut_mod.apply_color_grade_srgb(
+                out,
+                self.primary_grade,
+                clip_lut=self.clip_lut,
+                look_lut=self.look_lut,
+                look_lut_intensity=self.look_lut_intensity,
+                interpolation=self.lut_interpolation,
+            )
+        return out
 
     def grade_in_space(
         self,
@@ -575,12 +683,12 @@ class ClipColorGrader:
             and frame_idx < self.boundary_ramp_frames
             and any(abs(v) > 1e-4 for v in self.boundary_delta_lab)
         )
-        if self.is_identity and not has_ramp:
+        if self.is_identity and not has_ramp and not self.has_user_grade:
             return np.asarray(rgb, dtype=np.float32)
         if space not in getattr(color_mod, "HDR_SPACES", ("HDR", "HDR PQ")):
             return self.grade_srgb(rgb, frame_idx=frame_idx, total_frames=total_frames)
         # For HDR (BT.2020 HLG/PQ), grade the tonemapped perceptual sRGB projection and transfer per-channel
-        # linear exposure/white-balance ratio back to the HDR signal so specular highlights > 203 nits survive intact.
+        # delta back to the HDR signal so specular highlights > 203 nits survive intact without hard clipping.
         t_in = torch.from_numpy(np.ascontiguousarray(rgb, dtype=np.float32))
         sdr_before = color_mod.convert(t_in, space, "sRGB").clamp(0.0, 1.0).numpy()
         sdr_after = self.grade_srgb(sdr_before, frame_idx=frame_idx, total_frames=total_frames)
@@ -899,6 +1007,7 @@ def window_scenes_for_ordered_parts(ordered: list[tuple], timeline: Any = None) 
                     and int(first) == 0
                     and not rev
                 )
+            grade = rules.clip_color_grade(timeline, b_idx) if (b_idx is not None and timeline is not None) else None
             out.append({
                 "scene_id": sid,
                 "is_anchor_candidate": True,
@@ -906,6 +1015,7 @@ def window_scenes_for_ordered_parts(ordered: list[tuple], timeline: Any = None) 
                 "box_id": box_id,
                 "speed": spd,
                 "reverse": rev,
+                "color_grade": grade,
             })
             prev_scene = sid
         else:
@@ -957,6 +1067,7 @@ def window_scenes_for_partial(
             and not rev
             and (not bool(getattr(box_obj, "cut", True)) if box_obj is not None else int(entry.get("context_frames") or 0) > 0)
         )
+        grade = rules.clip_color_grade(timeline, part_idx) if (timeline is not None and part_idx < len(boxes)) else None
         out.append({
             "scene_id": sid,
             "is_anchor_candidate": True,
@@ -964,6 +1075,7 @@ def window_scenes_for_partial(
             "box_id": box_id,
             "speed": spd,
             "reverse": rev,
+            "color_grade": grade,
         })
         prev_scene = sid
     return out
@@ -1040,6 +1152,47 @@ def _sample_window_lab(
     return int(eff_out_frames), body_lab, head_lab, tail_lab
 
 
+def _attach_user_grades(
+    graders: list[ClipColorGrader],
+    per_item_grades: list[dict[str, Any] | None],
+    *,
+    look_lut: dict[str, Any] | str | None = None,
+    lut_dir: Any = None,
+    lut_interpolation: str = "trilinear",
+) -> list[ClipColorGrader]:
+    """Attach per-clip primary grades, per-clip `.cube` LUTs, and sequence `look_lut` onto `ClipColorGrader`s."""
+    from . import clip_edits, lut as lut_mod
+
+    norm_look = clip_edits.normalize_look_lut(look_lut) if look_lut is not None else None
+    loaded_look = None
+    look_intensity = 1.0
+    resolved_dir = lut_mod.resolve_lut_directory(lut_dir)
+    if clip_edits.is_look_lut_active(norm_look) and norm_look is not None:
+        loaded_look = lut_mod.load_lut_from_dir(resolved_dir, norm_look["lut_name"])
+        look_intensity = float(norm_look.get("lut_intensity", 1.0))
+
+    lut_cache: dict[str, Any] = {}
+    for grader, raw_grade in zip(graders, per_item_grades):
+        if raw_grade is not None:
+            grade = clip_edits.normalize_color_grade(raw_grade)
+            if clip_edits.is_color_grade_active(grade) and grade is not None:
+                if clip_edits.has_primary_grade_adjustments(grade):
+                    grader.primary_grade = grade
+                else:
+                    # Keep grade dict when clip LUT is active so lut_intensity/enabled are available
+                    grader.primary_grade = grade
+                lut_name = grade.get("lut_name")
+                if isinstance(lut_name, str) and lut_name and float(grade.get("lut_intensity", 1.0)) > 1e-6:
+                    if lut_name not in lut_cache:
+                        lut_cache[lut_name] = lut_mod.load_lut_from_dir(resolved_dir, lut_name)
+                    grader.clip_lut = lut_cache[lut_name]
+        if loaded_look is not None:
+            grader.look_lut = loaded_look
+            grader.look_lut_intensity = look_intensity
+        grader.lut_interpolation = lut_interpolation
+    return graders
+
+
 def prepare_window_graders(
     windows: list[tuple[str, int, int | None]],
     signatures: list[tuple],
@@ -1049,44 +1202,105 @@ def prepare_window_graders(
     *,
     color_match: str = "off",
     window_scenes: list[dict[str, Any]] | None = None,
+    window_grades: list[dict[str, Any] | None] | None = None,
+    look_lut: dict[str, Any] | str | None = None,
+    lut_dir: Any = None,
+    lut_interpolation: str = "trilinear",
 ) -> list[ClipColorGrader]:
     """Pre-analyze video windows and build per-window `ClipColorGrader`s for `media.build_full_video`."""
+    per_window_grades: list[dict[str, Any] | None] = []
+    for idx in range(len(windows)):
+        g = None
+        if window_grades is not None and idx < len(window_grades):
+            g = window_grades[idx]
+        elif window_scenes is not None and idx < len(window_scenes) and isinstance(window_scenes[idx], dict):
+            g = window_scenes[idx].get("color_grade")
+        per_window_grades.append(g)
+
     if color_match == "off" or len(windows) <= 1:
-        return [ClipColorGrader.identity() for _ in windows]
-    samples: list[dict[str, Any]] = []
-    for idx, ((video_path, start, frames), sig) in enumerate(zip(windows, signatures)):
-        meta = (
-            window_scenes[idx]
-            if (window_scenes is not None and idx < len(window_scenes) and isinstance(window_scenes[idx], dict))
-            else {"scene_id": 0, "is_anchor_candidate": True, "continues_prev": False}
-        )
-        sid = meta.get("scene_id")
-        if sid is None or bool(meta.get("disabled")):
-            samples.append({"scene_id": None, "frames": 0, "body_lab": None, "head_lab": None, "tail_lab": None})
+        graders = [ClipColorGrader.identity() for _ in windows]
+    else:
+        samples: list[dict[str, Any]] = []
+        for idx, ((video_path, start, frames), sig) in enumerate(zip(windows, signatures)):
+            meta = (
+                window_scenes[idx]
+                if (window_scenes is not None and idx < len(window_scenes) and isinstance(window_scenes[idx], dict))
+                else {"scene_id": 0, "is_anchor_candidate": True, "continues_prev": False}
+            )
+            sid = meta.get("scene_id")
+            if sid is None or bool(meta.get("disabled")):
+                samples.append({"scene_id": None, "frames": 0, "body_lab": None, "head_lab": None, "tail_lab": None})
+                continue
+            count, body_lab, head_lab, tail_lab = _sample_window_lab(
+                video_path,
+                int(start or 0),
+                frames,
+                sig[5],
+                width,
+                height,
+                color_mod,
+                speed=float(meta.get("speed", 1.0) or 1.0),
+                reverse=bool(meta.get("reverse", False)),
+            )
+            samples.append(
+                {
+                    "scene_id": sid,
+                    "is_anchor_candidate": bool(meta.get("is_anchor_candidate", True)),
+                    "continues_prev": bool(meta.get("continues_prev", False)),
+                    "frames": count,
+                    "body_lab": body_lab,
+                    "head_lab": head_lab,
+                    "tail_lab": tail_lab,
+                }
+            )
+        graders = fit_sequence_graders_from_samples(samples, color_match=color_match)
+
+    return _attach_user_grades(
+        graders,
+        per_window_grades,
+        look_lut=look_lut,
+        lut_dir=lut_dir,
+        lut_interpolation=lut_interpolation,
+    )
+
+
+def prepare_track_source_graders(
+    parsed: Any,
+    *,
+    lut_dir: Any = None,
+    lut_interpolation: str = "trilinear",
+) -> dict[str, ClipColorGrader]:
+    """Build per-box `ClipColorGrader`s (primary grade + clip LUT only, without sequence `look_lut`)
+    for grading individual sources prior to multi-source dissolve blending in `track_output.build`."""
+    from . import clip_edits, lut as lut_mod, timeline as rules
+
+    if parsed is None:
+        return {}
+    boxes = getattr(parsed, "boxes", None) or []
+    resolved_dir = lut_mod.resolve_lut_directory(lut_dir)
+    lut_cache: dict[str, Any] = {}
+    out: dict[str, ClipColorGrader] = {}
+    for idx, box in enumerate(boxes):
+        if rules.clip_disabled(parsed, idx):
             continue
-        count, body_lab, head_lab, tail_lab = _sample_window_lab(
-            video_path,
-            int(start or 0),
-            frames,
-            sig[5],
-            width,
-            height,
-            color_mod,
-            speed=float(meta.get("speed", 1.0) or 1.0),
-            reverse=bool(meta.get("reverse", False)),
+        grade = rules.clip_color_grade(parsed, idx)
+        if not clip_edits.is_color_grade_active(grade):
+            continue
+        clip_lut = None
+        lut_name = grade.get("lut_name")
+        if isinstance(lut_name, str) and lut_name:
+            if lut_name not in lut_cache:
+                try:
+                    lut_cache[lut_name] = lut_mod.load_lut_from_dir(resolved_dir, lut_name)
+                except (FileNotFoundError, ValueError, OSError):
+                    lut_cache[lut_name] = None
+            clip_lut = lut_cache[lut_name]
+        out[box.id] = ClipColorGrader(
+            primary_grade=grade,
+            clip_lut=clip_lut,
+            lut_interpolation=lut_interpolation,
         )
-        samples.append(
-            {
-                "scene_id": sid,
-                "is_anchor_candidate": bool(meta.get("is_anchor_candidate", True)),
-                "continues_prev": bool(meta.get("continues_prev", False)),
-                "frames": count,
-                "body_lab": body_lab,
-                "head_lab": head_lab,
-                "tail_lab": tail_lab,
-            }
-        )
-    return fit_sequence_graders_from_samples(samples, color_match=color_match)
+    return out
 
 
 def prepare_track_row_graders(
@@ -1100,17 +1314,44 @@ def prepare_track_row_graders(
     *,
     parsed: Any,
     color_match: str = "off",
+    lut_dir: Any = None,
+    lut_interpolation: str = "trilinear",
 ) -> list[ClipColorGrader]:
     """Build per-row `ClipColorGrader`s for multi-track `track_output.build`."""
     import os
     from . import media, timeline as rules
 
-    if color_match == "off" or len(rows) <= 1:
-        return [ClipColorGrader.identity() for _ in rows]
-
-    box_scenes = assign_box_scenes(parsed)
     boxes = getattr(parsed, "boxes", None) or []
     box_index_by_id = {b.id: i for i, b in enumerate(boxes)}
+    row_grades: list[dict[str, Any] | None] = []
+    for row in rows:
+        sources = row.get("sources") or []
+        if row.get("missing") or len(sources) != 1 or sources[0].get("weight", 1) != 1:
+            row_grades.append(None)
+            continue
+        src_id = sources[0]["id"]
+        if src_id == "source" or src_id.startswith("bridge:"):
+            row_grades.append(None)
+            continue
+        b_idx = box_index_by_id.get(src_id)
+        if b_idx is not None and parsed is not None and not rules.clip_disabled(parsed, b_idx):
+            row_grades.append(rules.clip_color_grade(parsed, b_idx))
+        else:
+            row_grades.append(None)
+
+    look_lut = rules.timeline_look_lut(parsed) if parsed is not None else None
+
+    if color_match == "off" or len(rows) <= 1:
+        graders = [ClipColorGrader.identity() for _ in rows]
+        return _attach_user_grades(
+            graders,
+            row_grades,
+            look_lut=look_lut,
+            lut_dir=lut_dir,
+            lut_interpolation=lut_interpolation,
+        )
+
+    box_scenes = assign_box_scenes(parsed)
     box_by_id = {b.id: b for b in boxes}
     samples: list[dict[str, Any]] = []
     prev_scene: int | None = None
@@ -1190,7 +1431,14 @@ def prepare_track_row_graders(
         prev_scene = sid
         prev_box_id = None if is_bridge else target_box_id
 
-    return fit_sequence_graders_from_samples(samples, color_match=color_match)
+    graders = fit_sequence_graders_from_samples(samples, color_match=color_match)
+    return _attach_user_grades(
+        graders,
+        row_grades,
+        look_lut=look_lut,
+        lut_dir=lut_dir,
+        lut_interpolation=lut_interpolation,
+    )
 
 
 # ---------------------------------------------------------------------------
