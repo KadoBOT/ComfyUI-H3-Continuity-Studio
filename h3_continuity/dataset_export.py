@@ -640,6 +640,11 @@ def _safe_filename(name: Any) -> str | None:
     return name
 
 
+def _normalize_index(value: Any) -> int | None:
+    """Return exact int index values (excluding bool), or None for all other types."""
+    return value if type(value) is int else None
+
+
 def _collect_candidates(sequence_folder: str, manifest: dict[str, Any]) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     for manifest_key, default_kind in _ACTIVE_MANIFEST_COLLECTIONS:
@@ -647,7 +652,7 @@ def _collect_candidates(sequence_folder: str, manifest: dict[str, Any]) -> list[
         active_sorted = sorted(
             (entry for entry in entries if isinstance(entry, dict)),
             key=lambda e: (
-                e.get("index") if type(e.get("index")) is int else 0,
+                idx if (idx := _normalize_index(e.get("index"))) is not None else 0,
                 str(e.get("created") or ""),
                 str(e.get("stem") or ""),
             ),
@@ -1175,7 +1180,7 @@ def _stage_sample_record(
         "source_folder": sample["source_folder"],
         "kind": sample["kind"],
         "latent_is_full_clip": sample["latent_is_full_clip"],
-        "index": entry.get("index"),
+        "index": _normalize_index(entry.get("index")),
         "stem": stem,
         "box_id": _entry_box_id(entry),
         "layer_id": _entry_layer_id(entry),

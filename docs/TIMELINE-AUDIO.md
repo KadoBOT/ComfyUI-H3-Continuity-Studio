@@ -4,11 +4,10 @@ For standalone audio references and the separate, synchronized soundtrack inputs
 [MiniMax H3 references](TIMELINE-REFERENCES.md). Video soundtracks have their own three slots and do not consume
 the three standalone audio slots described here.
 
-In the Studio (**Open Studio** on the Timeline node), press **+ Audio** or drop an audio file onto the audio lanes above the video boxes.
-Long files keep their original duration; the initial selected window fits the video when boxes already exist.
-Move the clip to align it, trim either edge, or use **Fit to video**. Playback speed stays unchanged.
-Shift-drag selects a different source window without moving the clip. Audio settings also provide exact
-video-start, source-in and length values, and an audition player.
+For Studio audio-lane controls (adding/trimming clips, waveform mixing, volume keyframes, beat detection, and lane
+padlocks), see [the Audio lanes guide](../guide/sound/audio.md). Uploaded files keep their original duration and
+playback speed; each placed clip stores its video start (`start`), source window (`source_start`, `duration`), optional
+mix settings (`audio-mix-1`), and description in the Timeline JSON.
 
 Choose **Music**, **Overall soundscape**, or **Shot audio / voice**, then describe the sound in Audio settings.
 In **H3 Story**, you can also connect Text to `descriptions.audio1`, `descriptions.audio2`, or
@@ -38,11 +37,13 @@ Timeline, a ticked clip has `"in_full_video": true`.
 With at least one clip ticked, the full video plays only the ticked clips:
 
 - each plays the source window its lane shows, from its video start, at original speed;
-- overlapping clips add up, held within full scale;
-- the video is silent where no ticked clip plays, except over an inserted bridge, which plays its own audio; a clip
-  that runs past the last frame is cut there;
+- overlapping clips add up with each clip's `audio-mix-1` `gain_db` (or `volume_keyframes` curve when non-empty),
+  linear `fade_in_sec`/`fade_out_sec` ramps, and lane `muted`/`solo` rules applied before global export bus mixing and
+  soft-knee clipping protection;
+- the video is silent where no ticked audible clip plays, except over an inserted bridge, which plays its own audio; a
+  clip that runs past the last frame is cut there;
 - the sample rate is the first ticked clip's, in slot order, and the audio is stereo if any ticked clip is;
-- there are no fades; where a bridge's audio meets a ticked clip, 3 ms on each side are smoothed against a click.
+- where a bridge's audio meets a ticked clip, 3 ms on each side are smoothed against a click.
 
 A moment after a ticked clip changes, the full video is rebuilt on its own, with nothing rendered, and the Studio's
 Full video view names the clips it plays. Ticking never puts a rendered box out of date; moving or trimming a clip
@@ -52,7 +53,40 @@ Timeline and none of it is cut off the end (see
 [Only the full video gets longer](TIMELINE-BRIDGES.md#only-the-full-video-gets-longer)).
 
 If a ticked clip's file is missing, the full video isn't rebuilt, and the Studio names the file. Box and bridge takes
-keep H3's audio, and unticking every clip brings H3's audio back to the full video.
+keep H3's audio, and unticking every clip brings H3's audio back to the full video. When generated clip audio is
+exported, same-scene cuts receive default-on scene-scoped room-tone matching and boundary cross-bedding (with
+`new_scene` boundaries isolated); see
+[Timeline full video](TIMELINE-FULL-VIDEO.md#unified-pyav-mezzanine-delivery-and-lossless-audio-stems).
+
+## Audio mix (`audio-mix-1`) and lane locks
+
+Per-clip audio mixing is governed by the `audio-mix-1` feature contract (`h3_continuity/timeline.py`). Whenever any
+entry in `audio_clips[]` sets a non-default mix field (`gain_db != 0`, `fade_in_sec > 0`, `fade_out_sec > 0`, non-empty
+`volume_keyframes`, `muted: true`, or `solo: true`), the Timeline must declare `"audio-mix-1"` in `requires`:
+
+- **`gain_db`**: base clip gain in dB, bounded to **`-60.0` to `+24.0` dB** (default `0.0`).
+- **`fade_in_sec`, `fade_out_sec`**: nonnegative linear fade-in and fade-out durations in seconds;
+  `fade_in_sec + fade_out_sec` must not exceed the clip's placed `duration`. Edge fades stay anchored to the placed clip
+  span and multiply the active gain (`gain_db` or `volume_keyframes`).
+- **`volume_keyframes`**: optional list of up to **`256`** piecewise-linear automation points `{"t_sec", "gain_db"}`,
+  sorted by `t_sec` within `[0, duration]`, with each `gain_db` in **`-60.0` to `+24.0` dB**. Points are evaluated in
+  **clip-elapsed source time** per output window across inserted bridges and reversed `box_windows`, **override** flat
+  `gain_db` when non-empty while multiplying linear edge fades (which stay anchored to the placed clip span), and
+  auto-rebase/prune (with proportional fade clamping) when `source_start` or `duration` changes without explicit
+  overrides.
+- **`muted`, `solo`**: booleans. When any lane is soloed, non-soloed lanes are silenced while individual `muted` flags
+  remain respected.
+
+Two distinct lock flags apply to audio in the Timeline schema:
+
+- **`tracks[].locked`** (boolean on a track object, validated in `h3_continuity/tracks.py`): persistent **lane lock**
+  (padlock) that protects the lane against timing, mix, keyframe, file, or delete edits while keeping selection,
+  playback, and `muted`/`solo` auditioning enabled.
+- **`audio_clips[].locked`** (boolean on an uploaded audio clip entry): per-clip **sequence-clock lock** that prevents
+  inserted bridges from interrupting the recording's timing across cuts inside it.
+
+For Studio UI controls covering volume bars, fade handles, playhead keyframe buttons, and lane padlocks, see
+[Audio lanes](../guide/sound/audio.md).
 
 ## Plays through bridges
 
