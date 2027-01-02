@@ -1,8 +1,8 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=9c4c93a4ede6';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f5e913307a62';
 import {LibraryManager} from './h3c_library_manager.mjs?v=68f0806d4025';
-import {MediaPoolDrawer} from './h3c_media_pool.mjs?v=1ac978ec32fb';
-import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=f339905e93ec';
+import {MediaPoolDrawer} from './h3c_media_pool.mjs?v=49334e53127e';
+import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=b12cb8ee9e28';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -864,7 +864,7 @@ const CSS = `
 .h3cx-size-match-actions { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .h3cx-track-toolbar .h3cx-slot { flex-wrap:wrap; }
 .h3cx-pane-toggles { display:inline-flex; align-items:center; gap:2px; padding-left:6px; border-left:1px solid #2c313c; flex-shrink:0; }
-.h3cx-media-pool-toggle, .h3cx-library-toggle, .h3cx-timeline-toggle, .h3cx-inspector-toggle { display:inline-flex; }
+.h3cx-media-pool-toggle, .h3cx-library-toggle, .h3cx-timeline-toggle, .h3cx-inspector-toggle, .h3cx-gen-history-toggle { display:inline-flex; }
 .h3cx-split { position:absolute; z-index:4; background:transparent; touch-action:none; }
 .h3cx-split:hover, .h3cx-split:focus-visible, .h3cx-split.h3cx-dragging { background:#729cdd88; }
 .h3cx-split:focus-visible { outline:var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset:var(--h3c-focus-offset-inset); }
@@ -976,8 +976,10 @@ const CSS = `
  .h3cx-split-v { display:none; }
  .h3cx-inspector { display:none; }
  .h3cx-inspector-open .h3cx-inspector { display:flex; position:absolute; inset:0 0 0 auto; width:min(346px,100%); z-index:3; box-shadow:-8px 0 24px #0008; }
- .h3cx-media-pool { display:none; }
- .h3cx-media-pool-open .h3cx-media-pool { display:flex; position:absolute; inset:0 auto 0 0; width:min(300px,100%); z-index:3; box-shadow:8px 0 24px #0008; }
+ .h3cx-main > .h3cgh-drawer { display:none; }
+ .h3cx-gen-history-open .h3cx-main > .h3cgh-drawer { display:flex; position:absolute; inset:0 0 0 auto; width:min(346px,100%); z-index:3; box-shadow:-8px 0 24px #0008; }
+ .h3cx-main > .h3cx-media-pool { display:none; }
+ .h3cx-media-pool-open .h3cx-main > .h3cx-media-pool { display:flex; position:absolute; inset:0 auto 0 0; width:min(300px,100%); z-index:3; box-shadow:8px 0 24px #0008; }
  .h3cx-library { display:none; }
  .h3cx-library-open .h3cx-library { display:block; position:absolute; inset:0 auto 0 0; width:256px; z-index:2; box-shadow:8px 0 24px #0008; }
  .h3cx-bar { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
@@ -1004,11 +1006,13 @@ const CSS = `
  .h3cx-progress-bar { width:72px; min-width:48px; flex:0 1 72px; height:5px; }
  .h3cx-conn-pill { padding:1px 6px; font-size:11px; }
  .h3cx-main { display:flex; overflow:hidden; overflow:clip; }
- .h3cx-main > .h3cx-center, .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { display:none; }
- .h3cx-studio[data-mobile-page="viewer"] .h3cx-center, .h3cx-studio[data-mobile-page="focus"] .h3cx-center, .h3cx-studio[data-mobile-page="storyboard"] .h3cx-center { display:flex; width:100%; }
- .h3cx-studio[data-mobile-page="references"] .h3cx-library { display:block; }
- .h3cx-studio[data-mobile-page="clip"] .h3cx-inspector { display:flex; }
- .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { position:static; width:100%; flex:1; box-shadow:none; border:0; }
+ .h3cx-studio .h3cx-main > .h3cx-center, .h3cx-studio .h3cx-main > .h3cx-library, .h3cx-studio .h3cx-main > .h3cx-inspector, .h3cx-studio .h3cx-main > .h3cx-media-pool, .h3cx-studio .h3cx-main > .h3cgh-drawer { display:none; }
+ .h3cx-studio[data-mobile-page="viewer"] .h3cx-main > .h3cx-center, .h3cx-studio[data-mobile-page="focus"] .h3cx-main > .h3cx-center, .h3cx-studio[data-mobile-page="storyboard"] .h3cx-main > .h3cx-center { display:flex; width:100%; }
+ .h3cx-studio[data-mobile-page="references"] .h3cx-main > .h3cx-library { display:block; }
+ .h3cx-studio[data-mobile-page="clip"] .h3cx-main > .h3cx-inspector { display:flex; }
+ .h3cx-studio[data-mobile-page="media-pool"] .h3cx-main > .h3cx-media-pool { display:flex; }
+ .h3cx-studio[data-mobile-page="gen-history"] .h3cx-main > .h3cgh-drawer { display:flex; }
+ .h3cx-studio .h3cx-main > .h3cx-library, .h3cx-studio .h3cx-main > .h3cx-inspector, .h3cx-studio .h3cx-main > .h3cx-media-pool, .h3cx-studio .h3cx-main > .h3cgh-drawer { position:static; width:100%; flex:1; box-shadow:none; border:0; }
  .h3cx-player { padding:8px 12px; }
  .h3cx-stage { flex:1 0 120px; }
  .h3cx-switch { gap:6px; }
@@ -2447,7 +2451,7 @@ export class Studio {
     this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     this.checklistToggleBtn = button('First-Sequence Checklist', 'Show or hide the First-Sequence Checklist', () => this.toggleOnboardingChecklistVisibility(), 'h3cx-checklist-toggle');
     this.checklistToggleBtn.setAttribute('aria-controls', 'h3cx-onboarding-checklist');
-    this.mediaPoolVisible = Boolean(this.layout?.mediaPoolOpen);
+    this.mediaPoolVisible = Boolean(this.layout?.mediaPoolOpen) && innerWidth >= 900 && !this.mobileMedia?.matches;
     this.mediaPoolToggle = button('Media Pool', 'Show or hide Media Pool drawer', () => this.setMediaPoolVisible(!this.mediaPoolVisible, { user: true }), 'h3cx-media-pool-toggle');
     this.mediaPoolToggle.setAttribute('aria-controls', 'h3cx-media-pool');
     this.referencesVisible = false;
@@ -2457,6 +2461,7 @@ export class Studio {
     this.timelineToggle = button('Timeline', 'Show or hide Timeline dock', () => this.setTimelineMinimized(!this.isTimelineMinimized()), 'h3cx-timeline-toggle');
     this.timelineToggle.setAttribute('aria-controls', 'h3cx-track');
     this.inspectorVisible = innerWidth >= 900;
+    this.genHistoryVisible = false;
     this.inspectorToggle = button('Inspector', 'Show or hide Inspector sidebar', () => this.setInspectorVisible(!this.inspectorVisible), 'h3cx-inspector-toggle');
     this.inspectorToggle.setAttribute('aria-controls', 'h3cx-inspector');
     const bar = el('header', 'h3cx-bar');
@@ -3573,15 +3578,26 @@ export class Studio {
     center.append(player, this.focus, this.storyboardHost);
     const main = this.main = el('div', 'h3cx-main');
     this.mediaPoolDrawer = new MediaPoolDrawer(this);
-    main.append(this.mediaPoolDrawer.root, this.library, center, this.inspector);
+    this.genHistoryDrawer = new GenerationHistoryDrawer(this);
+    main.append(this.mediaPoolDrawer.root, this.library, center, this.inspector, this.genHistoryDrawer.root);
     this.mobileMore = el('section', 'h3cx-mobile-more');
     this.mobileMore.setAttribute('aria-label', 'More Studio tools');
     this.mobileMore.append(el('h2', 'h3cx-title', 'Studio tools'));
     const moreWorkspace = el('div', 'h3cx-mobile-more-section');
-    for (const [page, iconName, label] of [['story', 'story', 'Story'], ['cast', 'cast', 'Cast'], ['assets', 'refs', 'References'], ['storyboard', 'storyboard', 'Storyboard']]) {
-      const btn = button(label, `Open ${label}`, () => (
-        page === 'storyboard' ? this.setStoryboardActive(true, { moveFocus: true }) : this.openFocus(page)
-      ));
+    for (const [page, iconName, label] of [
+      ['story', 'story', 'Story'],
+      ['cast', 'cast', 'Cast'],
+      ['assets', 'refs', 'References'],
+      ['storyboard', 'storyboard', 'Storyboard'],
+      ['media-pool', 'folder', 'Media Pool'],
+      ['gen-history', 'takes', 'Generation History'],
+    ]) {
+      const btn = button(label, `Open ${label}`, () => {
+        if (page === 'storyboard') this.setStoryboardActive(true, { moveFocus: true });
+        else if (page === 'media-pool') this.setMediaPoolVisible(true, { user: true, returnFocusTo: btn, mobileReturnPage: 'more' });
+        else if (page === 'gen-history') this.setGenerationHistoryVisible(true, { returnFocusTo: btn, mobileReturnPage: 'more' });
+        else this.openFocus(page);
+      });
       decorateIcon(btn, iconName, label, {text: true});
       btn.title = `Open ${label}`;
       moreWorkspace.append(btn);
@@ -3662,8 +3678,7 @@ export class Studio {
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.undoToast, this.statusToast, this.syncNoticeBanner, this.sizeMatchBanner, this.errorToast, activity, this.exportStatus);
     this._buildOnboardingChecklist();
-    this.genHistoryDrawer = new GenerationHistoryDrawer(this);
-    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, this.onboardingChecklistEl, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu, this.genHistoryDrawer.root);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, this.onboardingChecklistEl, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -4040,7 +4055,7 @@ export class Studio {
     // Dragging right grows Media Pool / References and shrinks the Inspector; dragging up grows the Timeline.
     const sign = (name === 'lib' || name === 'pool') ? 1 : -1;
     const size = () => {
-      const target = name === 'track' ? this.track : name === 'pool' ? this.mediaPoolDrawer?.root : name === 'lib' ? this.library : this.inspector;
+      const target = name === 'track' ? this.track : name === 'pool' ? this.mediaPoolDrawer?.root : name === 'lib' ? this.library : (this.genHistoryVisible && !this.inspectorVisible ? this.genHistoryDrawer?.root : this.inspector);
       const rect = target?.getBoundingClientRect?.();
       const measured = rect ? (axis === 'v' ? rect.width : rect.height) : 0;
       return Number.isFinite(measured) && measured > 0 ? measured : this.paneLimits(name).min;
@@ -6894,7 +6909,7 @@ export class Studio {
 
   toggleGenerationHistory() {
     if (!this.genHistoryDrawer) return null;
-    return this.genHistoryDrawer.toggle({returnFocusTo: this.genHistoryToggle});
+    return this.setGenerationHistoryVisible(!this.genHistoryVisible, {returnFocusTo: this.genHistoryToggle});
   }
 
   clearHistoryPreview() {
@@ -6955,42 +6970,159 @@ export class Studio {
     else this.setReferencesVisible(true);
   }
 
+  _isNarrowDrawerViewport() {
+    return Boolean(this.narrowMedia?.matches || this.mobileMedia?.matches || (typeof innerWidth === 'number' && innerWidth < 900));
+  }
+
+  _coordinateDrawerOpen(activeDrawer) {
+    if (this._coordinatingDrawers) return;
+    this._coordinatingDrawers = true;
+    try {
+      if (this._isNarrowDrawerViewport()) {
+        if (activeDrawer !== 'media-pool' && this.mediaPoolVisible) {
+          this.setMediaPoolVisible(false, { keepMobilePage: true, restoreFocus: false });
+        }
+        if (activeDrawer !== 'references' && this.referencesVisible) {
+          this.setReferencesVisible(false, { keepMobilePage: true });
+        }
+        if (activeDrawer !== 'inspector' && this.inspectorVisible) {
+          this.setInspectorVisible(false, { keepMobilePage: true, restoreFocus: false });
+        }
+        if (activeDrawer !== 'gen-history' && this.genHistoryVisible) {
+          this.setGenerationHistoryVisible(false, { keepMobilePage: true, restoreFocus: false });
+        }
+      } else {
+        // On desktop (>= 900px), Inspector and Generation History share the right column while Media Pool and Slots stay independent.
+        if (activeDrawer === 'gen-history' && this.inspectorVisible) {
+          this.setInspectorVisible(false, { restoreFocus: false });
+        } else if (activeDrawer === 'inspector' && this.genHistoryVisible) {
+          this.setGenerationHistoryVisible(false, { restoreFocus: false });
+        }
+      }
+    } finally {
+      this._coordinatingDrawers = false;
+    }
+  }
+
   syncPaneVisibility() {
     this._stageMaskLayoutDirty = true;
     const mobile = Boolean(this.mobileMedia?.matches);
-    if (this.mediaPoolDrawer?.root) this.mediaPoolDrawer.root.hidden = !this.mediaPoolVisible;
+    const rightPaneVisible = Boolean(this.inspectorVisible || this.genHistoryVisible);
+    if (this.mediaPoolDrawer?.root) this.mediaPoolDrawer.root.hidden = mobile ? this.mobilePage !== 'media-pool' : !this.mediaPoolVisible;
     if (this.library) this.library.hidden = !this.referencesVisible && !mobile;
     if (this.inspector) this.inspector.hidden = !this.inspectorVisible && !mobile;
+    if (this.genHistoryDrawer?.root) this.genHistoryDrawer.root.hidden = mobile ? this.mobilePage !== 'gen-history' : !this.genHistoryVisible;
     this.root?.classList.toggle('h3cx-media-pool-hidden', !this.mediaPoolVisible);
     this.root?.classList.toggle('h3cx-references-hidden', !this.referencesVisible);
-    this.root?.classList.toggle('h3cx-inspector-hidden', !this.inspectorVisible);
+    this.root?.classList.toggle('h3cx-inspector-hidden', !rightPaneVisible);
   }
 
-  setMediaPoolVisible(visible, { user = false } = {}) {
+  setGenerationHistoryVisible(visible, { returnFocusTo = null, restoreFocus: shouldRestoreFocus = false, keepMobilePage = false, mobileReturnPage = null } = {}) {
     const next = Boolean(visible);
+    const wasVisible = Boolean(this.genHistoryVisible);
+    const mobile = Boolean(this.mobileMedia?.matches);
+    if (next) {
+      if (returnFocusTo) {
+        this._genHistoryReturnEl = returnFocusTo;
+      } else if (!wasVisible && !this.genHistoryDrawer?.root?.contains?.(document.activeElement)) {
+        this._genHistoryReturnEl = captureFocusOrigin(document.activeElement);
+      }
+      if (mobile) {
+        this._genHistoryMobileReturnPage = mobileReturnPage ?? (this.mobilePage === 'more' ? 'more' : 'viewer');
+      }
+      this._coordinateDrawerOpen('gen-history');
+    }
+    this.genHistoryVisible = next;
+    this.root?.classList.toggle('h3cx-gen-history-open', next);
+    let fetchPromise = null;
+    if (next) {
+      if (mobile && !keepMobilePage && this.mobilePage !== 'gen-history') {
+        this.setMobilePage('gen-history');
+      } else {
+        this.syncPaneVisibility();
+      }
+      fetchPromise = this.genHistoryDrawer?.open?.({
+        returnFocusTo: this._genHistoryReturnEl ?? returnFocusTo ?? this.genHistoryToggle,
+        _fromStudio: true,
+      }) ?? null;
+    } else {
+      this.genHistoryDrawer?.close?.({ restoreFocus: false, _fromStudio: true });
+      this.syncPaneVisibility();
+      if (mobile && !keepMobilePage && this.mobilePage === 'gen-history') {
+        const targetPage = this._genHistoryMobileReturnPage || 'more';
+        this._genHistoryMobileReturnPage = null;
+        this.setMobilePage(targetPage);
+      }
+      if (shouldRestoreFocus && wasVisible) {
+        const origin = this._genHistoryReturnEl ?? this.genHistoryDrawer?._returnFocusEl ?? null;
+        this._genHistoryReturnEl = null;
+        const fallback = mobile
+          ? (this.mobileButtons?.[this.mobilePage === 'more' ? 'more' : 'viewer'] ?? this.root)
+          : (this.genHistoryToggle ?? this.root);
+        restoreFocus(origin, fallback, {stopAt: this.root?.hidden ? this.root : null});
+      }
+    }
+    if (this.genHistoryToggle) {
+      this.genHistoryToggle.setAttribute('aria-expanded', String(next));
+      this.genHistoryToggle.setAttribute('aria-pressed', String(next));
+    }
+    return fetchPromise;
+  }
+
+  setMediaPoolVisible(visible, { user = false, returnFocusTo = null, restoreFocus: shouldRestoreFocus = false, keepMobilePage = false, mobileReturnPage = null } = {}) {
+    const next = Boolean(visible);
+    const wasVisible = Boolean(this.mediaPoolVisible);
+    const mobile = Boolean(this.mobileMedia?.matches);
+    if (next) {
+      if (returnFocusTo) {
+        this._mediaPoolReturnEl = returnFocusTo;
+      } else if (!wasVisible && !this.mediaPoolDrawer?.root?.contains?.(document.activeElement)) {
+        this._mediaPoolReturnEl = captureFocusOrigin(document.activeElement);
+      }
+      if (mobile) {
+        this._mediaPoolMobileReturnPage = mobileReturnPage ?? (this.mobilePage === 'more' ? 'more' : 'viewer');
+      }
+      this._coordinateDrawerOpen('media-pool');
+    }
     this.mediaPoolVisible = next;
-    if (this.layout) {
+    if (this.layout && !mobile) {
       this.layout.mediaPoolOpen = next;
       if (user) this.saveLayout();
     }
-    this.syncPaneVisibility();
     this.root?.classList.toggle('h3cx-media-pool-open', next);
     if (this.mediaPoolToggle) {
       this.mediaPoolToggle.setAttribute('aria-expanded', String(next));
       this.mediaPoolToggle.setAttribute('aria-pressed', String(next));
     }
-    if (next && (innerWidth < 900 || this.mobileMedia?.matches)) {
-      if (this.referencesVisible) this.setReferencesVisible(false);
-      if (this.inspectorVisible) this.setInspectorVisible(false);
+    if (mobile && next && !keepMobilePage && this.mobilePage !== 'media-pool') {
+      this.setMobilePage('media-pool');
+    } else if (mobile && !next && !keepMobilePage && this.mobilePage === 'media-pool') {
+      const targetPage = this._mediaPoolMobileReturnPage || 'more';
+      this._mediaPoolMobileReturnPage = null;
+      this.setMobilePage(targetPage);
+    } else {
+      this.syncPaneVisibility();
     }
     if (next && this.host) {
       void this.mediaPoolDrawer?.load?.({ projectId: this._currentProjectId(this.host), sync: true });
     }
+    if (next && mobile) {
+      focusSurface(this.mediaPoolDrawer?.root, { preferred: this.mediaPoolDrawer?.searchInput });
+    } else if (!next && wasVisible && shouldRestoreFocus) {
+      const origin = this._mediaPoolReturnEl ?? null;
+      this._mediaPoolReturnEl = null;
+      const fallback = mobile
+        ? (this.mobileButtons?.[this.mobilePage === 'more' ? 'more' : 'viewer'] ?? this.root)
+        : (this.mediaPoolToggle ?? this.root);
+      restoreFocus(origin, fallback, {stopAt: this.root?.hidden ? this.root : null});
+    }
   }
 
-  setReferencesVisible(visible, { user = false } = {}) {
+  setReferencesVisible(visible, { user = false, keepMobilePage = false } = {}) {
     if (user) this._referencesUserToggled = true;
-    this.referencesVisible = !!visible;
+    const next = !!visible;
+    if (next) this._coordinateDrawerOpen('references');
+    this.referencesVisible = next;
     this.syncPaneVisibility();
     this.root.classList.toggle('h3cx-library-open', this.referencesVisible);
     this.libraryToggle.setAttribute('aria-expanded', String(this.referencesVisible));
@@ -7000,27 +7132,26 @@ export class Studio {
       this.referencesSlotsBtn.setAttribute('aria-expanded', String(slotsOpen));
       this.referencesSlotsBtn.setAttribute('aria-pressed', String(slotsOpen));
     }
-    if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.inspectorVisible) this.setInspectorVisible(false);
-    if (this.mobileMedia.matches && visible) this.setMobilePage('references');
-    else if (this.mobilePage === 'references' && !visible) this.setMobilePage(this.focusPage ? 'focus' : this.isStoryboardActive() ? 'storyboard' : 'viewer');
+    if (this.mobileMedia.matches && next && !keepMobilePage) this.setMobilePage('references');
+    else if (!keepMobilePage && this.mobilePage === 'references' && !next) this.setMobilePage(this.focusPage ? 'focus' : this.isStoryboardActive() ? 'storyboard' : 'viewer');
   }
 
-  setInspectorVisible(visible) {
+  setInspectorVisible(visible, { keepMobilePage = false, restoreFocus: shouldRestoreFocus = true } = {}) {
     const next = !!visible;
     const wasVisible = this.inspectorVisible;
     if (!next) this.closeStageOverlays({restoreFocus: false});
     if (next && !wasVisible && this.mobileMedia?.matches && !this.inspector?.contains?.(document.activeElement)) {
       this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement);
     }
+    if (next) this._coordinateDrawerOpen('inspector');
     this.inspectorVisible = next;
     this.syncPaneVisibility();
     this.root.classList.toggle('h3cx-inspector-open', this.inspectorVisible);
     this.inspectorToggle.setAttribute('aria-expanded', String(this.inspectorVisible));
     this.inspectorToggle.setAttribute('aria-pressed', String(this.inspectorVisible));
-    if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.referencesVisible) this.setReferencesVisible(false);
-    if (this.mobileMedia.matches && visible) this.setMobilePage('clip');
-    else if (this.mobilePage === 'clip' && !visible) this.setMobilePage(this.isStoryboardActive() ? 'storyboard' : 'viewer');
-    else if (!next && wasVisible && this.mobileMedia?.matches) {
+    if (this.mobileMedia.matches && next && !keepMobilePage) this.setMobilePage('clip');
+    else if (!keepMobilePage && this.mobilePage === 'clip' && !next) this.setMobilePage(this.isStoryboardActive() ? 'storyboard' : 'viewer');
+    else if (!next && wasVisible && shouldRestoreFocus && this.mobileMedia?.matches) {
       const origin = this._mobileDrawerReturnEl;
       this._mobileDrawerReturnEl = null;
       restoreFocus(origin, null, {stopAt: this.root?.hidden ? this.root : null});
@@ -7028,7 +7159,7 @@ export class Studio {
   }
 
   setMobilePage(page) {
-    if (!['viewer','clip','references','timeline','more','focus','storyboard'].includes(page)) return;
+    if (!['viewer','clip','references','timeline','more','focus','storyboard','media-pool','gen-history'].includes(page)) return;
     const prevPage = this.mobilePage;
     if (page !== this.mobilePage) {
       this.focusedField = null;
@@ -7041,14 +7172,49 @@ export class Studio {
       if (prevPage === 'storyboard' && page !== 'storyboard') {
         this.storyboardView?.stopInlineVideo?.();
       }
+      if (prevPage === 'gen-history' && page !== 'gen-history' && this.genHistoryVisible) {
+        this.setGenerationHistoryVisible(false, { keepMobilePage: true, restoreFocus: false });
+      }
+      if (prevPage === 'media-pool' && page !== 'media-pool' && this.mediaPoolVisible) {
+        this.setMediaPoolVisible(false, { keepMobilePage: true, restoreFocus: false });
+      }
     }
     if (this.mobileMedia?.matches && page === 'clip' && prevPage !== 'clip' && !this.inspector?.contains?.(document.activeElement)) {
       this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement) ?? this._mobileDrawerReturnEl ?? null;
     }
+    if (page === 'media-pool' && !this.mediaPoolVisible) {
+      this._coordinateDrawerOpen('media-pool');
+      this.mediaPoolVisible = true;
+      this.root?.classList.toggle('h3cx-media-pool-open', true);
+      if (this.mediaPoolToggle) {
+        this.mediaPoolToggle.setAttribute('aria-expanded', 'true');
+        this.mediaPoolToggle.setAttribute('aria-pressed', 'true');
+      }
+      if (this.host) {
+        void this.mediaPoolDrawer?.load?.({ projectId: this._currentProjectId(this.host), sync: true });
+      }
+    }
+    if (page === 'gen-history' && !this.genHistoryVisible) {
+      this._coordinateDrawerOpen('gen-history');
+      this.genHistoryVisible = true;
+      this.root?.classList.toggle('h3cx-gen-history-open', true);
+      if (this.genHistoryToggle) {
+        this.genHistoryToggle.setAttribute('aria-expanded', 'true');
+        this.genHistoryToggle.setAttribute('aria-pressed', 'true');
+      }
+    }
     this.mobilePage = page;
     this.renderMobile();
+    if (page === 'gen-history' && this.genHistoryDrawer && !this.genHistoryDrawer.isOpen) {
+      void this.genHistoryDrawer.open({
+        returnFocusTo: this._genHistoryReturnEl ?? this.mobileButtons?.more ?? this.genHistoryToggle,
+        _fromStudio: true,
+      });
+    }
     if (this.mobileMedia?.matches && page === 'clip' && prevPage !== 'clip') {
       focusSurface(this.inspector, {preferred: this.inspectorTitle});
+    } else if (this.mobileMedia?.matches && page === 'media-pool' && prevPage !== 'media-pool') {
+      focusSurface(this.mediaPoolDrawer?.root, {preferred: this.mediaPoolDrawer?.searchInput});
     } else if (this.mobileMedia?.matches && page === 'viewer' && prevPage === 'clip') {
       const origin = this._mobileDrawerReturnEl;
       this._mobileDrawerReturnEl = null;
@@ -7068,11 +7234,22 @@ export class Studio {
     const field = this.focusedField ?? document.activeElement;
     const enteringMobile = this.mobileMedia.matches && !this.mobileLayout;
     this.mobileLayout = this.mobileMedia.matches;
-    if (this.narrowMedia.matches && this.referencesVisible && this.inspectorVisible) this.setReferencesVisible(false);
+    if (this._isNarrowDrawerViewport()) {
+      const activeDrawer = this.genHistoryVisible ? 'gen-history'
+        : this.inspectorVisible ? 'inspector'
+        : this.referencesVisible ? 'references'
+        : this.mediaPoolVisible ? 'media-pool'
+        : null;
+      if (activeDrawer) this._coordinateDrawerOpen(activeDrawer);
+    }
     if (enteringMobile) {
       const editing = field?.matches('input, textarea, select');
       this.mobilePage = editing && this.inspector.contains(field) ? 'clip'
         : editing && this.library.contains(field) ? 'references'
+        : editing && this.mediaPoolDrawer?.root?.contains?.(field) ? 'media-pool'
+        : editing && this.genHistoryDrawer?.root?.contains?.(field) ? 'gen-history'
+        : this.genHistoryVisible ? 'gen-history'
+        : this.mediaPoolVisible ? 'media-pool'
         : this.focusPage ? 'focus'
         : this.isStoryboardActive() ? 'storyboard'
         : 'viewer';
@@ -7106,8 +7283,9 @@ export class Studio {
         actionParent.append(this.projectActions);
       }
     }
+    const morePages = new Set(['focus', 'storyboard', 'media-pool', 'gen-history']);
     for (const [page, control] of Object.entries(this.mobileButtons))
-      control.setAttribute('aria-pressed', String(page === ((this.mobilePage === 'focus' || this.mobilePage === 'storyboard') ? 'more' : this.mobilePage)));
+      control.setAttribute('aria-pressed', String(page === (morePages.has(this.mobilePage) ? 'more' : this.mobilePage)));
     this.storyboardView?.syncMobileHeader?.();
     if (this.referencesSlotsBtn) {
       const slotsOpen = mobile ? this.mobilePage === 'references' : this.referencesVisible;
@@ -7178,7 +7356,12 @@ export class Studio {
     if (page === 'cast' && refreshCast) this.host?.editor.cast?.refresh({link});
     if (this.mobileMedia.matches) this.setMobilePage('focus');
     // Below 900 px the Inspector and Slots float over the centre, where this page opens.
-    else if (this.narrowMedia.matches) { this.setInspectorVisible(false); this.setReferencesVisible(false); }
+    else if (this.narrowMedia.matches) {
+      this.setMediaPoolVisible(false, { restoreFocus: false });
+      this.setInspectorVisible(false, { restoreFocus: false });
+      this.setReferencesVisible(false);
+      this.setGenerationHistoryVisible(false, { restoreFocus: false });
+    }
     this.renderNavigation();
     if (moveFocus) focusSurface(this.focus, {preferred: this.focusTitle});
   }
