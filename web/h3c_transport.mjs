@@ -1,16 +1,16 @@
 // Compact NLE transport & non-destructive editing bar mounted inside the Studio Timeline footer.
 // Emits custom events (`h3c-range-set`, `h3c-split`, `h3c-branch`, `h3c-freeze`, `h3c-edit-chunk`, `h3c-toggle-loop`,
-// plus playback events) and exposes `registerAction()` for Milestone 2 surgical quick-create actions.
+// `h3c-toggle-audio-scrub`, plus playback events) and exposes `registerAction()` for Milestone 2 surgical quick-create actions.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=614983894ecd';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=d7627579d6ab';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=76f61b11ad09';
 import {
   formatLabelWithShortcut,
   formatShortcutHint,
   normalizeShortcutMode,
   resolvePrefsInput,
-} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
+} from './h3c_shortcuts.mjs?v=6344eb6fa4ac';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { RANGE_EDIT_COPY } from './h3c_copy.mjs?v=57ebc74834cd';
 
@@ -399,7 +399,7 @@ export function formatRangeBadge(range, rangeIn = null, rangeOut = null, fps = F
 }
 
 export class StageTransport {
-  constructor({ fps = FPS, shortcutMode = 'single', shortcutPrefs = null } = {}) {
+  constructor({ fps = FPS, shortcutMode = 'single', shortcutPrefs = null, audioScrubbing = false } = {}) {
     injectStyle();
     this.fps = fps;
     this.shortcutPrefs = resolvePrefsInput(shortcutPrefs ?? shortcutMode);
@@ -416,6 +416,7 @@ export class StageTransport {
     this.rangeIn = null;
     this.rangeOut = null;
     this.loop = false;
+    this.audioScrubbing = Boolean(audioScrubbing);
     this.readOnly = false;
     this.extraActions = new Map();
     this._audioClipLatched = false;
@@ -604,8 +605,17 @@ export class StageTransport {
     this.audioMeterEl.title = 'Stereo audio level: -∞ dBFS';
     this.audioMeterEl.append(meterBars, this.audioMeterReadoutEl, this.audioMeterClipButton);
 
+    this.audioScrubButton = iconBtn(
+      'sound',
+      'Audio scrubbing',
+      formatLabelWithShortcut('Audio scrubbing', 'toggleAudioScrub', this.shortcutPrefs ?? this.shortcutMode),
+      () => emit('h3c-toggle-audio-scrub', { audioScrubbing: !this.audioScrubbing }),
+      'h3c-tr-audio-scrub',
+    );
+    this.audioScrubButton.setAttribute('aria-pressed', String(this.audioScrubbing));
+
     const meterGroup = el('div', 'h3c-tr-group h3c-tr-meter');
-    meterGroup.append(this.audioMeterEl);
+    meterGroup.append(this.audioMeterEl, this.audioScrubButton);
     this.audioMeterGroup = meterGroup;
     this._audioMeterAvailable = true;
 
@@ -809,6 +819,7 @@ export class StageTransport {
       rangeIn: this.rangeIn,
       rangeOut: this.rangeOut,
       loop: this.loop,
+      audioScrubbing: this.audioScrubbing,
       readOnly: this.readOnly,
       hasClip: this.hasClip,
       hasVideo: this.hasVideo,
@@ -862,6 +873,14 @@ export class StageTransport {
     return true;
   }
 
+  _syncAudioScrubButton(prefs = this.shortcutPrefs ?? this.shortcutMode) {
+    if (!this.audioScrubButton) return;
+    this.audioScrubButton.setAttribute('aria-pressed', String(this.audioScrubbing));
+    const base = formatLabelWithShortcut('Audio scrubbing', 'toggleAudioScrub', prefs);
+    setIconLabel(this.audioScrubButton, base);
+    this.audioScrubButton.title = this.audioScrubbing ? `${base} — on` : `${base} — off`;
+  }
+
   setShortcutPrefs(prefs = undefined) {
     this._lastShortcutPrefsInput = prefs ?? this.shortcutPrefs ?? this.shortcutMode;
     const normalized = resolvePrefsInput(this._lastShortcutPrefsInput);
@@ -875,6 +894,7 @@ export class StageTransport {
       this.clearRangeButton.title = formatLabelWithShortcut('Clear marked range', 'clearRange', normalized);
     }
     setIconLabel(this.splitButton, formatLabelWithShortcut('Split clip at playhead', 'split', normalized));
+    this._syncAudioScrubButton(normalized);
     if (this.timecodeEl) {
       this.timecodeEl.title = formatLabelWithShortcut('Jump to timecode or frame', 'jumpTimecode', normalized);
     }
@@ -985,6 +1005,7 @@ export class StageTransport {
     if (Object.hasOwn(state, 'rangeIn')) this.rangeIn = Number.isFinite(state.rangeIn) ? state.rangeIn : null;
     if (Object.hasOwn(state, 'rangeOut')) this.rangeOut = Number.isFinite(state.rangeOut) ? state.rangeOut : null;
     if (Object.hasOwn(state, 'loop')) this.loop = Boolean(state.loop);
+    if (Object.hasOwn(state, 'audioScrubbing')) this.audioScrubbing = Boolean(state.audioScrubbing);
     if (Object.hasOwn(state, 'readOnly')) this.readOnly = Boolean(state.readOnly);
     if (Object.hasOwn(state, 'shortcutPrefs') && state.shortcutPrefs) {
       if (state.shortcutPrefs !== this._lastShortcutPrefsInput && state.shortcutPrefs !== this.shortcutPrefs) {
@@ -1045,6 +1066,7 @@ export class StageTransport {
     this.loopButton.title = hasRange
       ? (this.loop ? 'Loop marked range (on)' : 'Loop marked range')
       : (this.loop ? 'Loop playback (on)' : 'Loop playback');
+    this._syncAudioScrubButton(this.shortcutPrefs ?? this.shortcutMode);
 
     this.inButton.disabled = !hasClip;
     this.outButton.disabled = !hasClip;

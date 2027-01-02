@@ -41,6 +41,7 @@ export const CHARACTER_SHORTCUTS = Object.freeze({
   markIn: Object.freeze({ key: 'i', code: 'KeyI', allowShiftInSingle: false }),
   markOut: Object.freeze({ key: 'o', code: 'KeyO', allowShiftInSingle: false }),
   split: Object.freeze({ key: 's', code: 'KeyS', allowShiftInSingle: false }),
+  toggleAudioScrub: Object.freeze({ key: 's', code: 'KeyS', requireShiftInSingle: true, modifierKey: 'u', modifierCode: 'KeyU' }),
   toggleDisable: Object.freeze({ key: 'd', code: 'KeyD', allowShiftInSingle: false }),
   marker: Object.freeze({ key: 'm', code: 'KeyM', allowShiftInSingle: false }),
   prevMarker: Object.freeze({ key: 'm', code: 'KeyM', requireShiftInSingle: true, modifierKey: 'p', modifierCode: 'KeyP' }),
@@ -233,6 +234,13 @@ export const DEFAULT_KEYMAP = Object.freeze({
     category: 'Playback & Shuttle',
     label: 'Jump to sequence end',
     binding: { key: 'End', code: 'End' },
+  }),
+  toggleAudioScrub: freezeAction({
+    id: 'toggleAudioScrub',
+    scope: 'studio',
+    category: 'Playback & Shuttle',
+    label: 'Toggle audio scrubbing',
+    binding: { key: 's', code: 'KeyS', shift: true, requireShiftInSingle: true, modifierKey: 'u', modifierCode: 'KeyU' },
   }),
 
   // --- Studio: Seam & Continuity ---
@@ -629,6 +637,7 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['J']), characterKey: true, action: 'shuttleBack', description: 'Shuttle backward (tap repeatedly to speed up)' }),
       Object.freeze({ keys: Object.freeze(['K']), characterKey: true, action: 'shuttleStop', description: 'Stop or pause shuttle playback' }),
       Object.freeze({ keys: Object.freeze(['L']), characterKey: true, action: 'shuttleForward', description: 'Shuttle forward (tap repeatedly to speed up)' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'S']), modifierKeys: Object.freeze(['Alt', 'Shift', 'U']), characterKey: true, action: 'toggleAudioScrub', description: 'Toggle audio scrubbing while paused' }),
     ]),
   }),
   Object.freeze({

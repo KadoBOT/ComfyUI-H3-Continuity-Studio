@@ -5085,3 +5085,136 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
     editor.destroy();
   }
 });
+
+test('Audio scrubbing toggle: Shift+S shortcut (no conflict with S split), StageTransport button, localStorage persistence, and stepFrames/seekTimeline passthrough', async () => {
+  setupDom();
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  try {
+    const {
+      CHARACTER_SHORTCUTS,
+      DEFAULT_KEYMAP,
+      STUDIO_SHORTCUTS,
+      matchesCharacterShortcut,
+      matchesActionShortcut,
+    } = await import('../../web/h3c_shortcuts.mjs');
+    const { StageTransport } = await import('../../web/h3c_transport.mjs');
+    const { Studio } = await import('../../web/h3c_studio.mjs');
+
+    // 1) Shortcut metadata & non-conflicting Shift+S vs S matching
+    assert.equal(CHARACTER_SHORTCUTS.toggleAudioScrub.key, 's');
+    assert.equal(CHARACTER_SHORTCUTS.toggleAudioScrub.code, 'KeyS');
+    assert.equal(CHARACTER_SHORTCUTS.toggleAudioScrub.requireShiftInSingle, true);
+    assert.ok(DEFAULT_KEYMAP.toggleAudioScrub, 'DEFAULT_KEYMAP registers toggleAudioScrub');
+    const playbackGroup = STUDIO_SHORTCUTS.find((g) => g.category === 'Playback and Shuttle');
+    assert.ok(
+      playbackGroup?.items?.some((it) => it.action === 'toggleAudioScrub' && it.keys.join('+') === 'Shift+S'),
+      'STUDIO_SHORTCUTS documents Shift+S under Playback and Shuttle',
+    );
+
+    const plainS = { key: 's', code: 'KeyS', shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, repeat: false };
+    const shiftS = { key: 'S', code: 'KeyS', shiftKey: true, altKey: false, ctrlKey: false, metaKey: false, repeat: false };
+    const altShiftU = { key: 'U', code: 'KeyU', shiftKey: true, altKey: true, ctrlKey: false, metaKey: false, repeat: false };
+
+    assert.equal(matchesCharacterShortcut(shiftS, 'toggleAudioScrub', 'single'), true);
+    assert.equal(matchesCharacterShortcut(plainS, 'toggleAudioScrub', 'single'), false);
+    assert.equal(matchesCharacterShortcut(shiftS, 'split', 'single'), false);
+    assert.equal(matchesCharacterShortcut(plainS, 'split', 'single'), true);
+    assert.equal(matchesActionShortcut(shiftS, 'toggleAudioScrub', 'single', 'studio'), true);
+    assert.equal(matchesActionShortcut(altShiftU, 'toggleAudioScrub', 'modifier', 'studio'), true);
+    assert.equal(matchesActionShortcut(shiftS, 'toggleAudioScrub', 'off', 'studio'), false);
+
+    // 2) StageTransport mounts audioScrubButton next to stereo meter, updates aria-pressed & shortcut hints, emits h3c-toggle-audio-scrub
+    const tr = new StageTransport({ fps: 24, shortcutMode: 'single' });
+    assert.ok(tr.audioScrubButton, 'StageTransport exposes audioScrubButton');
+    assert.equal(tr.audioScrubButton.parentNode, tr.audioMeterGroup, 'audioScrubButton is mounted in meter group next to stereo meter');
+    assert.equal(tr.audioScrubButton.getAttribute('aria-pressed'), 'false');
+    assert.match(tr.audioScrubButton.title, /Shift\+S/);
+
+    const emitted = [];
+    tr.root.addEventListener('h3c-toggle-audio-scrub', (ev) => emitted.push(ev.detail));
+    tr.audioScrubButton.dispatchEvent({ type: 'click', target: tr.audioScrubButton, preventDefault() {}, stopPropagation() {} });
+    assert.deepEqual(emitted, [{ audioScrubbing: true }]);
+
+    tr.update({ audioScrubbing: true });
+    assert.equal(tr.audioScrubButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(tr.snapshot().audioScrubbing, true);
+
+    tr.setShortcutMode('modifier');
+    assert.match(tr.audioScrubButton.title, /Alt\+Shift\+U/);
+    tr.setShortcutMode('off');
+    assert.doesNotMatch(tr.audioScrubButton.title, /Shift\+S|Alt\+Shift\+U/);
+
+    // 3) Studio persistence under h3cx-audio-scrub, Shift+S toggle, and stepFrames / seekTimeline audition passthrough
+    const seekCalls = [];
+    const fakeSeqPlayer = {
+      audioScrubbing: false,
+      currentTime: 0.5,
+      duration: 4,
+      playbackRate: 1,
+      paused: true,
+      playlist: { segments: [{ id: 'box:c1', kind: 'box', outputStartSec: 0, outputEndSec: 4 }], clock: [[0, 96, 0]] },
+      pause() {},
+      seek(sec, opts) { seekCalls.push({ sec, opts }); this.currentTime = sec; },
+    };
+    let syncedTransport = 0;
+    const announcements = [];
+    const studioStub = Object.assign(Object.create(Studio.prototype), {
+      _audioScrubbing: undefined,
+      sequencePlayer: fakeSeqPlayer,
+      announcer: { announce: (msg) => announcements.push(msg) },
+      syncTransport() { syncedTransport += 1; },
+      _stopReverseShuttle() {},
+      _clearRegionPlayback() {},
+      _effectivePlaybackRate: () => 1,
+      isTimelineExpanded: () => false,
+      activePlayer: () => ({ kind: 'sequence', player: fakeSeqPlayer }),
+      _mediaOf: (a) => a.player,
+      syncPlayhead() {},
+      host: {
+        editor: {
+          state: { boxes: [{ id: 'c1', frames: 96 }] },
+          fullLink: { hidden: true },
+          status: {},
+          setPlayhead() {},
+        },
+      },
+      currentSequencePlaylist: () => fakeSeqPlayer.playlist,
+      setView() {},
+    });
+
+    // Default false from empty localStorage
+    assert.equal(studioStub.getAudioScrubbing(), false);
+
+    // Toggle on -> persists '1' to h3cx-audio-scrub, updates SequencePlayer & transport
+    const onVal = studioStub.toggleAudioScrubbing(undefined, { announce: true });
+    assert.equal(onVal, true);
+    assert.equal(store.get('h3cx-audio-scrub'), '1');
+    assert.equal(fakeSeqPlayer.audioScrubbing, true);
+    assert.equal(syncedTransport, 1);
+    assert.match(announcements.at(-1), /on/i);
+
+    // Fresh Studio reads persisted '1'
+    const freshStub = Object.assign(Object.create(Studio.prototype), { _audioScrubbing: undefined });
+    assert.equal(freshStub.getAudioScrubbing(), true);
+
+    // stepFrames passes audition: true to SequencePlayer.seek()
+    studioStub.stepFrames(1);
+    assert.equal(seekCalls.length, 1);
+    assert.equal(seekCalls[0].opts?.audition, true);
+
+    // seekTimeline passes scrubbing & audition: true to SequencePlayer.seek()
+    studioStub.seekTimeline(24, { scrubbing: true });
+    assert.equal(seekCalls.length, 2);
+    assert.equal(seekCalls[1].opts?.scrubbing, true);
+    assert.equal(seekCalls[1].opts?.audition, true);
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+

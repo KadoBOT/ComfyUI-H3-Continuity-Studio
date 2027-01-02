@@ -650,3 +650,330 @@ test('Studio loadLayout/saveLayout persists viewerZoom and viewerGuide and handl
     globalThis.localStorage = prevStorage;
   }
 });
+
+function createMockScrubWebAudio({ state = 'running', decodeReject = false, bufferDuration = 4 } = {}) {
+  const createdContexts = [];
+  class MockAudioParam {
+    constructor(initial = 1) {
+      this.value = initial;
+      this.curves = [];
+      this.events = [];
+    }
+    setValueAtTime(value, time) {
+      this.value = value;
+      this.events.push({ type: 'set', value, time });
+    }
+    linearRampToValueAtTime(value, time) {
+      this.events.push({ type: 'ramp', value, time });
+    }
+    cancelScheduledValues(time) {
+      this.events.push({ type: 'cancel', time });
+    }
+    setValueCurveAtTime(values, startTime, duration) {
+      this.curves.push({ values: Array.from(values), startTime, duration });
+    }
+  }
+  class MockGainNode {
+    constructor() {
+      this.gain = new MockAudioParam(1);
+      this.connections = [];
+      this.disconnected = false;
+    }
+    connect(dest) {
+      this.connections.push(dest);
+      return dest;
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+  }
+  class MockBufferSourceNode {
+    constructor() {
+      this.buffer = null;
+      this.connections = [];
+      this.started = [];
+      this.stopped = 0;
+      this.disconnected = false;
+      this.onended = null;
+    }
+    connect(dest) {
+      this.connections.push(dest);
+      return dest;
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+    start(when = 0, offset = 0, duration = undefined) {
+      this.started.push({ when, offset, duration });
+    }
+    stop() {
+      this.stopped += 1;
+    }
+  }
+  class MockAudioContext {
+    constructor() {
+      this.state = state;
+      this.currentTime = 1.25;
+      this.destination = { kind: 'destination' };
+      this.resumeCalls = 0;
+      this.closeCalls = 0;
+      this.bufferSources = [];
+      this.gainNodes = [];
+      this.decodeCalls = 0;
+      createdContexts.push(this);
+    }
+    resume() {
+      this.resumeCalls += 1;
+      this.state = 'running';
+      return Promise.resolve();
+    }
+    close() {
+      this.closeCalls += 1;
+      this.state = 'closed';
+      return Promise.resolve();
+    }
+    createGain() {
+      const node = new MockGainNode();
+      this.gainNodes.push(node);
+      return node;
+    }
+    createChannelSplitter() {
+      return { connect() {}, disconnect() {} };
+    }
+    createAnalyser() {
+      return { fftSize: 1024, smoothingTimeConstant: 0, connect() {}, disconnect() {}, getFloatTimeDomainData() {} };
+    }
+    createMediaElementSource() {
+      return { connect() {}, disconnect() {} };
+    }
+    createBufferSource() {
+      const src = new MockBufferSourceNode();
+      this.bufferSources.push(src);
+      return src;
+    }
+    decodeAudioData() {
+      this.decodeCalls += 1;
+      if (decodeReject) return Promise.reject(new Error('decode failed'));
+      return Promise.resolve({ duration: bufferDuration, sampleRate: 48000, numberOfChannels: 2 });
+    }
+  }
+  return { MockAudioContext, createdContexts };
+}
+
+test('SequencePlayer Web Audio scrubbing: Hann-windowed 60ms grain, mixBus routing, mute/disabled/solo gating, and suspended context resume', async () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const prevFetch = globalThis.fetch;
+  const fetchUrls = [];
+  const { MockAudioContext, createdContexts } = createMockScrubWebAudio({ state: 'suspended', bufferDuration: 4 });
+  globalThis.AudioContext = MockAudioContext;
+  globalThis.fetch = async (url) => {
+    fetchUrls.push(url);
+    return { ok: true, arrayBuffer: async () => new ArrayBuffer(16) };
+  };
+
+  const playlist = {
+    ...makePlaylist([
+      {
+        id: 'box:c1',
+        kind: 'box',
+        clipNumber: 1,
+        url: '/clips/c1.mp4',
+        fullUrl: '/clips/c1.mp4',
+        sourceStartSec: 0,
+        sourceEndSec: 4,
+        outputStartSec: 0,
+        outputEndSec: 4,
+        timelineStartFrame: 0,
+        timelineFrames: 96,
+      },
+    ]),
+    replacesClipAudio: true,
+    audioTracks: [
+      {
+        slot: 'a1',
+        url: '/audio/dialogue.wav',
+        gainDb: 0,
+        muted: false,
+        solo: false,
+        windows: [{ outputStartSec: 0, outputEndSec: 4, sourceStartSec: 0.5 }],
+      },
+      {
+        slot: 'a2',
+        url: '/audio/muted_bed.wav',
+        gainDb: 0,
+        muted: true,
+        solo: false,
+        windows: [{ outputStartSec: 0, outputEndSec: 4, sourceStartSec: 0 }],
+      },
+    ],
+  };
+
+  const player = new SequencePlayer(playlist, { volume: 0.75 });
+  try {
+    // Defaults to false
+    assert.equal(player.audioScrubbing, false);
+
+    // Disabled -> paused seek stays silent and does not fetch
+    player.seek(1.0);
+    assert.equal(fetchUrls.length, 0);
+    assert.equal(createdContexts.length, 0);
+
+    // Enable audio scrubbing; first seek resumes suspended context and kicks off decode (silent until buffer ready)
+    player.audioScrubbing = true;
+    assert.equal(player.audioScrubbing, true);
+    player.seek(1.0);
+    assert.equal(createdContexts.length, 1);
+    const ctx = createdContexts[0];
+    assert.equal(ctx.resumeCalls, 1, 'suspended AudioContext is resumed on user-gesture seek');
+    assert.deepEqual(fetchUrls, ['/audio/dialogue.wav'], 'muted track is skipped and only audible track is decoded');
+    assert.equal(ctx.bufferSources.length, 0, 'stays silent until decoded buffer is ready');
+
+    // Wait for async fetch + decodeAudioData
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Second paused seek schedules a 60 ms Hann-windowed grain routed through _mixBus
+    player.seek(1.5);
+    assert.equal(ctx.bufferSources.length, 1);
+    const src = ctx.bufferSources[0];
+    assert.equal(src.started.length, 1);
+    assert.equal(src.started[0].when, ctx.currentTime);
+    assert.ok(Math.abs(src.started[0].offset - 2.0) < 1e-6, 'offset includes track window sourceStartSec (0.5 + 1.5)');
+    assert.ok(Math.abs(src.started[0].duration - 0.06) < 1e-6, 'grain duration is 60 ms');
+
+    const grainGain = src.connections[0];
+    assert.equal(grainGain.connections[0], player._mixBus, 'grain routes through _mixBus so master volume/mute apply');
+    assert.equal(grainGain.gain.curves.length, 1, 'Hann envelope curve applied via setValueCurveAtTime');
+    const curve = grainGain.gain.curves[0].values;
+    assert.equal(curve[0], 0, 'Hann envelope starts at 0');
+    assert.equal(curve[curve.length - 1], 0, 'Hann envelope ends at 0');
+    assert.ok(Math.abs(curve[Math.floor(curve.length / 2)] - 1) < 1e-5, 'Hann envelope peaks at track gain');
+    assert.equal(player._masterGain.gain.value, 0.75, 'master gain applies playback volume');
+
+    // Muted player suppresses scrub grains
+    player.muted = true;
+    player.seek(2.0);
+    assert.equal(ctx.bufferSources.length, 1, 'muted player does not schedule scrub grains');
+    player.muted = false;
+
+    // Disabling audioScrubbing suppresses scrub grains
+    player.audioScrubbing = false;
+    player.seek(2.2);
+    assert.equal(ctx.bufferSources.length, 1, 'disabled audioScrubbing does not schedule scrub grains');
+  } finally {
+    player.destroy();
+    globalThis.AudioContext = prevAudioCtx;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('SequencePlayer Web Audio scrubbing: cancels active grain on next seek, play(), and destroy(), clamps boundaries, evicts stale buffers, and degrades silently', async () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const prevFetch = globalThis.fetch;
+  const { MockAudioContext, createdContexts } = createMockScrubWebAudio({ state: 'running', bufferDuration: 1.0 });
+  globalThis.AudioContext = MockAudioContext;
+  globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(16) });
+
+  const playlist1 = makePlaylist([
+    {
+      id: 'box:c1',
+      kind: 'box',
+      clipNumber: 1,
+      url: '/clips/c1.mp4',
+      fullUrl: '/clips/c1.mp4',
+      sourceStartSec: 0,
+      sourceEndSec: 1.0,
+      outputStartSec: 0,
+      outputEndSec: 1.0,
+      timelineStartFrame: 0,
+      timelineFrames: 24,
+    },
+    {
+      id: 'gap:1',
+      kind: 'gap',
+      outputStartSec: 1.0,
+      outputEndSec: 2.0,
+      sourceStartSec: 0,
+      sourceEndSec: 1.0,
+      timelineStartFrame: 24,
+      timelineFrames: 24,
+    },
+  ]);
+
+  const player = new SequencePlayer(playlist1, { audioScrubbing: true });
+  try {
+    // Prime cache for fallback clip audio
+    player.seek(0.5);
+    await new Promise((r) => setTimeout(r, 0));
+    const ctx = createdContexts[0];
+
+    // Seek schedules grain #1
+    player.seek(0.4);
+    assert.equal(ctx.bufferSources.length, 1);
+    const grain1 = ctx.bufferSources[0];
+    assert.equal(grain1.stopped, 0);
+
+    // Next seek cancels grain #1 and clamps near clip boundary (0.98s -> 20ms remaining)
+    player.seek(0.98);
+    assert.equal(grain1.stopped, 1, 'next seek cancels previous active grain');
+    assert.equal(ctx.bufferSources.length, 2);
+    const grain2 = ctx.bufferSources[1];
+    assert.ok(grain2.started[0].duration <= 0.025 && grain2.started[0].duration >= 0.015, 'clamps grain duration near clip end');
+
+    // Seeking into gap cancels active grain and stays silent
+    player.seek(1.5);
+    assert.equal(grain2.stopped, 1, 'seeking into gap cancels active grain');
+    assert.equal(ctx.bufferSources.length, 2, 'gap segment schedules no scrub grain');
+
+    // play() cancels active grain
+    player.seek(0.3);
+    assert.equal(ctx.bufferSources.length, 3);
+    const grain3 = ctx.bufferSources[2];
+    await player.play();
+    assert.equal(grain3.stopped, 1, 'play() cancels active scrub grain');
+    player.pause();
+
+    // updatePlaylist() evicts stale decoded buffers no longer in the playlist
+    assert.equal(player._scrubAudioCache.has('/clips/c1.mp4'), true);
+    const playlist2 = makePlaylist([
+      {
+        id: 'box:c2',
+        kind: 'box',
+        clipNumber: 1,
+        url: '/clips/c2.mp4',
+        fullUrl: '/clips/c2.mp4',
+        sourceStartSec: 0,
+        sourceEndSec: 1.0,
+        outputStartSec: 0,
+        outputEndSec: 1.0,
+        timelineStartFrame: 0,
+        timelineFrames: 24,
+      },
+    ]);
+    player.updatePlaylist(playlist2);
+    assert.equal(player._scrubAudioCache.has('/clips/c1.mp4'), false, 'stale buffer evicted when playlist changes');
+
+    // Prime c2, start grain, verify destroy() cancels active grain and clears cache
+    player.seek(0.2);
+    await new Promise((r) => setTimeout(r, 0));
+    player.seek(0.25);
+    const grain4 = ctx.bufferSources.at(-1);
+    assert.equal(grain4.stopped, 0);
+    player.destroy();
+    assert.equal(grain4.stopped, 1, 'destroy() cancels active scrub grain');
+    assert.equal(player._scrubAudioCache.size, 0, 'destroy() clears scrub buffer cache');
+
+    // Silent degradation when decodeAudioData rejects
+    const failAudio = createMockScrubWebAudio({ state: 'running', decodeReject: true });
+    globalThis.AudioContext = failAudio.MockAudioContext;
+    const failPlayer = new SequencePlayer(playlist2, { audioScrubbing: true });
+    assert.doesNotThrow(() => failPlayer.seek(0.2));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.doesNotThrow(() => failPlayer.seek(0.4));
+    assert.equal(failAudio.createdContexts[0].bufferSources.length, 0);
+    failPlayer.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+    globalThis.fetch = prevFetch;
+  }
+});
+
