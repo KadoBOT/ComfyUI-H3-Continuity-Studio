@@ -10,7 +10,7 @@ import * as model from './h3c_timeline_model.mjs?v=8d5e03757ae6';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=518cf47e3c98';
 import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=19b6361a6830';
-import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=3b3385518055';
+import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=2b57540a84a1';
 import { VideoScopesDrawer } from './h3c_video_scopes.mjs?v=96af25537cd6';
 
 const STYLE_ID = 'h3ccmp-style';

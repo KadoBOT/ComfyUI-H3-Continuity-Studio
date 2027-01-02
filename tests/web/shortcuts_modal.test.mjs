@@ -1947,3 +1947,439 @@ test('PR #733 Round 2 review: takeCompare beats Ctrl+K/F/Z/Y, Space pass-through
   }
 });
 
+test('Registry-to-Command Palette parity: every studio DEFAULT_KEYMAP action has an executable palette command, zero default conflicts across presets/modes, and preserves legacy user overrides', async () => {
+  const [
+    {
+      DEFAULT_KEYMAP,
+      KEYMAP_PRESETS,
+      SHORTCUTS_PREFS_KEY,
+      findBindingConflicts,
+      formatActionCombos,
+      getEffectiveBinding,
+      loadShortcutPrefs,
+    },
+    { buildStudioCommands },
+  ] = await Promise.all([
+    import('../../web/h3c_shortcuts.mjs'),
+    import('../../web/h3c_shortcuts_modal.mjs'),
+  ]);
+
+  const studioActions = Object.values(DEFAULT_KEYMAP).filter((entry) => entry.scope === 'studio');
+  const commands = buildStudioCommands(null);
+  const byAction = new Map(commands.filter((cmd) => cmd.action).map((cmd) => [cmd.action, cmd]));
+
+  const expectedNewActions = [
+    'toggleVideoScopes',
+    'openColorGrading',
+    'toggleColorBypass',
+    'copyColorGrade',
+    'pasteColorGrade',
+    'resetColorGrade',
+    'toggleMediaPool',
+    'toggleGenerationHistory',
+    'toggleChecklist',
+    'toggleTrimMode',
+    'toggleTrackLock',
+  ];
+  for (const actionId of expectedNewActions) {
+    assert.ok(DEFAULT_KEYMAP[actionId], `DEFAULT_KEYMAP registers ${actionId}`);
+    assert.equal(DEFAULT_KEYMAP[actionId].remappable, true, `${actionId} is remappable`);
+  }
+
+  // Parity assertion: fails if any studio-scoped DEFAULT_KEYMAP action lacks a Command Palette entry
+  const missing = [];
+  for (const entry of studioActions) {
+    const cmd = byAction.get(entry.id);
+    if (!cmd) {
+      missing.push(entry.id);
+      continue;
+    }
+    assert.equal(typeof cmd.run, 'function', `Command Palette entry for "${entry.id}" has an executable run() handler`);
+    assert.ok(String(cmd.label || '').trim().length > 0, `Command Palette entry for "${entry.id}" has a non-empty label`);
+    assert.ok(String(cmd.description || '').trim().length > 0, `Command Palette entry for "${entry.id}" has a non-empty description`);
+    assert.deepEqual(
+      cmd.shortcuts,
+      formatActionCombos(entry.id, 'single').combos,
+      `Command Palette entry for "${entry.id}" exposes live default shortcut hints`,
+    );
+  }
+  assert.deepEqual(missing, [], `Every studio-scoped DEFAULT_KEYMAP action must appear in buildStudioCommands() (missing: ${missing.join(', ')})`);
+
+  // Zero intra-scope conflicts across all built-in presets in both 'single' and 'modifier' modes
+  for (const presetId of Object.keys(KEYMAP_PRESETS)) {
+    for (const mode of ['single', 'modifier']) {
+      const prefs = { version: 2, presetId, mode, overrides: {} };
+      for (const entry of studioActions) {
+        const { binding } = getEffectiveBinding(entry.id, prefs);
+        if (!binding) continue;
+        const conflicts = findBindingConflicts(entry.id, binding, prefs, 'studio');
+        assert.deepEqual(
+          conflicts,
+          [],
+          `Zero conflicts for ${entry.id} in preset="${presetId}" mode="${mode}" (got: ${conflicts.map((c) => c.actionId).join(', ')})`,
+        );
+      }
+    }
+  }
+
+  // Existing user-customized keybindings under h3cx-shortcuts-prefs migrate cleanly without resetting overrides
+  const legacyStorage = {
+    getItem: (k) => (k === SHORTCUTS_PREFS_KEY
+      ? JSON.stringify({
+        version: 2,
+        mode: 'single',
+        presetId: 'davinci-resolve',
+        overrides: {
+          split: { key: 'x', code: 'KeyX' },
+          markIn: { key: 'q', code: 'KeyQ' },
+        },
+      })
+      : null),
+  };
+  const migrated = loadShortcutPrefs(legacyStorage);
+  assert.equal(migrated.presetId, 'davinci-resolve');
+  assert.equal(migrated.overrides.split?.key, 'x', 'existing split override preserved');
+  assert.equal(migrated.overrides.markIn?.key, 'q', 'existing markIn override preserved');
+  assert.equal(getEffectiveBinding('toggleVideoScopes', migrated).binding?.key, 'w', 'new action gets default binding alongside legacy overrides');
+});
+
+test('Command Palette search, dynamic state labels, guardrails, and top-bar Undo History vs Generation History labels', async () => {
+  setupStudioDom();
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const [{ Studio }, { TimelineEditor }, { buildStudioCommands, filterStudioCommands }] = await Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+    import('../../web/h3c_shortcuts_modal.mjs'),
+  ]);
+
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1.', seed: 1, track: 'V1' },
+      { id: 'b', frames: 72, exact: true, cut: true, prompt: 'Clip 2.', seed: 2, track: 'V1' },
+    ],
+    tracks: [
+      { id: 'V1', kind: 'video', name: 'V1', locked: false, muted: false },
+    ],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    undoStep() {},
+    undo() {},
+    redo() {},
+    history: { canUndo: true, canRedo: true, entries: [{ label: 'Initial', time: Date.now() }], index: 0, endGroup() {} },
+    watch: () => ({ running: false, preview: null }),
+    runningBox: () => null,
+    title: () => 'Unified Palette Test',
+    titleOf: (id) => id,
+    savedBar: document.createElement('span'),
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+  studio.refresh();
+
+  try {
+    // 1) Top-bar clarity: Undo History in projectActions and Generation History in paneToggles
+    assert.ok(studio.projectActions.contains(studio.historyButton), 'Undo History button lives in projectActions');
+    assert.ok(studio.paneToggles.contains(studio.genHistoryToggle), 'Generation History toggle lives in paneToggles');
+    assert.equal(studio.historyButton.getAttribute('aria-label'), 'Undo History');
+    assert.equal(studio.historyButton.title, 'Undo History');
+    assert.equal(studio.genHistoryToggle.getAttribute('aria-label'), 'Generation History');
+    assert.equal(studio.genHistoryToggle.title, 'Generation History');
+    assert.equal(studio.historyDialog.getAttribute('aria-label'), 'Undo History');
+    const historyTitleEl = studio.historyDialog.querySelector('.h3c-dialog-title');
+    assert.equal(historyTitleEl?.textContent, 'Undo History');
+
+    // Mock SequencePlayer scopes API
+    let scopesOpen = false;
+    studio.sequencePlayer = {
+      get scopesOpen() { return scopesOpen; },
+      toggleScopes() { scopesOpen = !scopesOpen; return scopesOpen; },
+    };
+
+    // Enable Expanded Timeline so Trim Mode is executable
+    editor.expandedTimeline.active = true;
+
+    const findBest = (query) => {
+      const cmds = buildStudioCommands(studio);
+      const { items, bestId } = filterStudioCommands(cmds, query);
+      return { cmds, items, best: items.find((i) => i.command.id === bestId) ?? null };
+    };
+
+    // 2) Searching for each required term returns the matching executable command
+    for (const [query, expectedId] of [
+      ['Trim Mode', 'toggle-trim-mode'],
+      ['Video Scopes', 'toggle-video-scopes'],
+      ['Color Grading', 'open-color-grading'],
+      ['Bypass', 'toggle-color-bypass'],
+      ['Media Pool', 'toggle-media-pool'],
+      ['Generation History', 'toggle-generation-history'],
+      ['Checklist', 'toggle-checklist'],
+      ['Undo History', 'open-history'],
+    ]) {
+      const { best } = findBest(query);
+      assert.equal(best?.command.id, expectedId, `Searching "${query}" selects "${expectedId}"`);
+      assert.equal(best?.enabled, true, `"${expectedId}" is enabled`);
+    }
+
+    // Legacy keywords 'history' and 'timeline' still find Undo History
+    const histSearch = findBest('timeline history');
+    assert.ok(histSearch.items.some((i) => i.command.id === 'open-history'), 'searching "timeline history" still matches open-history');
+
+    // 3) Dynamic state labels & execution
+    const scopesBefore = findBest('Video Scopes').best;
+    assert.match(scopesBefore.command.label, /Show Video Scopes/);
+    scopesBefore.command.run(studio);
+    assert.equal(scopesOpen, true);
+    assert.match(findBest('Video Scopes').best.command.label, /Hide Video Scopes \(Open\)/);
+
+    const trimBefore = findBest('Trim Mode').best;
+    assert.match(trimBefore.command.label, /Enable Trim Mode/);
+    trimBefore.command.run(studio);
+    assert.equal(editor.expandedTimeline.isTrimMode(), true);
+    assert.match(findBest('Trim Mode').best.command.label, /Disable Trim Mode/);
+
+    const mediaBefore = findBest('Media Pool').best;
+    const prevMediaOpen = Boolean(studio.mediaPoolVisible);
+    mediaBefore.command.run(studio);
+    assert.equal(studio.mediaPoolVisible, !prevMediaOpen);
+    assert.match(
+      findBest('Media Pool').best.command.label,
+      studio.mediaPoolVisible ? /Hide Media Pool \(Open\)/ : /Show Media Pool/,
+    );
+
+    const genHistBefore = findBest('Generation History').best;
+    assert.match(genHistBefore.command.label, /Show Generation History/);
+    genHistBefore.command.run(studio);
+    assert.equal(studio.genHistoryDrawer.isOpen, true);
+    assert.match(findBest('Generation History').best.command.label, /Hide Generation History \(Open\)/);
+    studio.genHistoryDrawer.close({ restoreFocus: false });
+
+    const checklistBefore = findBest('Checklist').best;
+    const wasChecklistHidden = Boolean(studio.onboardingChecklistEl.hidden);
+    checklistBefore.command.run(studio);
+    assert.equal(studio.onboardingChecklistEl.hidden, !wasChecklistHidden);
+
+    // 4) Guardrails: Trim Mode disabled outside Expanded Timeline and on read-only timelines
+    editor.expandedTimeline.active = false;
+    const trimCollapsed = buildStudioCommands(studio).find((c) => c.id === 'toggle-trim-mode');
+    assert.equal(trimCollapsed.isEnabled(), false, 'toggleTrimMode disabled outside Expanded Timeline');
+
+    editor.expandedTimeline.active = true;
+    editor.state.requires = ['future-feature-v99'];
+    assert.equal(
+      buildStudioCommands(studio).find((c) => c.id === 'toggle-trim-mode').isEnabled(),
+      false,
+      'toggleTrimMode disabled on read-only timeline',
+    );
+
+    // Color mutation commands disabled on read-only timelines
+    for (const cmdId of ['toggle-color-bypass', 'paste-color-grade', 'reset-color-grade']) {
+      assert.equal(
+        buildStudioCommands(studio).find((c) => c.id === cmdId).isEnabled(),
+        false,
+        `${cmdId} disabled on read-only timeline`,
+      );
+    }
+
+    // Color mutation commands disabled on locked tracks
+    delete editor.state.requires;
+    editor.colorInspector.copyCurrentGrade();
+    editor.state.tracks[0].locked = true;
+    for (const cmdId of ['toggle-color-bypass', 'paste-color-grade', 'reset-color-grade']) {
+      assert.equal(
+        buildStudioCommands(studio).find((c) => c.id === cmdId).isEnabled(),
+        false,
+        `${cmdId} disabled on locked track`,
+      );
+    }
+    editor.state.tracks[0].locked = false;
+    assert.equal(
+      buildStudioCommands(studio).find((c) => c.id === 'paste-color-grade').isEnabled(),
+      true,
+      'paste-color-grade enabled when writable, unlocked, and grade copied',
+    );
+    editor.expandedTimeline.active = false;
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('Keyboard shortcuts for Video Scopes, Color Grading, and workspace drawers work in single/modifier modes and stay off in off mode & editable fields', async () => {
+  setupStudioDom();
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const [{ Studio }, { TimelineEditor }] = await Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+  ]);
+
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1.', seed: 1, track: 'V1' },
+    ],
+    tracks: [
+      { id: 'V1', kind: 'video', name: 'V1', locked: false, muted: false },
+    ],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    undoStep() {},
+    undo() {},
+    redo() {},
+    history: { canUndo: true, canRedo: true, entries: [], index: 0, endGroup() {} },
+    watch: () => ({ running: false, preview: null }),
+    runningBox: () => null,
+    title: () => 'Shortcut Dispatch Test',
+    titleOf: (id) => id,
+    savedBar: document.createElement('span'),
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+  studio.refresh();
+
+  try {
+    const calls = [];
+    studio.sequencePlayer = {
+      scopesOpen: false,
+      toggleScopes() { this.scopesOpen = !this.scopesOpen; calls.push('toggleVideoScopes'); return this.scopesOpen; },
+    };
+    const origSetTab = editor.setTab.bind(editor);
+    editor.setTab = (key, opts) => { if (key === 'color') calls.push('openColorGrading'); return origSetTab(key, opts); };
+    const origToggleBypass = editor.colorInspector._toggleBypass.bind(editor.colorInspector);
+    editor.colorInspector._toggleBypass = () => { calls.push('toggleColorBypass'); return origToggleBypass(); };
+    const origCopy = editor.colorInspector.copyCurrentGrade.bind(editor.colorInspector);
+    editor.colorInspector.copyCurrentGrade = () => { calls.push('copyColorGrade'); return origCopy(); };
+    const origPaste = editor.colorInspector.pasteCopiedGrade.bind(editor.colorInspector);
+    editor.colorInspector.pasteCopiedGrade = () => { calls.push('pasteColorGrade'); return origPaste(); };
+    const origReset = editor.colorInspector.resetCurrentGrade.bind(editor.colorInspector);
+    editor.colorInspector.resetCurrentGrade = () => { calls.push('resetColorGrade'); return origReset(); };
+    const origMediaPool = studio.setMediaPoolVisible.bind(studio);
+    studio.setMediaPoolVisible = (v, opts) => { calls.push('toggleMediaPool'); return origMediaPool(v, opts); };
+    const origGenHistory = studio.toggleGenerationHistory.bind(studio);
+    studio.toggleGenerationHistory = () => {
+      calls.push('toggleGenerationHistory');
+      const res = origGenHistory();
+      // Close drawer after recording toggle so its search input does not steal focus for subsequent shortcut tests.
+      studio.genHistoryDrawer?.close({ restoreFocus: false });
+      studio.root?.focus?.();
+      return res;
+    };
+    const origChecklist = studio.toggleOnboardingChecklistVisibility.bind(studio);
+    studio.toggleOnboardingChecklistVisibility = () => { calls.push('toggleChecklist'); return origChecklist(); };
+
+    const singleEvents = [
+      () => makeKeyEvent('w', studio.root, { code: 'KeyW' }),
+      () => makeKeyEvent('C', studio.root, { shiftKey: true, code: 'KeyC' }),
+      () => makeKeyEvent('B', studio.root, { shiftKey: true, code: 'KeyB' }),
+      () => makeKeyEvent('Y', studio.root, { shiftKey: true, code: 'KeyY' }),
+      () => makeKeyEvent('V', studio.root, { shiftKey: true, code: 'KeyV' }),
+      () => makeKeyEvent('R', studio.root, { shiftKey: true, code: 'KeyR' }),
+      () => makeKeyEvent('P', studio.root, { shiftKey: true, code: 'KeyP' }),
+      () => makeKeyEvent('H', studio.root, { shiftKey: true, code: 'KeyH' }),
+      () => makeKeyEvent('O', studio.root, { shiftKey: true, code: 'KeyO' }),
+    ];
+    const modifierEvents = [
+      () => makeKeyEvent('W', studio.root, { altKey: true, shiftKey: true, code: 'KeyW' }),
+      () => makeKeyEvent('!', studio.root, { altKey: true, shiftKey: true, code: 'Digit1' }),
+      () => makeKeyEvent('@', studio.root, { altKey: true, shiftKey: true, code: 'Digit2' }),
+      () => makeKeyEvent('#', studio.root, { altKey: true, shiftKey: true, code: 'Digit3' }),
+      () => makeKeyEvent('$', studio.root, { altKey: true, shiftKey: true, code: 'Digit4' }),
+      () => makeKeyEvent('%', studio.root, { altKey: true, shiftKey: true, code: 'Digit5' }),
+      () => makeKeyEvent('Q', studio.root, { altKey: true, shiftKey: true, code: 'KeyQ' }),
+      () => makeKeyEvent('H', studio.root, { altKey: true, shiftKey: true, code: 'KeyH' }),
+      () => makeKeyEvent('Z', studio.root, { altKey: true, shiftKey: true, code: 'KeyZ' }),
+    ];
+    const expectedOrder = [
+      'toggleVideoScopes',
+      'openColorGrading',
+      'toggleColorBypass',
+      'copyColorGrade',
+      'pasteColorGrade',
+      'resetColorGrade',
+      'toggleMediaPool',
+      'toggleGenerationHistory',
+      'toggleChecklist',
+    ];
+
+    // 1) 'single' mode
+    studio.setShortcutMode('single', { announce: false });
+    calls.length = 0;
+    for (const makeEvt of singleEvents) studio.key(makeEvt());
+    assert.deepEqual(calls, expectedOrder, 'all 9 default shortcuts fire in single mode');
+    studio.genHistoryDrawer?.close({ restoreFocus: false });
+
+    // 2) 'modifier' mode
+    studio.setShortcutMode('modifier', { announce: false });
+    calls.length = 0;
+    for (const makeEvt of singleEvents) studio.key(makeEvt());
+    assert.deepEqual(calls, [], 'single-mode keys do not fire in modifier mode');
+    for (const makeEvt of modifierEvents) studio.key(makeEvt());
+    assert.deepEqual(calls, expectedOrder, 'all 9 default shortcuts fire in modifier mode');
+    studio.genHistoryDrawer?.close({ restoreFocus: false });
+
+    // 3) 'off' mode
+    studio.setShortcutMode('off', { announce: false });
+    calls.length = 0;
+    for (const makeEvt of singleEvents) studio.key(makeEvt());
+    for (const makeEvt of modifierEvents) studio.key(makeEvt());
+    assert.deepEqual(calls, [], 'none of the 9 character shortcuts fire in off mode');
+
+    // 4) Editable field guard in 'single' mode
+    studio.setShortcutMode('single', { announce: false });
+    const textInput = document.createElement('input');
+    textInput.type = 'text';
+    studio.root.append(textInput);
+    calls.length = 0;
+    for (const makeEvt of singleEvents) {
+      const evt = makeEvt();
+      evt.target = textInput;
+      studio.key(evt);
+    }
+    assert.deepEqual(calls, [], 'none of the 9 shortcuts fire inside editable fields');
+
+    // 5) Locked track blocks color grade mutation shortcuts
+    editor.colorInspector.copyCurrentGrade();
+    editor.state.tracks[0].locked = true;
+    calls.length = 0;
+    studio.key(makeKeyEvent('B', studio.root, { shiftKey: true, code: 'KeyB' }));
+    studio.key(makeKeyEvent('V', studio.root, { shiftKey: true, code: 'KeyV' }));
+    studio.key(makeKeyEvent('R', studio.root, { shiftKey: true, code: 'KeyR' }));
+    assert.deepEqual(calls, [], 'color mutation shortcuts do not fire on locked track');
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+

@@ -4,13 +4,13 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=9c4c93a4ede6';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=ea1c6d9cfd7e';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=f86edb88fbc4';
 import {
   formatLabelWithShortcut,
   formatShortcutHint,
   normalizeShortcutMode,
   resolvePrefsInput,
-} from './h3c_shortcuts.mjs?v=3b3385518055';
+} from './h3c_shortcuts.mjs?v=2b57540a84a1';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { RANGE_EDIT_COPY } from './h3c_copy.mjs?v=57ebc74834cd';
 

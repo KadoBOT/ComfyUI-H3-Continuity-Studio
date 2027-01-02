@@ -6,7 +6,7 @@ import { wireRadioGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=518cf47e3c98';
-import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8d5e03757ae6';
+import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, clipColorGrade, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8d5e03757ae6';
 import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=e098faf23532';
 import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=0d01e80ddddb';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
@@ -33,7 +33,7 @@ import {
   resolvePrefsInput,
   saveShortcutPrefs,
   shortcutsDialogNote,
-} from './h3c_shortcuts.mjs?v=3b3385518055';
+} from './h3c_shortcuts.mjs?v=2b57540a84a1';
 
 const STYLE_ID = 'h3c-shortcuts-modal-style';
 export const DEFAULT_SEAM_LOOP_LEAD_SEC = 1.5;
@@ -1494,11 +1494,64 @@ function runDeleteSelected(studio, { lift = false } = {}) {
 }
 
 export function buildStudioCommands(studio) {
+  const prefs = typeof studio?.getShortcutPrefs === 'function'
+    ? studio.getShortcutPrefs()
+    : resolvePrefsInput(studio?.shortcutPrefs ?? 'single');
   const hasBoxes = () => Boolean(studio?.host?.editor?.state?.boxes?.length);
   const isWritable = () => Boolean(hasBoxes() && !studio?.host?.editor?.readOnly?.length);
   const hasRange = () => {
     const editor = studio?.host?.editor;
     return Boolean(editor?.activeRange?.() || Number.isFinite(editor?.rangeIn) || Number.isFinite(editor?.rangeOut));
+  };
+  const selectedColorTarget = () => {
+    const editor = studio?.host?.editor;
+    const ci = editor?.colorInspector;
+    if (!editor || !ci) return null;
+    const sel = typeof ci._selectedClip === 'function'
+      ? ci._selectedClip()
+      : (editor.state?.boxes?.length
+        ? {
+          clip: editor.state.boxes[Number.isInteger(editor.selected) ? editor.selected : 0],
+          index: Number.isInteger(editor.selected) ? editor.selected : 0,
+        }
+        : null);
+    if (!sel?.clip) return null;
+    return { editor, ci, sel };
+  };
+  const colorMutationAvailability = ({ requireCopied = false } = {}) => {
+    const target = selectedColorTarget();
+    if (!target) return { enabled: false, reason: 'Select a clip to adjust Color Grading.' };
+    const { editor, ci, sel } = target;
+    if (editor.readOnly?.length || ci._locked) {
+      return { enabled: false, reason: 'Read-only timeline: Color Grading edits are disabled.' };
+    }
+    if (tracks.isBoxOnLockedTrack(editor.state, sel.clip)) {
+      return { enabled: false, reason: 'Unlock the selected track to edit Color Grading.' };
+    }
+    if (requireCopied && !ci._copiedGrade) {
+      return { enabled: false, reason: 'Copy a Color Grade from a clip first.' };
+    }
+    return { enabled: true, reason: '' };
+  };
+  const trimModeAvailability = () => {
+    const editor = studio?.host?.editor;
+    const et = editor?.expandedTimeline;
+    if (editor?.readOnly?.length) {
+      return { enabled: false, reason: 'Read-only timeline: Trim Mode is disabled.' };
+    }
+    if (!et?.active || typeof et.toggleTrimMode !== 'function') {
+      return { enabled: false, reason: 'Open Expanded Timeline to use Trim Mode.' };
+    }
+    return { enabled: true, reason: '' };
+  };
+  const isChecklistOpen = () => {
+    if (studio?._checklistState && typeof studio._checklistState.dismissed === 'boolean') {
+      return !studio._checklistState.dismissed;
+    }
+    if (studio?.onboardingChecklistEl) {
+      return !studio.onboardingChecklistEl.hidden;
+    }
+    return false;
   };
   const checkAssistant = (id) => {
     if (typeof studio?.assistantAvailability === 'function') return studio.assistantAvailability(id);
@@ -1547,143 +1600,447 @@ export function buildStudioCommands(studio) {
     return { enabled: false, reason: '' };
   };
 
-  return [
+  // Unified Studio action catalog keyed by DEFAULT_KEYMAP action IDs.
+  // Every studio-scoped DEFAULT_KEYMAP entry is derived from this catalog so the shortcut
+  // registry and Command Palette share a single source of truth.
+  const keymapSpecs = {
     // 1. Playback & Shuttle
-    {
+    togglePlayback: {
       id: 'toggle-playback',
-      category: 'Playback & Shuttle',
-      label: 'Play / Pause',
       description: 'Start or pause active sequence or clip playback',
-      shortcuts: [['Space']],
-      action: 'togglePlayback',
       keywords: 'play pause start stop transport video audio',
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.togglePlayback?.(); },
     },
-    {
+    shuttleBack: {
       id: 'shuttle-reverse',
-      category: 'Playback & Shuttle',
-      label: 'Shuttle reverse (1× / 2×)',
       description: 'Step or shuttle backward; press twice for 2× reverse speed',
-      shortcuts: [['J']],
-      characterKey: true,
-      action: 'shuttleBack',
       keywords: 'rewind reverse backward jkl shuttle speed',
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.shuttle?.(-1); },
     },
-    {
+    shuttleStop: {
       id: 'shuttle-stop',
-      category: 'Playback & Shuttle',
-      label: 'Pause / stop shuttle',
       description: 'Pause playback and reset shuttle speed to 1×',
-      shortcuts: [['K']],
-      characterKey: true,
-      action: 'shuttleStop',
       keywords: 'pause stop halt jkl shuttle reset',
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.shuttle?.(0); },
     },
-    {
+    shuttleForward: {
       id: 'shuttle-forward',
-      category: 'Playback & Shuttle',
-      label: 'Shuttle forward (1× / 2×)',
       description: 'Play forward at 1×; press again for 2× speed',
-      shortcuts: [['L']],
-      characterKey: true,
-      action: 'shuttleForward',
       keywords: 'fast forward speed jkl shuttle 2x',
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.shuttle?.(1); },
     },
-    {
+    stepPrevFrame: {
       id: 'step-prev-frame',
-      category: 'Playback & Shuttle',
-      label: 'Step back 1 frame',
       description: 'Nudge playhead backward by 1 frame (1/24s)',
-      shortcuts: [[','], ['←']],
-      characterKey: true,
-      alwaysShortcuts: [['←']],
-      action: 'stepPrevFrame',
       keywords: 'previous frame step back nudge comma arrow left',
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.stepFrames?.(-1); },
     },
-    {
+    stepNextFrame: {
       id: 'step-next-frame',
-      category: 'Playback & Shuttle',
-      label: 'Step forward 1 frame',
       description: 'Nudge playhead forward by 1 frame (1/24s)',
-      shortcuts: [['.'], ['→']],
-      characterKey: true,
-      alwaysShortcuts: [['→']],
-      action: 'stepNextFrame',
       keywords: 'next frame step forward nudge period arrow right',
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.stepFrames?.(1); },
     },
-    {
+    stepPrevGrid: {
       id: 'step-prev-grid',
-      category: 'Playback & Shuttle',
-      label: 'Step back 17 frames (H3 latent grid)',
       description: 'Jump playhead back by one 5-token H3 latent stride (−17f)',
-      shortcuts: [['<'], ['Shift', '←']],
-      characterKey: true,
-      singleOnly: true,
-      alwaysShortcuts: [['Shift', '←']],
-      action: 'stepPrevGrid',
       keywords: '17 frames latent grid step back stride shift comma',
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.stepFrames?.(-17); },
     },
-    {
+    stepNextGrid: {
       id: 'step-next-grid',
-      category: 'Playback & Shuttle',
-      label: 'Step forward 17 frames (H3 latent grid)',
       description: 'Jump playhead forward by one 5-token H3 latent stride (+17f)',
-      shortcuts: [['>'], ['Shift', '→']],
-      characterKey: true,
-      singleOnly: true,
-      alwaysShortcuts: [['Shift', '→']],
-      action: 'stepNextGrid',
       keywords: '17 frames latent grid step forward stride shift period',
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.stepFrames?.(17); },
     },
-    {
+    jumpTimecode: {
       id: 'jump-timecode',
-      category: 'Playback & Shuttle',
-      label: 'Jump to timecode or frame',
       description: 'Focus the playhead timecode input to seek to a timecode or frame number',
-      shortcuts: [['Shift', 'T']],
-      characterKey: true,
-      action: 'jumpTimecode',
       keywords: 'timecode frame jump seek go to',
       isEnabled: () => Boolean(studio?.transport),
       run: (s) => { ensureViewerActive(s); s.transport?.openTimecodeInput?.(); },
     },
-    {
+    jumpSequenceStart: {
       id: 'jump-sequence-start',
-      category: 'Playback & Shuttle',
-      label: 'Jump to sequence start',
       description: 'Move playhead to frame 0 at the start of the timeline',
-      shortcuts: [['Home']],
-      action: 'jumpSequenceStart',
       keywords: 'home start beginning first frame zero head',
       isEnabled: () => true,
       run: (s) => { ensureViewerActive(s); jumpToSequenceBoundary(s, 'start'); },
     },
-    {
+    jumpSequenceEnd: {
       id: 'jump-sequence-end',
-      category: 'Playback & Shuttle',
-      label: 'Jump to sequence end',
       description: 'Move playhead to the final frame of the timeline',
-      shortcuts: [['End']],
-      action: 'jumpSequenceEnd',
       keywords: 'end finish tail last frame duration',
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); jumpToSequenceBoundary(s, 'end'); },
     },
+    toggleAudioScrub: {
+      id: 'toggle-audio-scrub',
+      label: () => (studio?.getAudioScrubbing?.() ? 'Toggle audio scrubbing (On)' : 'Toggle audio scrubbing'),
+      description: 'Audition short audio grains while dragging the paused playhead or stepping frames',
+      keywords: 'audio scrub scrubbing audition sound grain playhead drag step mute',
+      isEnabled: () => true,
+      run: (s) => { ensureViewerActive(s); s.toggleAudioScrubbing?.(undefined, { announce: true }); },
+    },
+
+    // 2. Seam & Continuity
+    auditionSeam: {
+      id: 'audition-incoming-seam',
+      description: 'Loop across the active clip’s incoming cut or bridge without changing In/Out marks',
+      keywords: 'audition seam loop incoming cut join bridge transition continuity preview',
+      isEnabled: () => canAuditionIncomingSeam(studio),
+      run: (s) => { ensureViewerActive(s); auditionIncomingSeam(s); },
+    },
+    prevCut: {
+      id: 'jump-prev-cut',
+      description: 'Move playhead and clip selection to the preceding edit or bridge edge',
+      keywords: 'previous cut clip seam bridge boundary edit point bracket left',
+      isEnabled: () => hasBoxes(),
+      run: (s) => { ensureViewerActive(s); jumpToCutBoundary(s, -1); },
+    },
+    nextCut: {
+      id: 'jump-next-cut',
+      description: 'Move playhead and clip selection to the next edit or bridge edge',
+      keywords: 'next cut clip seam bridge boundary edit point bracket right',
+      isEnabled: () => hasBoxes(),
+      run: (s) => { ensureViewerActive(s); jumpToCutBoundary(s, 1); },
+    },
+    matchFrame: {
+      id: 'match-frame',
+      description: 'Switch viewer to the underlying Clip, Bridge, or Patch at its exact local source frame',
+      keywords: 'match frame source clip bridge patch reveal jump',
+      isEnabled: () => hasBoxes(),
+      run: (s) => { ensureViewerActive(s); s.runMatchFrame?.(); },
+    },
+    frameCapture: {
+      id: 'frame-capture',
+      description: 'Capture current frame to PNG, Slots, Cast look, or clip guide',
+      keywords: 'capture frame grab slots png cast guide still',
+      isEnabled: () => Boolean(studio?.transport?.frameCaptureButton && !studio.transport.frameCaptureButton.disabled),
+      run: (s) => {
+        ensureViewerActive(s);
+        s.transport?.frameCapture?.open?.(s.transport?.frameCaptureButton);
+      },
+    },
+    grabFrame: {
+      id: 'grab-frame-png',
+      description: 'Download the current playhead frame as a PNG image',
+      keywords: 'grab frame png screenshot still download',
+      isEnabled: () => Boolean(studio?._canGrabFrame?.()),
+      run: (s) => { ensureViewerActive(s); s.grabCurrentFrame?.({ mode: 'download' }); },
+    },
+
+    // 3. Editing & Patches
+    markIn: {
+      id: 'mark-in',
+      description: 'Set the non-destructive range In point at the current playhead frame',
+      keywords: 'mark in range start bracket patch chunk',
+      isEnabled: () => hasBoxes(),
+      run: (s) => {
+        ensureViewerActive(s);
+        s.host?.editor?.setRangeIn?.(s.currentPlayheadFrame?.() ?? 0);
+        s.syncRangeLoopPlayback?.();
+        s.syncVideoLoop?.();
+        s.syncTransport?.();
+      },
+    },
+    markOut: {
+      id: 'mark-out',
+      description: 'Set the non-destructive range Out point at the current playhead frame',
+      keywords: 'mark out range end bracket patch chunk',
+      isEnabled: () => hasBoxes(),
+      run: (s) => {
+        ensureViewerActive(s);
+        s.host?.editor?.setRangeOut?.(s.currentPlayheadFrame?.() ?? 0);
+        s.syncRangeLoopPlayback?.();
+        s.syncVideoLoop?.();
+        s.syncTransport?.();
+      },
+    },
+    clearRange: {
+      id: 'clear-range',
+      description: 'Remove active In and Out range markers',
+      keywords: 'clear reset unmark in out range selection',
+      isEnabled: () => hasRange(),
+      run: (s) => {
+        ensureViewerActive(s);
+        s.host?.editor?.clearRange?.();
+        s.syncRangeLoopPlayback?.();
+        s.syncVideoLoop?.();
+        s.syncTransport?.();
+      },
+    },
+    split: {
+      id: 'split-clip',
+      description: 'Razor-split the clip under the playhead into two non-destructive trims',
+      keywords: 'split razor blade cut divide clip playhead',
+      isEnabled: () => isWritable(),
+      run: (s) => { ensureViewerActive(s); s.splitAtPlayhead?.(); },
+    },
+    toggleTrimMode: {
+      id: 'toggle-trim-mode',
+      label: () => {
+        const et = studio?.host?.editor?.expandedTimeline;
+        const active = Boolean(et?.active && (typeof et.isTrimMode === 'function' ? et.isTrimMode() : et._trimMode));
+        return active ? 'Disable Trim Mode (Slip, Roll, Slide) (Active)' : 'Enable Trim Mode (Slip, Roll, Slide)';
+      },
+      description: 'Toggle Slip, Roll, and Slide trim handles in the Expanded Timeline',
+      keywords: 'trim mode slip roll slide edit handles expanded timeline',
+      isEnabled: () => trimModeAvailability().enabled,
+      disabledReason: () => trimModeAvailability().reason,
+      run: (s) => {
+        ensureViewerActive(s);
+        const editor = s.host?.editor;
+        const et = editor?.expandedTimeline;
+        if (et?.active && !editor?.readOnly?.length) et.toggleTrimMode?.();
+      },
+    },
+    toggleDisable: {
+      id: 'toggle-disable',
+      description: 'Toggle non-destructive disabled state on the selected timeline item',
+      keywords: 'disable enable mute bypass clip audio bridge patch toggle',
+      isEnabled: () => isWritable(),
+      run: (s) => { ensureViewerActive(s); s.toggleSelectedDisabled?.(); },
+    },
+    toggleTrackLock: {
+      id: 'toggle-track-lock',
+      description: 'Lock or unlock the currently selected video or audio track',
+      keywords: 'track lock unlock protect freeze lane',
+      isEnabled: () => Boolean(isWritable() && typeof studio?.toggleSelectedTrackLock === 'function'),
+      run: (s) => { ensureViewerActive(s); s.toggleSelectedTrackLock?.(); },
+    },
+    marker: {
+      id: 'add-marker',
+      description: 'Place or edit a timeline ruler marker at the current frame',
+      keywords: 'marker flag cue note ruler beat',
+      isEnabled: () => isWritable(),
+      run: (s) => { ensureViewerActive(s); s.addOrEditMarkerAtPlayhead?.(); },
+    },
+    prevMarker: {
+      id: 'prev-marker',
+      description: 'Move playhead to the previous ruler marker',
+      keywords: 'previous marker jump back ruler flag',
+      isEnabled: () => hasBoxes(),
+      run: (s) => { ensureViewerActive(s); s.jumpToMarker?.(-1); },
+    },
+    nextMarker: {
+      id: 'next-marker',
+      description: 'Move playhead to the next ruler marker',
+      keywords: 'next marker jump forward ruler flag',
+      isEnabled: () => hasBoxes(),
+      run: (s) => { ensureViewerActive(s); s.jumpToMarker?.(1); },
+    },
+    copyAttributes: {
+      id: 'copy-attributes',
+      description: 'Copy clip settings, memory, and LoRAs to clipboard',
+      keywords: 'copy attributes clip settings paste',
+      isEnabled: () => hasBoxes(),
+      run: (s) => { ensureViewerActive(s); s.host?.editor?.copyAttributes?.(); },
+    },
+    pasteAttributes: {
+      id: 'paste-attributes',
+      description: 'Apply copied clip attributes selectively to target clips',
+      keywords: 'paste attributes clip settings apply',
+      isEnabled: () => isWritable(),
+      run: (s) => { ensureViewerActive(s); s.host?.editor?.pasteAttributes?.(); },
+    },
+    openColorGrading: {
+      id: 'open-color-grading',
+      label: () => (
+        studio?.inspectorVisible && studio?.host?.editor?.activeTab === 'color'
+          ? 'Color Grading (Open)'
+          : 'Open Color Grading'
+      ),
+      description: 'Open the Inspector Color Grading tab for primary balance, exposure, and LUTs',
+      keywords: 'color grading grade lut exposure contrast saturation temperature tint lift gamma gain inspector',
+      isEnabled: () => Boolean(studio?.host?.editor),
+      run: (s) => { s.openColorGrading?.(); },
+    },
+    toggleColorBypass: {
+      id: 'toggle-color-bypass',
+      label: () => {
+        const target = selectedColorTarget();
+        if (!target) return 'Toggle Color Grade Bypass';
+        const grade = clipColorGrade(target.editor.state, target.sel.index);
+        return grade.enabled === false
+          ? 'Restore Color Grade (Bypassed)'
+          : 'Bypass Color Grade (Grade On)';
+      },
+      description: 'Bypass or re-enable the active clip’s Color Grade without losing settings',
+      keywords: 'color grade grading bypass toggle before after compare disable enable',
+      isEnabled: () => colorMutationAvailability().enabled,
+      disabledReason: () => colorMutationAvailability().reason,
+      run: (s) => { ensureViewerActive(s); s.toggleColorBypass?.(); },
+    },
+    copyColorGrade: {
+      id: 'copy-color-grade',
+      description: 'Copy the selected clip’s Color Grade settings to the color clipboard',
+      keywords: 'color grade grading copy clipboard lut balance',
+      isEnabled: () => Boolean(selectedColorTarget()),
+      disabledReason: () => (selectedColorTarget() ? '' : 'Select a clip to copy its Color Grade.'),
+      run: (s) => { ensureViewerActive(s); s.copyColorGrade?.(); },
+    },
+    pasteColorGrade: {
+      id: 'paste-color-grade',
+      description: 'Paste the copied Color Grade onto the currently selected clip',
+      keywords: 'color grade grading paste apply clipboard lut balance',
+      isEnabled: () => colorMutationAvailability({ requireCopied: true }).enabled,
+      disabledReason: () => colorMutationAvailability({ requireCopied: true }).reason,
+      run: (s) => { ensureViewerActive(s); s.pasteColorGrade?.(); },
+    },
+    resetColorGrade: {
+      id: 'reset-color-grade',
+      description: 'Reset the selected clip’s Color Grade back to neutral defaults',
+      keywords: 'color grade grading reset clear neutral default',
+      isEnabled: () => colorMutationAvailability().enabled,
+      disabledReason: () => colorMutationAvailability().reason,
+      run: (s) => { ensureViewerActive(s); s.resetColorGrade?.(); },
+    },
+    deleteSelected: {
+      id: 'delete-selected',
+      description: 'Delete the selected patch, bridge, or clip and close the gap',
+      keywords: 'delete remove ripple clip patch bridge',
+      isEnabled: () => isWritable(),
+      run: (s) => runDeleteSelected(s, { lift: false }),
+    },
+    liftDeleteSelected: {
+      id: 'lift-delete-selected',
+      description: 'Remove the selected clip without shifting downstream track timing',
+      keywords: 'lift delete gap track remove',
+      isEnabled: () => isWritable(),
+      run: (s) => runDeleteSelected(s, { lift: true }),
+    },
+    undo: {
+      id: 'undo',
+      description: 'Revert the most recent timeline change',
+      keywords: 'undo revert history back',
+      isEnabled: () => Boolean(studio?.host?.history?.canUndo),
+      run: (s) => s.host?.undo?.(),
+    },
+    redo: {
+      id: 'redo',
+      description: 'Re-apply the most recently undone timeline change',
+      keywords: 'redo restore history forward',
+      isEnabled: () => Boolean(studio?.host?.history?.canRedo),
+      run: (s) => s.host?.redo?.(),
+    },
+
+    // 4. Project & View
+    toggleVideoScopes: {
+      id: 'toggle-video-scopes',
+      label: () => (studio?.sequencePlayer?.scopesOpen ? 'Hide Video Scopes (Open)' : 'Show Video Scopes'),
+      description: 'Toggle live waveform, RGB parade, histogram, and vectorscope drawer',
+      keywords: 'video scopes waveform parade histogram vectorscope luma chroma color monitor drawer',
+      isEnabled: () => Boolean(studio?.sequencePlayer && typeof studio.sequencePlayer.toggleScopes === 'function'),
+      disabledReason: () => (
+        studio?.sequencePlayer && typeof studio.sequencePlayer.toggleScopes === 'function'
+          ? ''
+          : 'Open Full sequence playback to view live Video Scopes.'
+      ),
+      run: (s) => { ensureViewerActive(s); s.toggleVideoScopes?.(); },
+    },
+    toggleMediaPool: {
+      id: 'toggle-media-pool',
+      label: () => (studio?.mediaPoolVisible ? 'Hide Media Pool (Open)' : 'Show Media Pool'),
+      description: 'Show or hide the Media Pool asset drawer',
+      keywords: 'media pool drawer bin clips audio pictures assets library',
+      isEnabled: () => Boolean(studio && typeof studio.setMediaPoolVisible === 'function'),
+      run: (s) => { s.setMediaPoolVisible?.(!s.mediaPoolVisible, { user: true }); },
+    },
+    toggleGenerationHistory: {
+      id: 'toggle-generation-history',
+      label: () => (studio?.genHistoryDrawer?.isOpen ? 'Hide Generation History (Open)' : 'Show Generation History'),
+      description: 'Browse and reuse past prompts, seeds, and renders across projects',
+      keywords: 'generation history drawer renders prompts seeds takes past',
+      isEnabled: () => Boolean(studio?.genHistoryDrawer && typeof studio.toggleGenerationHistory === 'function'),
+      run: (s) => { s.toggleGenerationHistory?.(); },
+    },
+    toggleChecklist: {
+      id: 'toggle-checklist',
+      label: () => (isChecklistOpen() ? 'Hide First-Sequence Checklist (Open)' : 'Show First-Sequence Checklist'),
+      description: 'Show or hide the guided First-Sequence onboarding checklist',
+      keywords: 'first sequence checklist onboarding guide tutorial steps getting started',
+      isEnabled: () => Boolean(studio && typeof studio.toggleOnboardingChecklistVisibility === 'function'),
+      run: (s) => { s.toggleOnboardingChecklistVisibility?.(); },
+    },
+    openProjectLibrary: {
+      id: 'open-project-library',
+      description: 'Switch, organize, or create Studio projects',
+      keywords: 'library projects switch open folder',
+      isEnabled: () => Boolean(studio?.host && !studio.host.project && studio.host.editor?.host?.projectAttached !== true),
+      run: (s) => s.openLibrary?.(),
+    },
+    searchTimeline: {
+      id: 'search-timeline',
+      description: 'Open and focus the Edit Index search box',
+      keywords: 'search find edit index clips markers filter',
+      isEnabled: () => Boolean(studio?.host?.editor?.timelineIndex),
+      run: (s) => {
+        ensureViewerActive(s);
+        if (s.layout?.minimized) s.setTimelineMinimized?.(false);
+        s.host?.editor?.timelineIndex?.focusSearch?.({ openDrawer: true });
+      },
+    },
+    help: {
+      id: 'toggle-shortcuts',
+      description: 'Search commands, configure shortcut mode, or download diagnostics',
+      keywords: 'shortcuts help commands palette hotkeys ? ctrl/',
+      isEnabled: () => Boolean(studio),
+      run: (s) => s.toggleShortcutsDialog?.(),
+    },
+    commandPalette: {
+      id: 'open-command-palette',
+      description: 'Open the searchable command palette and keyboard shortcuts reference',
+      keywords: 'command palette shortcuts search commands ctrl/',
+      isEnabled: () => Boolean(studio),
+      run: (s) => s.openShortcuts?.(),
+    },
+    closeStudio: {
+      id: 'close-studio',
+      description: 'Clear multi-selection, dismiss active overlay, or return to the ComfyUI workflow graph',
+      keywords: 'close exit leave studio back graph clear multi-selection deselect dismiss',
+      isEnabled: () => Boolean(studio && !studio.root?.hidden),
+      run: (s) => {
+        if ((s?.host?.editor?.selectedIds?.size ?? 0) > 1) s.host.editor.clearSelection?.();
+        else s.close?.();
+      },
+    },
+  };
+
+  const keymapCommands = Object.values(DEFAULT_KEYMAP)
+    .filter((entry) => entry.scope === 'studio')
+    .map((entry) => {
+      const spec = Object.prototype.hasOwnProperty.call(keymapSpecs, entry.id) ? keymapSpecs[entry.id] : null;
+      const label = spec && typeof spec.label === 'function'
+        ? spec.label()
+        : (spec?.label ?? entry.label);
+      const { combos } = formatActionCombos(entry.id, prefs);
+      const cmd = {
+        id: spec?.id ?? entry.id,
+        category: entry.category,
+        label,
+        description: spec?.description ?? '',
+        shortcuts: combos,
+        action: entry.id,
+        keywords: spec?.keywords ?? `${entry.label.toLowerCase()} ${entry.category.toLowerCase()}`,
+        isEnabled: spec?.isEnabled ?? (() => false),
+        run: spec?.run ?? null,
+      };
+      if (spec?.disabledReason) cmd.disabledReason = spec.disabledReason;
+      return cmd;
+    });
+
+  // Palette-only commands without default keybindings in DEFAULT_KEYMAP.
+  const paletteOnlyCommands = [
+    // 1. Playback & Shuttle
     {
       id: 'toggle-loop',
       category: 'Playback & Shuttle',
@@ -1694,100 +2051,8 @@ export function buildStudioCommands(studio) {
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.toggleLoop?.(); },
     },
-    {
-      id: 'toggle-audio-scrub',
-      category: 'Playback & Shuttle',
-      label: 'Toggle audio scrubbing',
-      description: 'Audition short audio grains while dragging the paused playhead or stepping frames',
-      shortcuts: [['Shift', 'S']],
-      modifierKeys: ['Alt', 'Shift', 'U'],
-      characterKey: true,
-      action: 'toggleAudioScrub',
-      keywords: 'audio scrub scrubbing audition sound grain playhead drag step mute',
-      isEnabled: () => true,
-      run: (s) => { ensureViewerActive(s); s.toggleAudioScrubbing?.(undefined, { announce: true }); },
-    },
 
     // 2. Seam & Continuity
-    {
-      id: 'audition-incoming-seam',
-      category: 'Seam & Continuity',
-      label: 'Audition incoming seam loop (±1.5s)',
-      description: 'Loop across the active clip’s incoming cut or bridge without changing In/Out marks',
-      shortcuts: [['P']],
-      modifierKeys: ['Alt', 'Shift', 'A'],
-      characterKey: true,
-      action: 'auditionSeam',
-      keywords: 'audition seam loop incoming cut join bridge transition continuity preview',
-      isEnabled: () => canAuditionIncomingSeam(studio),
-      run: (s) => { ensureViewerActive(s); auditionIncomingSeam(s); },
-    },
-    {
-      id: 'jump-prev-cut',
-      category: 'Seam & Continuity',
-      label: 'Jump to previous cut or bridge boundary',
-      description: 'Move playhead and clip selection to the preceding edit or bridge edge',
-      shortcuts: [['['], ['Alt', '←']],
-      characterKey: true,
-      alwaysShortcuts: [['Alt', '←']],
-      action: 'prevCut',
-      keywords: 'previous cut clip seam bridge boundary edit point bracket left',
-      isEnabled: () => hasBoxes(),
-      run: (s) => { ensureViewerActive(s); jumpToCutBoundary(s, -1); },
-    },
-    {
-      id: 'jump-next-cut',
-      category: 'Seam & Continuity',
-      label: 'Jump to next cut or bridge boundary',
-      description: 'Move playhead and clip selection to the next edit or bridge edge',
-      shortcuts: [[']'], ['Alt', '→']],
-      characterKey: true,
-      alwaysShortcuts: [['Alt', '→']],
-      action: 'nextCut',
-      keywords: 'next cut clip seam bridge boundary edit point bracket right',
-      isEnabled: () => hasBoxes(),
-      run: (s) => { ensureViewerActive(s); jumpToCutBoundary(s, 1); },
-    },
-    {
-      id: 'match-frame',
-      category: 'Seam & Continuity',
-      label: 'Match Frame (jump to source)',
-      description: 'Switch viewer to the underlying Clip, Bridge, or Patch at its exact local source frame',
-      shortcuts: [['Shift', 'F']],
-      modifierKeys: ['Alt', 'Shift', 'R'],
-      characterKey: true,
-      action: 'matchFrame',
-      keywords: 'match frame source clip bridge patch reveal jump',
-      isEnabled: () => hasBoxes(),
-      run: (s) => { ensureViewerActive(s); s.runMatchFrame?.(); },
-    },
-    {
-      id: 'frame-capture',
-      category: 'Seam & Continuity',
-      label: 'Open Match & Capture popover',
-      description: 'Capture current frame to PNG, Slots, Cast look, or clip guide',
-      shortcuts: [['F']],
-      characterKey: true,
-      action: 'frameCapture',
-      keywords: 'capture frame grab slots png cast guide still',
-      isEnabled: () => Boolean(studio?.transport?.frameCaptureButton && !studio.transport.frameCaptureButton.disabled),
-      run: (s) => {
-        ensureViewerActive(s);
-        s.transport?.frameCapture?.open?.(s.transport?.frameCaptureButton);
-      },
-    },
-    {
-      id: 'grab-frame-png',
-      category: 'Seam & Continuity',
-      label: 'Grab current frame as PNG',
-      description: 'Download the current playhead frame as a PNG image',
-      shortcuts: [['Shift', 'G']],
-      characterKey: true,
-      action: 'grabFrame',
-      keywords: 'grab frame png screenshot still download',
-      isEnabled: () => Boolean(studio?._canGrabFrame?.()),
-      run: (s) => { ensureViewerActive(s); s.grabCurrentFrame?.({ mode: 'download' }); },
-    },
     {
       id: 'play-incoming-join',
       category: 'Seam & Continuity',
@@ -1848,71 +2113,6 @@ export function buildStudioCommands(studio) {
 
     // 3. Editing & Patches
     {
-      id: 'mark-in',
-      category: 'Editing & Patches',
-      label: 'Mark In at playhead',
-      description: 'Set the non-destructive range In point at the current playhead frame',
-      shortcuts: [['I']],
-      characterKey: true,
-      action: 'markIn',
-      keywords: 'mark in range start bracket patch chunk',
-      isEnabled: () => hasBoxes(),
-      run: (s) => {
-        ensureViewerActive(s);
-        s.host?.editor?.setRangeIn?.(s.currentPlayheadFrame?.() ?? 0);
-        s.syncRangeLoopPlayback?.();
-        s.syncVideoLoop?.();
-        s.syncTransport?.();
-      },
-    },
-    {
-      id: 'mark-out',
-      category: 'Editing & Patches',
-      label: 'Mark Out at playhead',
-      description: 'Set the non-destructive range Out point at the current playhead frame',
-      shortcuts: [['O']],
-      characterKey: true,
-      action: 'markOut',
-      keywords: 'mark out range end bracket patch chunk',
-      isEnabled: () => hasBoxes(),
-      run: (s) => {
-        ensureViewerActive(s);
-        s.host?.editor?.setRangeOut?.(s.currentPlayheadFrame?.() ?? 0);
-        s.syncRangeLoopPlayback?.();
-        s.syncVideoLoop?.();
-        s.syncTransport?.();
-      },
-    },
-    {
-      id: 'clear-range',
-      category: 'Editing & Patches',
-      label: 'Clear marked In/Out range',
-      description: 'Remove active In and Out range markers',
-      shortcuts: [['Alt', 'X']],
-      action: 'clearRange',
-      keywords: 'clear reset unmark in out range selection',
-      isEnabled: () => hasRange(),
-      run: (s) => {
-        ensureViewerActive(s);
-        s.host?.editor?.clearRange?.();
-        s.syncRangeLoopPlayback?.();
-        s.syncVideoLoop?.();
-        s.syncTransport?.();
-      },
-    },
-    {
-      id: 'split-clip',
-      category: 'Editing & Patches',
-      label: 'Split clip at playhead',
-      description: 'Razor-split the clip under the playhead into two non-destructive trims',
-      shortcuts: [['S']],
-      characterKey: true,
-      action: 'split',
-      keywords: 'split razor blade cut divide clip playhead',
-      isEnabled: () => isWritable(),
-      run: (s) => { ensureViewerActive(s); s.splitAtPlayhead?.(); },
-    },
-    {
       id: 'extend-clip-head',
       category: 'Editing & Patches',
       label: 'Extend Clip Head...',
@@ -1957,76 +2157,6 @@ export function buildStudioCommands(studio) {
         if (!ed || ed.selected < 0) return;
         ed.openExtendDialog?.(ed.selected, { direction: 'tail' });
       },
-    },
-    {
-      id: 'toggle-disable',
-      category: 'Editing & Patches',
-      label: 'Enable or disable selected clip, audio, bridge, or patch',
-      description: 'Toggle non-destructive disabled state on the selected timeline item',
-      shortcuts: [['D']],
-      characterKey: true,
-      action: 'toggleDisable',
-      keywords: 'disable enable mute bypass clip audio bridge patch toggle',
-      isEnabled: () => isWritable(),
-      run: (s) => { ensureViewerActive(s); s.toggleSelectedDisabled?.(); },
-    },
-    {
-      id: 'add-marker',
-      category: 'Editing & Patches',
-      label: 'Add or edit marker at playhead',
-      description: 'Place or edit a timeline ruler marker at the current frame',
-      shortcuts: [['M']],
-      characterKey: true,
-      action: 'marker',
-      keywords: 'marker flag cue note ruler beat',
-      isEnabled: () => isWritable(),
-      run: (s) => { ensureViewerActive(s); s.addOrEditMarkerAtPlayhead?.(); },
-    },
-    {
-      id: 'prev-marker',
-      category: 'Editing & Patches',
-      label: 'Jump to previous marker',
-      description: 'Move playhead to the previous ruler marker',
-      shortcuts: [['Shift', 'M']],
-      modifierKeys: ['Alt', 'Shift', 'P'],
-      characterKey: true,
-      action: 'prevMarker',
-      keywords: 'previous marker jump back ruler flag',
-      isEnabled: () => hasBoxes(),
-      run: (s) => { ensureViewerActive(s); s.jumpToMarker?.(-1); },
-    },
-    {
-      id: 'next-marker',
-      category: 'Editing & Patches',
-      label: 'Jump to next marker',
-      description: 'Move playhead to the next ruler marker',
-      shortcuts: [['Alt', 'M']],
-      action: 'nextMarker',
-      keywords: 'next marker jump forward ruler flag',
-      isEnabled: () => hasBoxes(),
-      run: (s) => { ensureViewerActive(s); s.jumpToMarker?.(1); },
-    },
-    {
-      id: 'copy-attributes',
-      category: 'Editing & Patches',
-      label: 'Copy attributes from selected clip',
-      description: 'Copy clip settings, memory, and LoRAs to clipboard',
-      shortcuts: [['Ctrl', 'Shift', 'C']],
-      action: 'copyAttributes',
-      keywords: 'copy attributes clip settings paste',
-      isEnabled: () => hasBoxes(),
-      run: (s) => { ensureViewerActive(s); s.host?.editor?.copyAttributes?.(); },
-    },
-    {
-      id: 'paste-attributes',
-      category: 'Editing & Patches',
-      label: 'Paste attributes onto selected clip(s)',
-      description: 'Apply copied clip attributes selectively to target clips',
-      shortcuts: [['Ctrl', 'Shift', 'V']],
-      action: 'pasteAttributes',
-      keywords: 'paste attributes clip settings apply',
-      isEnabled: () => isWritable(),
-      run: (s) => { ensureViewerActive(s); s.host?.editor?.pasteAttributes?.(); },
     },
     {
       id: 'edit-range-ai',
@@ -2189,50 +2319,6 @@ export function buildStudioCommands(studio) {
       disabledReason: () => checkAssistant('beat-edit').reason,
       run: (s) => { s.openBeatEditControls?.(); },
     },
-    {
-      id: 'delete-selected',
-      category: 'Editing & Patches',
-      label: 'Ripple delete selected clip or patch',
-      description: 'Delete the selected patch, bridge, or clip and close the gap',
-      shortcuts: [['Delete'], ['Backspace']],
-      action: 'deleteSelected',
-      keywords: 'delete remove ripple clip patch bridge',
-      isEnabled: () => isWritable(),
-      run: (s) => runDeleteSelected(s, { lift: false }),
-    },
-    {
-      id: 'lift-delete-selected',
-      category: 'Editing & Patches',
-      label: 'Lift delete selected clip (keep gap)',
-      description: 'Remove the selected clip without shifting downstream track timing',
-      shortcuts: [['Shift', 'Delete']],
-      action: 'liftDeleteSelected',
-      keywords: 'lift delete gap track remove',
-      isEnabled: () => isWritable(),
-      run: (s) => runDeleteSelected(s, { lift: true }),
-    },
-    {
-      id: 'undo',
-      category: 'Editing & Patches',
-      label: 'Undo timeline edit',
-      description: 'Revert the most recent timeline change',
-      shortcuts: [['Ctrl', 'Z']],
-      action: 'undo',
-      keywords: 'undo revert history back',
-      isEnabled: () => Boolean(studio?.host?.history?.canUndo),
-      run: (s) => s.host?.undo?.(),
-    },
-    {
-      id: 'redo',
-      category: 'Editing & Patches',
-      label: 'Redo timeline edit',
-      description: 'Re-apply the most recently undone timeline change',
-      shortcuts: [['Ctrl', 'Shift', 'Z'], ['Ctrl', 'Y']],
-      action: 'redo',
-      keywords: 'redo restore history forward',
-      isEnabled: () => Boolean(studio?.host?.history?.canRedo),
-      run: (s) => s.host?.redo?.(),
-    },
 
     // 4. Project & View
     {
@@ -2349,38 +2435,12 @@ export function buildStudioCommands(studio) {
     {
       id: 'open-history',
       category: 'Project & View',
-      label: 'Open Timeline History',
-      description: 'Inspect and jump to earlier or later undo history states',
+      label: 'Open Undo History',
+      description: 'Inspect and jump to earlier or later timeline undo history states',
       shortcuts: [],
-      keywords: 'history undo redo states versions',
+      keywords: 'undo history timeline redo states versions',
       isEnabled: () => Boolean(studio?.host),
       run: (s) => s.openHistory?.(),
-    },
-    {
-      id: 'open-project-library',
-      category: 'Project & View',
-      label: 'Open Project Library',
-      description: 'Switch, organize, or create Studio projects',
-      shortcuts: [['Ctrl', 'K']],
-      action: 'openProjectLibrary',
-      keywords: 'library projects switch open folder',
-      isEnabled: () => Boolean(studio?.host && !studio.host.project && studio.host.editor?.host?.projectAttached !== true),
-      run: (s) => s.openLibrary?.(),
-    },
-    {
-      id: 'search-timeline',
-      category: 'Project & View',
-      label: 'Search timeline clips & markers / Edit Index',
-      description: 'Open and focus the Edit Index search box',
-      shortcuts: [['Ctrl', 'F']],
-      action: 'searchTimeline',
-      keywords: 'search find edit index clips markers filter',
-      isEnabled: () => Boolean(studio?.host?.editor?.timelineIndex),
-      run: (s) => {
-        ensureViewerActive(s);
-        if (s.layout?.minimized) s.setTimelineMinimized?.(false);
-        s.host?.editor?.timelineIndex?.focusSearch?.({ openDrawer: true });
-      },
     },
     {
       id: 'download-diagnostics',
@@ -2392,34 +2452,22 @@ export function buildStudioCommands(studio) {
       isEnabled: () => Boolean(studio?.downloadDiagnostics),
       run: (s) => s.downloadDiagnostics?.(),
     },
-    {
-      id: 'toggle-shortcuts',
-      category: 'Project & View',
-      label: 'Open or close keyboard shortcuts & command palette',
-      description: 'Search commands, configure shortcut mode, or download diagnostics',
-      shortcuts: [['?']],
-      alwaysShortcuts: [['Ctrl', '/']],
-      characterKey: true,
-      action: 'help',
-      keywords: 'shortcuts help commands palette hotkeys ? ctrl/',
-      isEnabled: () => Boolean(studio),
-      run: (s) => s.toggleShortcutsDialog?.(),
-    },
-    {
-      id: 'close-studio',
-      category: 'Project & View',
-      label: 'Clear multi-selection / Close Studio',
-      description: 'Clear multi-selection, dismiss active overlay, or return to the ComfyUI workflow graph',
-      shortcuts: [['Esc']],
-      action: 'closeStudio',
-      keywords: 'close exit leave studio back graph clear multi-selection deselect dismiss',
-      isEnabled: () => Boolean(studio && !studio.root?.hidden),
-      run: (s) => {
-        if ((s?.host?.editor?.selectedIds?.size ?? 0) > 1) s.host.editor.clearSelection?.();
-        else s.close?.();
-      },
-    },
   ];
+
+  // Preserve canonical 4-category ordering with keymap-backed commands first in each category.
+  const combined = [];
+  for (const cat of SHORTCUT_CATEGORIES) {
+    for (const cmd of keymapCommands) {
+      if (cmd.category === cat) combined.push(cmd);
+    }
+    for (const cmd of paletteOnlyCommands) {
+      if (cmd.category === cat) combined.push(cmd);
+    }
+  }
+  for (const cmd of keymapCommands) {
+    if (!SHORTCUT_CATEGORIES.includes(cmd.category)) combined.push(cmd);
+  }
+  return combined;
 }
 
 export function buildTakeCompareCommands() {
