@@ -355,29 +355,96 @@ export function followingIndex(state, index, durationOrIndex = null) {
   if (after < 0) return null;
   return targetStart + dur(box, index) === boxes[after].start ? after : null;
 }
+function findVisibleSpanClip(spans, frame) {
+  let lo = 0, hi = spans.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const s = spans[mid];
+    if (frame < s.start) hi = mid - 1;
+    else if (frame >= s.end) lo = mid + 1;
+    else return s.id ?? null;
+  }
+  return null;
+}
 export function visibleClipAt(state, frame, durationOrIndex = null) {
   if (!Number.isFinite(frame) || frame < 0) return null;
-  const allSpans = durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placements
+  const isIdx = durationOrIndex !== null && typeof durationOrIndex === 'object';
+  if (isIdx && Array.isArray(durationOrIndex.visibleSpans)) {
+    return findVisibleSpanClip(durationOrIndex.visibleSpans, frame);
+  }
+  const allSpans = isIdx && durationOrIndex.placements
     ? durationOrIndex.placements
     : placements(state, typeof durationOrIndex === 'function' ? durationOrIndex : length);
-  const disabledIds = new Set((state?.boxes ?? []).filter(b => b?.disabled === true).map(b => b.id));
-  const priority = new Map((state?.tracks ?? [{id: 'legacy'}]).map((t, i) => [t.id, i]));
-  const active = allSpans.filter(p => !disabledIds.has(p.id) && p.start <= frame && frame < p.end);
-  if (!active.length) return null;
-  if (active.length > 1) active.sort((a, b) => (priority.get(a.track) ?? -1) - (priority.get(b.track) ?? -1));
-  let top = active.at(-1);
-  const switches = state?.overlap_switches ?? [];
-  if (top && switches.length) {
-    const activeById = new Map(active.map(p => [p.id, p]));
-    for (const sw of switches) {
-      if (!sw) continue;
-      if ((top.id === sw.from || top.id === sw.to) && activeById.has(sw.from) && activeById.has(sw.to)) {
-        top = activeById.get(frame < sw.at ? sw.from : sw.to);
-        break;
+  let disabledIds;
+  if (isIdx && 'disabledIds' in durationOrIndex) {
+    disabledIds = durationOrIndex.disabledIds;
+  } else {
+    disabledIds = null;
+    const boxes = state?.boxes;
+    if (Array.isArray(boxes)) {
+      for (let i = 0; i < boxes.length; i++) {
+        if (boxes[i]?.disabled === true) {
+          if (!disabledIds) disabledIds = new Set();
+          disabledIds.add(boxes[i].id);
+        }
+      }
+    }
+    if (isIdx) durationOrIndex.disabledIds = disabledIds;
+  }
+  let priority;
+  if (isIdx && durationOrIndex.priority) {
+    priority = durationOrIndex.priority;
+  } else {
+    priority = new Map();
+    const trackList = state?.tracks;
+    if (trackList) {
+      for (let i = 0; i < trackList.length; i++) priority.set(trackList[i].id, i);
+    } else {
+      priority.set('legacy', 0);
+    }
+    if (isIdx) durationOrIndex.priority = priority;
+  }
+  const switches = state?.overlap_switches;
+  const hasSwitches = Array.isArray(switches) && switches.length > 0;
+  let top = null;
+  let topPrio = -Infinity;
+  let active = null;
+  for (let i = 0; i < allSpans.length; i++) {
+    const p = allSpans[i];
+    if (p.start <= frame && frame < p.end && (!disabledIds || !disabledIds.has(p.id))) {
+      const prio = priority.get(p.track) ?? -1;
+      if (top === null || prio >= topPrio) {
+        top = p;
+        topPrio = prio;
+      }
+      if (hasSwitches) {
+        if (!active) active = [];
+        active.push(p);
       }
     }
   }
-  return top?.id ?? null;
+  if (!top) return null;
+  if (hasSwitches && active.length > 1) {
+    for (let s = 0; s < switches.length; s++) {
+      const sw = switches[s];
+      if (!sw) continue;
+      if (top.id === sw.from || top.id === sw.to) {
+        let fromSpan = null;
+        let toSpan = null;
+        for (let k = 0; k < active.length; k++) {
+          const p = active[k];
+          if (fromSpan === null && p.id === sw.from) fromSpan = p;
+          if (toSpan === null && p.id === sw.to) toSpan = p;
+          if (fromSpan !== null && toSpan !== null) break;
+        }
+        if (fromSpan !== null && toSpan !== null) {
+          top = frame < sw.at ? fromSpan : toSpan;
+          break;
+        }
+      }
+    }
+  }
+  return top.id ?? null;
 }
 export function isBridgeOccluded(state, boxId, durationOrIndex = null) {
   const idx = typeof durationOrIndex === 'function'
@@ -647,6 +714,7 @@ export function validate(state, duration = length) {
   const identity = id => { if (typeof id !== 'string' || !id || ids.has(id)) fail('IDs must be nonempty and unique'); ids.add(id); };
   for (const track of list(state.tracks)) {
     if (!track || !TYPES.includes(track.type) || typeof track.name !== 'string') fail('invalid track');
+    if ('locked' in track && typeof track.locked !== 'boolean') fail('track locked must be a boolean');
     identity(track.id); tracks.set(track.id, track.type);
   }
   const type = (id, wanted) => { if (tracks.get(id) !== wanted) fail(`unknown or wrong-type ${wanted} track ${id}`); };
@@ -716,7 +784,41 @@ export function addTrack(state, type) {
 export function trackContents(state, id) {
   return {clips:state.boxes.filter(b=>b.track===id).length,audio:(state.audio_clips??[]).filter(c=>c.track===id).length,text:(state.text_lanes??[]).filter(t=>t.track===id).length};
 }
+export function findTrack(state, id) {
+  if (!state || !Array.isArray(state.tracks) || !id) return null;
+  return state.tracks.find((t) => t && t.id === id) ?? null;
+}
+export function isTrackLocked(state, id) {
+  return findTrack(state, id)?.locked === true;
+}
+export function setTrackLocked(state, id, locked) {
+  const track = findTrack(state, id);
+  if (!track) fail(`unknown track ${id}`);
+  if (typeof locked !== 'boolean') fail('track locked must be a boolean');
+  if (locked) track.locked = true;
+  else delete track.locked;
+  return track.locked === true;
+}
+export function trackForBox(state, boxOrId) {
+  const box = typeof boxOrId === 'string' ? state?.boxes?.find((b) => b?.id === boxOrId) : boxOrId;
+  return box?.track ? findTrack(state, box.track) : null;
+}
+export function isBoxOnLockedTrack(state, boxOrId) {
+  return trackForBox(state, boxOrId)?.locked === true;
+}
+export function trackForAudioClip(state, clipOrSlot) {
+  const clip = typeof clipOrSlot === 'string' ? state?.audio_clips?.find((c) => c?.slot === clipOrSlot) : clipOrSlot;
+  return clip?.track ? findTrack(state, clip.track) : null;
+}
+export function isAudioClipOnLockedTrack(state, clipOrSlot) {
+  return trackForAudioClip(state, clipOrSlot)?.locked === true;
+}
+export function trackLockedMessage(state, id, fallback = 'This track') {
+  const name = findTrack(state, id)?.name || fallback;
+  return `${name} is locked. Unlock it to edit.`;
+}
 export function removeTrack(state, id) {
+  if (isTrackLocked(state, id)) fail(trackLockedMessage(state, id));
   const gone=new Set(state.boxes.filter(b=>b.track===id).map(b=>b.id));
   state.tracks=state.tracks.filter(t=>t.id!==id); state.boxes=state.boxes.filter(b=>!gone.has(b.id));
   if (state.audio_clips) {

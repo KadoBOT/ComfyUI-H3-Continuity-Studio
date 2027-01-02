@@ -145,10 +145,10 @@ class WizardCatalogTests(unittest.TestCase):
             self.assertTrue(node["when_to_skip"], node["id"])
             self.assertTrue(node["guide_url"].startswith("../"), node["id"])
 
-    def test_84_mcp_tools_exact_parity(self) -> None:
-        self.assertEqual(len(self.mcp_tools), 84)
+    def test_85_mcp_tools_exact_parity(self) -> None:
+        self.assertEqual(len(self.mcp_tools), 85)
         catalog_tools = self.catalog["tools"]
-        self.assertEqual(len(catalog_tools), 84)
+        self.assertEqual(len(catalog_tools), 85)
         self.assertEqual(
             {t["name"] for t in catalog_tools},
             set(self.mcp_tools.keys()),
