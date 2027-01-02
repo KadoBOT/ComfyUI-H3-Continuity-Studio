@@ -150,7 +150,7 @@ test('createVramMeter renders headroom meter, risk badge, ETA, and mitigation ch
   });
   assert.equal(meter.root.hidden, false);
   assert.equal(meter.root.dataset.risk, 'tight');
-  assert.equal(meter.riskBadge.textContent, 'Tight VRAM');
+  assert.equal(meter.riskBadge.textContent, 'Memory tight');
   assert.equal(meter.etaEl.textContent, 'Est. 45s');
   assert.equal(meter.bannerEl.hidden, false);
   assert.equal(formatVramBytes(12 * GIB), '12.0 GiB');
@@ -878,4 +878,279 @@ test('runSingleOrFreshPreflightGate guards batchBusy across async VRAM probe and
     if (prevStorage === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prevStorage;
   }
+});
+
+test('createVramMeter renders plain creative-tool copy with zero CUDA/OOM/Local LLM/vae_streaming jargon', () => {
+  setupDialogDom();
+  const meter = createVramMeter();
+  meter.update({
+    estimate: {
+      ok: true,
+      telemetry_available: true,
+      free_vram_bytes: 9 * GIB,
+      total_vram_bytes: 24 * GIB,
+      estimated_peak_vram_bytes: 12 * GIB,
+      safety_margin_bytes: 6 * GIB,
+      required_vram_bytes: 19.5 * GIB,
+      risk: 'high_risk',
+      risk_reason: 'Render may fail with CUDA OOM because Local LLM is resident and vae_streaming is off',
+      local_llm_resident: true,
+      local_llm_model: 'qwen2.5:14b',
+      estimated_duration_ms: 90000,
+      mitigations: [
+        {id: 'unload_local_llm', label: 'Unload local LLM', reason: 'Release resident Local LLM'},
+        {id: 'enable_vae_chunking', label: 'Set vae_streaming to overlap_add', reason: 'Set vae_streaming to overlap_add to avoid CUDA OOM', actionable: false},
+        {id: 'lower_clip_duration', label: 'Lower clip duration', reason: 'Reduce CUDA OOM risk'},
+      ],
+    },
+  });
+
+  assert.equal(meter.riskBadge.textContent, 'Memory likely full');
+  assert.equal(meter.bannerEl.hidden, false);
+  assert.equal(meter.bannerEl.getAttribute('role'), 'alert');
+  assert.equal(meter.bannerEl.getAttribute('aria-live'), 'assertive');
+
+  const llmBadge = findAll(meter.root, (n) => n.dataset?.role === 'vram-llm-badge')[0];
+  assert.equal(llmBadge.hidden, false);
+  assert.equal(llmBadge.textContent, 'Story model loaded');
+
+  const buttons = findAll(meter.chipsEl, (n) => n.tagName === 'BUTTON');
+  assert.deepEqual(buttons.map((b) => b.textContent), ['Free story model', 'Shorten clips']);
+
+  const allNodes = [meter.root, ...findAll(meter.root, () => true)];
+  const combinedText = [
+    meter.root.textContent,
+    ...allNodes.map((n) => n.title || ''),
+    ...allNodes.map((n) => n.getAttribute?.('aria-label') || ''),
+    ...allNodes.map((n) => n.getAttribute?.('aria-valuetext') || ''),
+  ].join('\n');
+
+  assert.doesNotMatch(combinedText, /\bOOM\b/i);
+  assert.doesNotMatch(combinedText, /\bCUDA\b/i);
+  assert.doesNotMatch(combinedText, /\bLocal\s+LLM\b/i);
+  assert.doesNotMatch(combinedText, /vae_streaming/i);
+});
+
+test('createVramMeter shows inline banner and Retry check button on telemetry failure with loading state and focus preservation', () => {
+  setupDialogDom();
+  let retries = 0;
+  let fallbacks = 0;
+  const fallbackTarget = document.createElement('button');
+  const meter = createVramMeter({
+    onRetry: () => { retries += 1; },
+    onFocusFallback: () => {
+      fallbacks += 1;
+      fallbackTarget.focus();
+    },
+  });
+
+  const failedEstimate = {
+    ok: false,
+    telemetry_available: false,
+    risk: 'unknown',
+    risk_reason: 'GPU VRAM telemetry unavailable',
+    estimate_unknown: true,
+    local_llm_resident: false,
+    estimated_duration_ms: null,
+    mitigations: [],
+  };
+
+  meter.update({estimate: failedEstimate});
+  assert.equal(meter.root.hidden, false);
+  assert.equal(meter.riskBadge.textContent, 'Check unavailable');
+  assert.equal(meter.bannerEl.hidden, false);
+  assert.equal(meter.bannerEl.getAttribute('role'), 'status');
+  assert.doesNotMatch(meter.bannerEl.textContent, /\bOOM\b|\bCUDA\b|\bLocal\s+LLM\b|vae_streaming/i);
+
+  const retryBtn = findAll(meter.chipsEl, (n) => n.dataset?.action === 'retry-vram-check')[0];
+  assert.ok(retryBtn);
+  assert.equal(retryBtn.textContent, 'Retry check');
+  assert.equal(retryBtn.disabled, false);
+
+  // Focus and click Retry check, then transition into loading state
+  retryBtn.focus();
+  assert.equal(document.activeElement, retryBtn);
+  retryBtn.click();
+  assert.equal(retries, 1);
+
+  meter.update({estimate: failedEstimate, loading: true});
+  const loadingRetryBtn = findAll(meter.chipsEl, (n) => n.dataset?.action === 'retry-vram-check')[0];
+  assert.ok(loadingRetryBtn);
+  assert.equal(loadingRetryBtn.textContent, 'Checking...');
+  assert.equal(loadingRetryBtn.disabled, true);
+  assert.equal(document.activeElement, fallbackTarget);
+  assert.equal(fallbacks, 1);
+
+  // Retry still fails -> focus restores cleanly to the re-enabled Retry check button
+  meter.update({estimate: {ok: true, telemetry_available: false, risk: 'unknown'}, loading: false});
+  const nextRetryBtn = findAll(meter.chipsEl, (n) => n.dataset?.action === 'retry-vram-check')[0];
+  assert.ok(nextRetryBtn);
+  assert.equal(nextRetryBtn.textContent, 'Retry check');
+  assert.equal(nextRetryBtn.disabled, false);
+  assert.equal(document.activeElement, nextRetryBtn);
+
+  // Retry succeeds -> transitions to safe, banner hides, focus stays on fallback target
+  nextRetryBtn.click();
+  assert.equal(retries, 2);
+  meter.update({estimate: {ok: true, telemetry_available: false, risk: 'unknown'}, loading: true});
+  meter.update({
+    estimate: {
+      ok: true,
+      telemetry_available: true,
+      free_vram_bytes: 20 * GIB,
+      total_vram_bytes: 24 * GIB,
+      estimated_peak_vram_bytes: 10 * GIB,
+      safety_margin_bytes: 6 * GIB,
+      required_vram_bytes: 16 * GIB,
+      risk: 'safe',
+      mitigations: [],
+    },
+    loading: false,
+  });
+  assert.equal(meter.riskBadge.textContent, 'Ready');
+  assert.equal(meter.bannerEl.hidden, true);
+  assert.equal(findAll(meter.chipsEl, (n) => n.dataset?.action === 'retry-vram-check').length, 0);
+  assert.equal(document.activeElement, fallbackTarget);
+});
+
+test('BatchRenderDialog Retry check invokes refreshVramEstimate({force: true}) and updates meter', async () => {
+  const body = setupDialogDom();
+  const timeline = {
+    boxes: [{id: 'b1', frames: 73, cut: true, prompt: 'Wide shot'}],
+  };
+  const plan = {
+    ok: true,
+    fps: 24,
+    order: ['b1'],
+    box_meta: {
+      b1: {id: 'b1', number: 1, status: 'outdated', frames: 73, reason: 'Prompt edited', deferred: false},
+    },
+    outdated_items: [
+      {key: 'box:b1', kind: 'box', id: 'b1', number: 1, label: 'Clip 1', frames: 73, reason: 'Prompt edited', deferred: false},
+    ],
+    unrendered_count: 0,
+  };
+
+  let calls = 0;
+  const estimateVram = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return {
+        ok: false,
+        telemetry_available: false,
+        risk: 'unknown',
+        risk_reason: 'GPU VRAM telemetry unavailable',
+        estimate_unknown: true,
+        local_llm_resident: false,
+        estimated_duration_ms: null,
+        mitigations: [],
+      };
+    }
+    return {
+      ok: true,
+      telemetry_available: true,
+      free_vram_bytes: 20 * GIB,
+      total_vram_bytes: 24 * GIB,
+      estimated_peak_vram_bytes: 10 * GIB,
+      safety_margin_bytes: 6 * GIB,
+      required_vram_bytes: 16 * GIB,
+      risk: 'safe',
+      estimated_duration_ms: 30000,
+      mitigations: [],
+    };
+  };
+
+  const promise = openBatchRenderDialog({
+    plan,
+    mount: body,
+    timeline,
+    estimateVram,
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  const meterEl = findAll(dialog, (n) => n.dataset?.role === 'vram-meter')[0];
+  const bannerEl = findAll(dialog, (n) => n.dataset?.role === 'vram-warning-banner')[0];
+  const retryBtn = findAll(dialog, (n) => n.dataset?.action === 'retry-vram-check')[0];
+  assert.equal(meterEl.dataset.risk, 'unknown');
+  assert.equal(bannerEl.hidden, false);
+  assert.ok(retryBtn);
+
+  retryBtn.click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  assert.equal(calls, 2);
+  assert.equal(meterEl.dataset.risk, 'safe');
+  assert.equal(bannerEl.hidden, true);
+
+  const cancelBtn = findAll(dialog, (n) => n.textContent === 'Cancel')[0];
+  cancelBtn.click();
+  await promise;
+});
+
+test('ContinuityPreflightDialog Retry check invokes refreshVramEstimate() and updates meter', async () => {
+  const body = setupDialogDom();
+  const timeline = {
+    boxes: [{id: 'b1', frames: 73, cut: true, prompt: 'Wide shot'}],
+  };
+
+  let calls = 0;
+  const estimateVram = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return {
+        ok: true,
+        telemetry_available: false,
+        risk: 'unknown',
+        risk_reason: 'GPU VRAM telemetry unavailable',
+        estimate_unknown: true,
+        local_llm_resident: false,
+        estimated_duration_ms: null,
+        mitigations: [],
+      };
+    }
+    return {
+      ok: true,
+      telemetry_available: true,
+      free_vram_bytes: 20 * GIB,
+      total_vram_bytes: 24 * GIB,
+      estimated_peak_vram_bytes: 10 * GIB,
+      safety_margin_bytes: 6 * GIB,
+      required_vram_bytes: 16 * GIB,
+      risk: 'safe',
+      estimated_duration_ms: 25000,
+      mitigations: [],
+    };
+  };
+
+  const promise = openContinuityPreflightDialog({
+    timeline,
+    steps: [{kind: 'box', id: 'b1', number: 1}],
+    mount: body,
+    estimateVram,
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  const meterEl = findAll(dialog, (n) => n.dataset?.role === 'vram-meter')[0];
+  const bannerEl = findAll(dialog, (n) => n.dataset?.role === 'vram-warning-banner')[0];
+  const retryBtn = findAll(dialog, (n) => n.dataset?.action === 'retry-vram-check')[0];
+  assert.equal(meterEl.dataset.risk, 'unknown');
+  assert.equal(bannerEl.hidden, false);
+  assert.ok(retryBtn);
+
+  retryBtn.click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  assert.equal(calls, 2);
+  assert.equal(meterEl.dataset.risk, 'safe');
+  assert.equal(bannerEl.hidden, true);
+
+  const cancelBtn = findAll(dialog, (n) => n.textContent === 'Cancel')[0];
+  cancelBtn.click();
+  await promise;
 });

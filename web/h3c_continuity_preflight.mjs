@@ -15,7 +15,7 @@ import {
   formatVramBytes,
   lowerClipDurationsInTimeline,
   releaseLocalLlm,
-} from './h3c_vram_meter.mjs?v=dd3436718268';
+} from './h3c_vram_meter.mjs?v=9afc02af5723';
 
 export const STYLE_ID = 'h3c-continuity-preflight-style';
 let preflightDialogSeq = 0;
@@ -2649,26 +2649,24 @@ export function runContinuityPreflight(
     const freeStr = formatVramBytes(vramEstimate.free_vram_bytes);
     const reqStr = formatVramBytes(vramEstimate.required_vram_bytes);
     const llmNote = vramEstimate.local_llm_resident
-      ? ` A local story LLM${vramEstimate.local_llm_model ? ` (${vramEstimate.local_llm_model})` : ''} is currently holding GPU VRAM.`
+      ? ` The story model${vramEstimate.local_llm_model ? ` (${vramEstimate.local_llm_model})` : ''} is currently loaded in GPU memory.`
       : '';
     const defaultMsg = isHigh
-      ? `Estimated render memory (${reqStr} with margin) exceeds available GPU VRAM (${freeStr}).${llmNote}`
-      : `Available GPU VRAM (${freeStr}) is below the recommended safety margin (${reqStr}).${llmNote}`;
+      ? `Estimated render memory (${reqStr} with margin) exceeds available GPU memory (${freeStr}).${llmNote}`
+      : `Available GPU memory (${freeStr}) is close to the limit for this render (${reqStr}).${llmNote}`;
     const suggestionParts = [];
-    if (vramEstimate.local_llm_resident) suggestionParts.push('unload the local LLM');
-    if (!vramEstimate.vae_chunking) suggestionParts.push('enable VAE chunking');
-    suggestionParts.push('lower clip duration');
+    if (vramEstimate.local_llm_resident) suggestionParts.push('free the story model');
+    if (!vramEstimate.vae_chunking) suggestionParts.push('enable tiled video decode');
+    suggestionParts.push('shorten clips');
     push({
       id: 'vram_headroom:gpu',
       kind: 'vram_headroom',
       severity: 'warning',
       box_id: 'gpu',
       box_number: null,
-      title: isHigh ? 'High CUDA OOM risk before render' : 'Tight GPU VRAM headroom',
-      message: (typeof vramEstimate.risk_reason === 'string' && vramEstimate.risk_reason.trim())
-        ? `${vramEstimate.risk_reason.trim().replace(/\.+$/, '')}.${llmNote}`
-        : defaultMsg,
-      suggestion: `Apply a mitigation chip (${suggestionParts.join(', ')}) or continue with Queue Render Anyway.`,
+      title: isHigh ? 'GPU memory likely full' : 'GPU memory tight',
+      message: defaultMsg,
+      suggestion: `Use an action above (${suggestionParts.join(', ')}) or continue with Queue Render Anyway.`,
       auto_fixable: false,
       fix_action: null,
       fix_target: null,
@@ -3133,6 +3131,7 @@ export function createContinuityPreflightPanel({
   onQueueAnyway = null,
   onToggleIncludeUpstream = null,
   onVramMitigate = null,
+  onVramRetry = null,
   onVramFocusFallback = null,
   showVramMeter = true,
   autoFixLabel = 'Auto-Fix Safe Continuity Gaps',
@@ -3161,6 +3160,9 @@ export function createContinuityPreflightPanel({
         compact: true,
         onMitigate: (mitigationId, meta) => {
           onVramMitigate?.(mitigationId, meta);
+        },
+        onRetry: () => {
+          onVramRetry?.();
         },
         onFocusFallback: () => {
           onVramFocusFallback?.();
@@ -3267,7 +3269,7 @@ export function createContinuityPreflightPanel({
     } else if (warnings.length === 0 && hasVramUi) {
       titleEl.textContent = 'Continuity Preflight · Ready to render';
       countPill.className = vramEstimate?.risk === 'safe' ? 'h3ccp-pill h3ccp-pill-ok' : 'h3ccp-pill';
-      countPill.textContent = vramLoading ? 'Checking VRAM…' : (vramEstimate?.risk === 'safe' ? 'VRAM OK' : 'VRAM unknown');
+      countPill.textContent = vramLoading ? 'Checking GPU memory…' : (vramEstimate?.risk === 'safe' ? 'Memory ready' : 'Check unavailable');
     } else {
       titleEl.textContent = 'Continuity Preflight Guard';
       countPill.className = summary.error_count > 0 ? 'h3ccp-pill h3ccp-pill-error' : 'h3ccp-pill';
@@ -3490,6 +3492,9 @@ export function openContinuityPreflightDialog({
     onVramMitigate: (mitigationId) => {
       void handleVramMitigate(mitigationId);
     },
+    onVramRetry: () => {
+      void refreshVramEstimate();
+    },
     onVramFocusFallback: () => {
       const target = (!renderBtn.hidden && !renderBtn.disabled)
         ? renderBtn
@@ -3598,10 +3603,10 @@ export function openContinuityPreflightDialog({
         if (res && typeof res === 'object' && res.ok === false) {
           vramMitigationError = (typeof res.error === 'string' && res.error)
             ? res.error
-            : 'Could not unload local LLM.';
+            : 'Could not free the story model.';
           announcer.announce(vramMitigationError, {politeness: 'assertive', dedupe: false});
         } else {
-          announcer.announce('Local LLM unloaded. Re-checking GPU VRAM.', {politeness: 'polite', dedupe: false});
+          announcer.announce('Story model freed. Re-checking GPU memory.', {politeness: 'polite', dedupe: false});
         }
       } else if (mitigationId === 'lower_clip_duration') {
         if (effectiveCanMutate && activeTimeline) {
