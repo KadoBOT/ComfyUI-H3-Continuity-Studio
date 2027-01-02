@@ -424,7 +424,8 @@ test('TimelineEditor shared track-lock guard blocks Clip Inspector, playhead com
   assert.equal(editor.state.boxes[0].color, undefined);
   assert.equal(editor.toggleSelectedClipsDisabled(), false);
   assert.equal(await editor.pasteAttributes({ groups: ['seed'], skipDialog: true }), false);
-  assert.equal(await editor.extendClip(0, { direction: 'tail', deltaFrames: 34 }), null);
+  await assert.rejects(() => editor.extendClip(0, { direction: 'tail', deltaFrames: 34 }), /Video 1 is locked/i);
+  assert.equal(editor.openExtendDialog(0, { direction: 'tail' }), null);
 
   // Mixed selection (locked b1 + unlocked b3): mutates only unlocked b3 and reports warning notice
   editor.selectedIds = new Set(['b1', 'b3']);
