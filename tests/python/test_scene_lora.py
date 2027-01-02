@@ -1354,6 +1354,79 @@ class SceneMemoryLoRATests(unittest.TestCase):
         self.assertTrue(torch.equal(loaded_v2.layers["blocks.24.attn.qkv_proj"][1], torch.full((24, 4), 2.0)))
         self.assertEqual(loaded_v2.metadata.get("tag"), "v2")
 
+    def test_from_comfy_state_dict_supports_peft_prefixes_attn_mlp_and_enforces_single_rank(self):
+        from h3_continuity import lora_keys
+
+        torch.manual_seed(91)
+        d_qkv, u_qkv = torch.randn(4, 16), torch.randn(48, 4)
+        d_fc1, u_fc1 = torch.randn(4, 16), torch.randn(32, 4)
+        d_fc2, u_fc2 = torch.randn(4, 32), torch.randn(16, 4)
+
+        peft_sd = {
+            "base_model.model.blocks.24.attn.qkv_proj.lora_A.weight": d_qkv,
+            "base_model.model.blocks.24.attn.qkv_proj.lora_B.weight": u_qkv,
+            "transformer.blocks.24.mlp.fc1.lora_A": d_fc1,
+            "transformer.blocks.24.mlp.fc1.lora_B": u_fc1,
+            "unet.blocks.24.mlp.fc2_lora.down.weight": d_fc2,
+            "unet.blocks.24.mlp.fc2_lora.up.weight": u_fc2,
+            "blocks.24.mlp.fc2.alpha": torch.tensor(8.0),
+        }
+        adapter = scene_lora.SceneLoRAAdapter.from_comfy_state_dict(peft_sd)
+        self.assertEqual(adapter.rank, 4)
+        self.assertAlmostEqual(adapter.alpha, 8.0, places=6)
+        self.assertEqual(
+            set(adapter.layers.keys()),
+            {"blocks.24.attn.qkv_proj", "blocks.24.mlp.fc1", "blocks.24.mlp.fc2"},
+        )
+        self.assertTrue(torch.equal(adapter.layers["blocks.24.attn.qkv_proj"][0], d_qkv))
+        self.assertTrue(torch.equal(adapter.layers["blocks.24.mlp.fc1"][1], u_fc1))
+
+        # Shared parser allows heterogeneous ranks across layers, while SceneLoRAAdapter enforces single rank
+        hetero_sd = {
+            "blocks.24.attn.qkv_proj.lora_A.weight": torch.randn(4, 16),
+            "blocks.24.attn.qkv_proj.lora_B.weight": torch.randn(48, 4),
+            "blocks.24.mlp.fc1.lora_A.weight": torch.randn(8, 16),
+            "blocks.24.mlp.fc1.lora_B.weight": torch.randn(32, 8),
+        }
+        parsed = lora_keys.parse_lora_state_dict(hetero_sd)
+        self.assertEqual(parsed.layers["blocks.24.attn.qkv_proj"].rank, 4)
+        self.assertEqual(parsed.layers["blocks.24.mlp.fc1"].rank, 8)
+        with self.assertRaises(ValueError):
+            scene_lora.SceneLoRAAdapter.from_comfy_state_dict(hetero_sd)
+
+    def test_from_comfy_state_dict_alpha_precedence_chain(self):
+        torch.manual_seed(93)
+        base_sd = {
+            "diffusion_model.blocks.24.attn.qkv_proj.lora_down.weight": torch.randn(4, 16),
+            "diffusion_model.blocks.24.attn.qkv_proj.lora_up.weight": torch.randn(48, 4),
+        }
+        sd_with_alpha = {
+            **base_sd,
+            "diffusion_model.blocks.24.attn.qkv_proj.alpha": torch.tensor(8.0),
+        }
+
+        # 1. metadata["alpha"] wins over explicit .alpha, default_alpha, and rank
+        a_meta = scene_lora.SceneLoRAAdapter.from_comfy_state_dict(
+            sd_with_alpha, metadata={"alpha": 12.0}, default_alpha=6.0
+        )
+        self.assertAlmostEqual(a_meta.alpha, 12.0, places=6)
+
+        # 2. explicit .alpha wins over default_alpha and rank (even if metadata["alpha"] is None)
+        a_explicit = scene_lora.SceneLoRAAdapter.from_comfy_state_dict(
+            sd_with_alpha, metadata={"alpha": None}, default_alpha=6.0
+        )
+        self.assertAlmostEqual(a_explicit.alpha, 8.0, places=6)
+
+        # 3. default_alpha wins over rank when no metadata["alpha"] or explicit .alpha
+        a_default = scene_lora.SceneLoRAAdapter.from_comfy_state_dict(
+            base_sd, metadata={}, default_alpha=6.0
+        )
+        self.assertAlmostEqual(a_default.alpha, 6.0, places=6)
+
+        # 4. fallback to float(rank) when no metadata["alpha"], explicit .alpha, or default_alpha
+        a_rank = scene_lora.SceneLoRAAdapter.from_comfy_state_dict(base_sd)
+        self.assertAlmostEqual(a_rank.alpha, 4.0, places=6)
+
     def test_switching_base_models_isolates_anchor_files_and_validates_cached_metadata(self):
         patcher_a = make_mock_patcher(num_layers=50, seed=11)
         patcher_b = make_mock_patcher(num_layers=50, seed=77)

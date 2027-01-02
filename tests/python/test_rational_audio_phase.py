@@ -645,10 +645,37 @@ class RationalAudioTickPhaseTest(unittest.TestCase):
         v2, a2, _ = parts[1]
         sv, sa, stats = latents.stitch_scene_latents([(v0, None, 0), (v1, a1, 22), (v2, a2, 22)])
         self.assertIsNotNone(sa)
-        # Audio covers parts[0] (56f) + parts[1] (34f new) = 90f => exactly 150 ticks, 0 crossfades
-        self.assertEqual(sa.shape[-1], timing.cumulative_ticks_for_frames(90))
+        # Total cumulative video frames: 56 + (56-22) + (56-22) = 124f => cumulative_ticks_for_frames(124)
+        self.assertEqual(timing.frames_for_tokens(sv.shape[2]), 124)
+        self.assertEqual(sa.shape[-1], timing.cumulative_ticks_for_frames(124))
+        prefix_ticks = timing.cumulative_ticks_for_frames(56)
+        self.assertEqual(float(sa[..., :prefix_ticks].abs().max()), 0.0)
+        self.assertGreater(float(sa[..., prefix_ticks:].abs().max()), 0.0)
         self.assertEqual(stats["crossfaded_seams"], 0)
         self.assertEqual(stats["exact_seams"], 1)
+        self.assertEqual(stats["silent_frame_spans"], [(0, 56)])
+
+    def test_stitch_scene_latents_pads_middle_and_trailing_audio_none_parts(self):
+        _, v0, a0 = _make_av_latent(56, seed=970)
+        _, v1, _ = _make_av_latent(56, seed=971)
+        _, v2, a2 = _make_av_latent(56, seed=972)
+        _, v3, _ = _make_av_latent(56, seed=973)
+
+        # Middle silent part + trailing silent part: 56 + 34 + 34 + 34 = 158 frames
+        sv, sa, stats = latents.stitch_scene_latents(
+            [(v0, a0, 0), (v1, None, 22), (v2, a2, 22), (v3, None, 22)]
+        )
+        self.assertIsNotNone(sa)
+        self.assertEqual(timing.frames_for_tokens(sv.shape[2]), 158)
+        self.assertEqual(sa.shape[-1], timing.cumulative_ticks_for_frames(158))
+        t0 = timing.cumulative_ticks_for_frames(56)
+        t1 = timing.cumulative_ticks_for_frames(90)
+        t2 = timing.cumulative_ticks_for_frames(124)
+        self.assertGreater(float(sa[..., :t0].abs().max()), 0.0)
+        self.assertEqual(float(sa[..., t0:t1].abs().max()), 0.0)
+        self.assertGreater(float(sa[..., t1:t2].abs().max()), 0.0)
+        self.assertEqual(float(sa[..., t2:].abs().max()), 0.0)
+        self.assertEqual(stats["silent_frame_spans"], [(56, 90), (124, 158)])
 
     def test_clip_edits_preserve_audio_tail_helper(self):
         import json

@@ -32,7 +32,7 @@ from .timing import FPS
 
 AUDIO_MODE_ALIASES = {"preserve_source": "keep_original"}
 PATCH_AUDIO_CROSSFADE_SECONDS = 0.020
-STACK_FORMAT_VERSION = 3
+STACK_FORMAT_VERSION = 4
 
 
 def normalize_audio_mode(mode: str | None) -> str:
@@ -911,6 +911,7 @@ def sources(
                     "kind": patch.get("kind"),
                     "in_frame": patch.get("in_frame"),
                     "out_frame": patch.get("out_frame"),
+                    "exit_mode": patch.get("exit_mode"),
                     "fade_in": patch.get("fade_in", 0),
                     "fade_out": patch.get("fade_out", 0),
                     "audio_mode": normalize_audio_mode(patch.get("audio_mode")),
@@ -1780,14 +1781,56 @@ def _sound(
     return sound
 
 
+def _fast_patch_window(fast_entry: dict | None) -> dict | None:
+    """Return the `patch_window` metadata dict for a single-pass patch entry, or None."""
+    if not isinstance(fast_entry, dict):
+        return None
+    win = fast_entry.get("patch_window")
+    if isinstance(win, dict) and win:
+        return win
+    tl = fast_entry.get("timeline")
+    if isinstance(tl, dict):
+        tl_win = tl.get("patch_window")
+        if isinstance(tl_win, dict) and tl_win:
+            return tl_win
+    return None
+
+
 def _incoming_video_intact(main_entry, clip_id, trim_in, freeze, fast, visual_patches, switch, *, retimed=False):
     """True when clip frame 0 is untouched from a continuing base segment with `context_frames > 0`."""
-    if int(main_entry.get("context_frames") or 0) <= 0:
+    base_ctx = int(main_entry.get("context_frames") or 0)
+    if base_ctx <= 0:
         return False
-    if trim_in != 0 or freeze is not None or fast is not None or retimed:
+    if trim_in != 0 or freeze is not None or retimed:
         return False
     if _patch_origin_frame(main_entry) != 0:
         return False
+    if fast is not None:
+        fast_patch, _, fast_entry = fast
+        win = _fast_patch_window(fast_entry)
+        patch_snapped_start = fast_patch.get("snapped_start")
+        if patch_snapped_start is not None and int(patch_snapped_start) <= 0:
+            return False
+        win_edit_start_l = None
+        win_snapped_start = None
+        if isinstance(win, dict):
+            if win.get("has_prefix_pin") is False:
+                return False
+            win_edit_start_l = win.get("edit_start_l")
+            if win_edit_start_l is not None and int(win_edit_start_l) <= base_ctx:
+                return False
+            win_snapped_start = win.get("snapped_start")
+            if win_snapped_start is not None and int(win_snapped_start) <= 0:
+                return False
+        if win_edit_start_l is None and win_snapped_start is None and patch_snapped_start is None:
+            in_l = base_ctx + int(fast_patch.get("in_frame") or 0)
+            snapped_edit_start_l = (
+                0
+                if in_l < patches.GRID_BASE
+                else ((in_l - patches.GRID_BASE) // patches.GRID_STEP) * patches.GRID_STEP + patches.GRID_BASE
+            )
+            if snapped_edit_start_l <= base_ctx:
+                return False
     if any(_patch_weight(p, 0.0) > 0.0 for p, _, _ in visual_patches):
         return False
     if switch is not None:
@@ -1838,10 +1881,52 @@ def _incoming_audio_intact(
 
 def _video_tail_intact(main_entry, played, trim_end, freeze, fast, visual_patches, switch, *, retimed=False):
     """True when the clip video tail is untrimmed and unedited so outgoing clips keep video overlap lineage."""
-    if freeze is not None or fast is not None or trim_end != played or retimed:
+    if freeze is not None or trim_end != played or retimed:
         return False
     if _patch_origin_frame(main_entry) != 0:
         return False
+    if fast is not None:
+        fast_patch, _, fast_entry = fast
+        if fast_patch.get("exit_mode") == "continue_to_end":
+            return False
+        base_ctx = int(main_entry.get("context_frames") or 0)
+        win = _fast_patch_window(fast_entry)
+        patch_snapped_end = fast_patch.get("snapped_end")
+        if patch_snapped_end is not None and int(patch_snapped_end) >= played:
+            return False
+        win_edit_end_l = None
+        win_snapped_end = None
+        if isinstance(win, dict):
+            if win.get("has_suffix_pin") is False:
+                return False
+            win_edit_end_l = win.get("edit_end_l")
+            if win_edit_end_l is not None and int(win_edit_end_l) >= base_ctx + played:
+                return False
+            win_snapped_end = win.get("snapped_end")
+            if win_snapped_end is not None and int(win_snapped_end) >= played:
+                return False
+        if win_edit_end_l is None and win_snapped_end is None and patch_snapped_end is None:
+            total_l = max(base_ctx + played, int(main_entry.get("frames") or 0))
+            in_l = base_ctx + int(fast_patch.get("in_frame") or 0)
+            out_l = base_ctx + int(fast_patch.get("out_frame") or 0)
+            if in_l < patches.GRID_BASE:
+                edit_start_l = 0
+                has_prefix = False
+            else:
+                edit_start_l = ((in_l - patches.GRID_BASE) // patches.GRID_STEP) * patches.GRID_STEP + patches.GRID_BASE
+                has_prefix = True
+            if (total_l - out_l) < patches.GRID_BASE:
+                snapped_edit_end_l = total_l
+            else:
+                min_edit = (patches.GRID_STEP - patches.GRID_BASE) if has_prefix else patches.GRID_STEP
+                snapped_edit_end_l = max(
+                    edit_start_l + min_edit,
+                    ((out_l + patches.GRID_STEP - 1) // patches.GRID_STEP) * patches.GRID_STEP,
+                )
+                if total_l - snapped_edit_end_l < patches.GRID_BASE:
+                    snapped_edit_end_l = total_l
+            if snapped_edit_end_l >= base_ctx + played:
+                return False
     tail_frame = float(max(0, played - 1))
     if any(_patch_weight(p, tail_frame) > 0.0 for p, _, _ in visual_patches):
         return False

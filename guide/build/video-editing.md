@@ -112,32 +112,33 @@ When a rendered clip needs extra frames at the beginning or end—without splitt
 
 ### Head vs. tail behavior
 
-| Direction | Supported clips | What happens |
+| Direction | Mode & supported clips | What happens |
 | --- | --- | --- |
-| **`+Tail` (Extend end)** | Any rendered H3 clip | Extends the clip forward in place on the H3 frame grid up to the active clip limit (`362f` default, or `991f` with [Context Windows](long-clips.md)). |
-| **`+Head` (Pre-extend)** | Fresh clips (first clip or after a **Cut**) | Synthesizes a reverse-anchored precursor before frame `0` and automatically shifts existing clip-local coordinates (`patches`, `plate_changes`, non-first `previews`, and cross-clip visual `memories`) forward by the generated frames so edits and anchors stay aligned. Continuing (`cut: false`) clips can only reveal existing `trim_in` handles; to add new frames before a continuing clip, extend the preceding clip's tail instead. |
+| **`+Tail` (Extend end)** | `tail_continuation` — any rendered H3 clip | Uncovers any hidden `trim_out` handle first, then builds a forward H3 continuation latent (`build_continuation`) carrying trailing `17k + 5` anchor frames (`22f`/`39f`+) and 40 Hz audio ticks up to the active clip limit (`362f` default, or `991f` with [Context Windows](long-clips.md)). |
+| **`+Head` (Pre-extend)** | `head_precursor` — fresh clips (first clip or after a **Cut**) | Uncovers any hidden `trim_in` handle first, then synthesizes a reverse suffix-pinned precursor before frame `0` on the `17k + 5` grid (using `build_ending` with frozen trailing anchor tokens + lossless latent token stitching, zero VAE re-encode) and automatically shifts existing clip-local coordinates (`patches`, `plate_changes`, non-first `previews`, and cross-clip visual `memories`) forward by `head_frame_shift` (`17 * j` generated frames) so edits and anchors stay aligned. Continuing (`cut: false`) clips can only reveal existing `trim_in` handles; to add new frames before a continuing clip, extend the preceding clip's tail instead. |
 
-Imported clips and freeze-frame clips can reveal trimmed `trim_in` / `trim_out` handles, but cannot generatively extend beyond their source media.
+Imported clips and freeze-frame clips can reveal trimmed `trim_in` / `trim_out` handles (`mode: "handle_reveal"`), but cannot generatively extend beyond their source media.
 
 ### Handle reveal vs. new generation
 
 Studio always consumes hidden `trim_in` (head) or `trim_out` (tail) handles before requesting new GPU frames:
 
 - **Handle reveal only (`mode: "handle_reveal"`):** When the requested delta fits inside the hidden trim handle, the popover shows **Handle reveal only · No GPU render needed** and the confirm button changes to **Reveal Handle** (instant, zero GPU render).
-- **Handle reveal + new generation:** When the request exceeds the hidden handle, Studio uncovers the remaining handle and schedules GPU synthesis only for the extra frames. Click **Extend** to stage the extension (for example, to include it in Batch Render) or **Extend & Render** to apply and queue the render immediately.
+- **Handle reveal + new generation (`tail_continuation` / `head_precursor`):** When the request exceeds the hidden handle, Studio uncovers the remaining handle and schedules GPU synthesis only for the extra frames (persisted under `box.generative_extend` in Timeline JSON). Click **Extend** to stage the extension (for example, to include it in Batch Render) or **Extend & Render** to apply and queue the render immediately.
 
-### Snap modes, presets, context, and audio
+### Snap modes, presets, context, and planner options
 
-Inside the **Generative Extend** popover:
+Inside the **Generative Extend** popover (and via the MCP `extend_clip` and REST `POST /h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend` planner endpoints, which persist resolved fields under Timeline JSON `box.generative_extend`):
 
-- **H3 grid presets & custom frames:** Pick **`+17f`** (`0.7s`), **`+34f`** (`1.4s`), **`+51f`** (`2.1s`), or **`+68f`** (`2.8s`), or type any positive integer into **Frames to add**.
-- **Snap mode:**
-  - **H3 Grid (17f steps)** (`grid`, default): Rounds the extended length onto MiniMax H3's `17k+5` (fresh) or `17k` (continuing) frame grid with no extra trim.
+- **H3 grid presets & custom frames (`delta_frames`):** Pick **`+17f`** (`0.7s`), **`+34f`** (`1.4s`), **`+51f`** (`2.1s`), or **`+68f`** (`2.8s`), or type any positive integer into **Frames to add** (persisted as `requested_delta_frames` and `generated_new_frames` in `box.generative_extend`).
+- **Snap mode (`snap_mode`):**
+  - **H3 Grid (17f steps)** (`grid`, default): Rounds the extended length onto MiniMax H3's `17k + 5` (fresh) or `17k` (continuing) frame grid with no extra trim.
   - **Exact frame count** (`exact`): Generates the smallest enclosing 17-frame grid step and applies a non-destructive `trim_in` (head) or `trim_out` (tail) so the visible clip matches your exact requested frame count.
-- **Anchor context & prompt:** Reuses the timeline's H3 context window (default `39f` on the `17k+5` grid, clamping automatically to available latent frames and clip length limits). Optionally add **Extend prompt guidance** to steer motion in the newly generated frames.
-- **Audio:** Toggle **Carry audio** and choose **Audio continuation**—**Freeze (anchor existing audio)** or **Guide (soft continuation)**—to control how soundtrack latents carry across the extended boundary.
+- **Anchor context, prompt & seed:** Reuses the timeline's H3 `context_frames` on the `17k + 5` grid (default `39f`, clamping automatically to available latent frames and clip length limits, and resolving to `anchor_context_frames` in `box.generative_extend`). Optionally set **`extend_prompt`** (**Extend prompt guidance**; persisted as `box.generative_extend.prompt`) to steer motion in the newly generated frames (defaults to the clip's prompt when blank). API/MCP/JSON specs also accept **`seed`** (`uint64`) to pin the extension sampling seed independently of the base take.
+- **Audio (`carry_audio`, `audio_continuation`, `audio_feather`, `halo_ticks`):** Toggle **Carry audio** (`carry_audio`) and choose **`audio_continuation`**—**Freeze (anchor existing audio)** (`freeze`) or **Guide (soft continuation)** (`guide`)—to control how 40 Hz soundtrack latents carry across the extended boundary. API/MCP/JSON specs also accept **`audio_feather`** (`0`–`16` ticks of 25 ms tail feathering in `freeze` mode) and **`halo_ticks`** (`0`–`128`, default `40` = 1.0 s BigVGAN overlap-discard halo).
+- **Head coordinate shift (`head_frame_shift`):** On `head_precursor` runs, `head_frame_shift` (`17 * j`, equal to `generated_new_frames`) shifts clip-local `patches`, `plate_changes`, non-first `previews`, and cross-clip visual `memories` forward so existing edits remain aligned with the original footage.
 
-### Ripple behavior
+### Ripple behavior (`ripple`)
 
 - **Ripple following clips on track** *(default on in multi-track mode)*: Shifts downstream clips on the same track and timeline markers at or after the extended edge forward by the added visible frames so nothing collides.
 - **Ripple unchecked:** Keeps downstream clips fixed. Tail extend requires enough open gap before the next clip on the track; head extend shifts the clip's `start` earlier into available gap (never before frame `0`). If the extension would overlap an adjacent clip or move past frame `0`, Studio blocks the edit and prompts you to enable ripple or shorten the frame count.
@@ -240,7 +241,7 @@ For pinpoint visual fixes—an object detail, face expression, prop swap, hand a
 1. **Manage guide anchors:** Use **+ Add anchor**, anchor frame chips (`fN`), and **Remove anchor** inside `[In, Out)`. Confirm each anchor's **Guide frame** (or click **Use playhead**).
 2. **Repair each guide frame** using either path:
    - **Fix with AI:** Enter a **Still edit prompt** (persisted per anchor across reloads/undo; falls back to the motion prompt if blank) and click **Fix with AI**. Studio extracts the exact frame via pure PyAV (supporting 24/48/72 fps renders and archived `source_take` clips), pins it as `<Picture 1>`, and queues your connected pixel still generator ([MiniMax H3 Image Still](minimax-h3-image-stills.md) or [your own image workflow](own-image-workflow-stills.md)).
-   - **External retouch:** Click **Download frame** to save the PNG, retouch it externally, and click **Upload still** to attach it to the selected anchor.
+   - **External retouch:** Click **Download frame** to save the PNG, retouch it externally, and click **Upload still** to attach it to the selected anchor (capped at **32 MiB**; larger files return HTTP `413` — see [Still and spatial mask upload limits](../reference/security-and-limits.md#still-and-spatial-mask-upload-limits)).
 3. **Render the motion range:** Describe how the clip should move around the guide frame (or use **AI Assist**), adjust **Settings**, and click **Render patch**. H3 renders using Arm A + `MiniMaxH3AddGuide` anchored at the exact relative index, with single-pass decode and `H3C_ContinuityProtection`.
 
 ## Feathered spatial mask compositing
@@ -252,7 +253,7 @@ Both **Visual AI** (`ai_chunk`) and **Fix frame** (`keyframe_chunk`) patches inc
    - Scrub or step frames (`Space`, `J`/`K`/`L`, `←`/`→`) while the overlay is open to drag/resize boxes into automatic linear keyframes, or click **Hide at fN** for temporary occlusions.
    - Boxes persist on `patch.visual_boxes` (full Undo/Redo) without invalidating rendered takes until you lock pixels or re-render, and are burned onto Vision AI media only—never onto MiniMax H3 pixels.
 2. **1-click "Lock pixels outside Change boxes":** Tick **Lock pixels outside Change boxes** (`patch.lock_to_boxes`, off by default) and set **Feather px** (`0`–`128` px, default `16`). Studio compiles red **Change** boxes (including keyframes and occlusions, ignoring green **Keep** boxes) via `POST /h3c/patches/mask-from-boxes` into an immutable keyframed `patch.spatial_mask`. Unchecking clears `spatial_mask` while keeping your drawn boxes intact. When removing an object with region lock enabled, consider enabling **Allow major motion or lip-sync changes** in **Settings** so `<Video 1>` does not re-draw it.
-3. **Advanced brush mask (optional freehand / PNG):** Expand **Advanced brush mask** to paint on Stage (**Brush**, **Eraser**, **Rectangle**, **Brush px**, **Invert**) or click **Upload mask** for a grayscale PNG. Saving a custom mask turns off `lock_to_boxes` so box edits never overwrite hand-painted masks.
+3. **Advanced brush mask (optional freehand / PNG):** Expand **Advanced brush mask** to paint on Stage (**Brush**, **Eraser**, **Rectangle**, **Brush px**, **Invert**) or click **Upload mask** for a grayscale PNG (capped at **32 MiB**; larger files return HTTP `413` — see [Still and spatial mask upload limits](../reference/security-and-limits.md#still-and-spatial-mask-upload-limits)). Saving a custom mask turns off `lock_to_boxes` so box edits never overwrite hand-painted masks.
 4. **Native 8-bit & 10-bit YUV compositing:** Diffusion still runs with H3's binary temporal recipe (zero extra ControlNet checkpoints). Studio blends in native 4:2:0 YUV (`yuv420p` SDR / `yuv420p10le` HDR), multiplying spatial alpha by temporal fade weight so pixels outside the mask stay bit-identical.
 5. **Flattening:** Clips with an active spatial mask automatically use **GPU Flatten** (**Flatten clip**) so the composited frames receive a unified latent encode before downstream continuing clips carry from them.
 
