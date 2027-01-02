@@ -1711,6 +1711,7 @@ export class JoinRepairAssistant {
     this.editor = editor;
     this.onApplied = onApplied;
     this.open = false;
+    this.forceOpen = false;
     this.boxId = null;
     this.feedback = null;
     this.draftingBridge = false;
@@ -1759,8 +1760,14 @@ export class JoinRepairAssistant {
     return diagnoseClipJoin(editor.state, statusBox, prevStatusBox, boxIndex);
   }
 
-  setOpen(nextOpen) {
+  setOpen(nextOpen, {force = false} = {}) {
+    const currentBoxId = this.editor?.box?.()?.id ?? null;
+    if (currentBoxId !== this.boxId) {
+      this.boxId = currentBoxId;
+      if (this.feedback && this.feedback.boxId !== this.boxId) this.feedback = null;
+    }
     this.open = Boolean(nextOpen);
+    this.forceOpen = this.open ? Boolean(force) : false;
     this.render();
   }
 
@@ -1813,12 +1820,15 @@ export class JoinRepairAssistant {
     const box = this.editor?.box?.();
     if (box?.id !== this.boxId) {
       this.boxId = box?.id ?? null;
+      this.forceOpen = false;
       if (this.feedback && this.feedback.boxId !== this.boxId) this.feedback = null;
     }
 
     const diagnosis = precomputedDiagnosis !== undefined ? precomputedDiagnosis : this.currentDiagnosis();
     const hasFeedbackForBox = Boolean(this.feedback && this.feedback.boxId === this.boxId);
-    const shouldShow = this.open && Boolean(diagnosis && (diagnosis.hasDisconnection || hasFeedbackForBox));
+    const shouldShow = this.open && Boolean(
+      diagnosis && (diagnosis.hasDisconnection || hasFeedbackForBox || (this.forceOpen && diagnosis.applicable)),
+    );
     this.root.hidden = !shouldShow;
     if (!shouldShow || !diagnosis) return diagnosis;
 

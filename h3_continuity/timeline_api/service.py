@@ -409,6 +409,34 @@ class TimelineAPI:
         if self.planner: result["invalidation"] = self.planner.invalidation(current, updated)
         return result
 
+    def _rendered_extend_done(self, project, box_id):
+        if not isinstance(box_id, str) or not box_id:
+            return None
+        if self.planner is not None:
+            try:
+                st = self.planner.native_status(_native_body(project))
+            except APIError:
+                st = None
+            if isinstance(st, dict):
+                for item in st.get("boxes") or ():
+                    if isinstance(item, dict) and item.get("id") == box_id:
+                        ge_done = item.get("generative_extend_done")
+                        if isinstance(ge_done, str) and ge_done:
+                            return ge_done
+                        return None
+                return None
+        seq = project.get("sequence")
+        if not isinstance(seq, str) or not seq:
+            return None
+        try:
+            from .. import nodes, store
+            folder = os.path.abspath(store.sequence_dir(nodes.sequences_root(), seq))
+            with nodes.sequence_read_lock(folder):
+                manifest = store.load_manifest(folder)
+        except Exception:
+            return None
+        return store.rendered_extend_done_map(manifest, box_ids=(box_id,)).get(box_id)
+
     def extend_clip(self, project_id, body):
         from . import operations
 
@@ -424,10 +452,19 @@ class TimelineAPI:
             for key in ("name", "timeline", "settings", "assets", "consumer", "semantic_boxes")
             if key in current
         }
+        boxes = (doc.get("timeline") or {}).get("boxes") or []
+        req_box_id = body.get("box_id")
+        req_box_index = body.get("box_index", body.get("index"))
+        resolved_box_id = None
+        if isinstance(req_box_id, str) and req_box_id.strip():
+            resolved_box_id = req_box_id
+        elif type(req_box_index) is int and 0 <= req_box_index < len(boxes) and isinstance(boxes[req_box_index], dict):
+            resolved_box_id = boxes[req_box_index].get("id")
+        rendered_done = self._rendered_extend_done(current, resolved_box_id)
         plan = operations.extend_clip(
             doc,
-            box_id=body.get("box_id"),
-            box_index=body.get("box_index", body.get("index")),
+            box_id=req_box_id,
+            box_index=req_box_index,
             direction=body.get("direction"),
             delta_frames=body.get("delta_frames"),
             snap_mode=body.get("snap_mode", "grid"),
@@ -439,6 +476,7 @@ class TimelineAPI:
             halo_ticks=body.get("halo_ticks", 40),
             extend_prompt=body.get("extend_prompt", body.get("prompt") or ""),
             seed=body.get("seed"),
+            rendered_extend_done=rendered_done,
         )
         updated = self.update_project(project_id, {**doc, "expected_revision": expected_revision})
         return {**updated, "extend_plan": plan.to_dict()}

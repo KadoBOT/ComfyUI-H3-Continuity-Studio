@@ -1270,6 +1270,12 @@ class H3C_SaveSegment(io.ComfyNode):
                 audio_latent = stitched["audio"]
                 frames = int(stitched["stitched_frames"])
                 context = int(ge_stitch.get("base_context_frames") or 0)
+                generative_extend.verify_stitched_extend_length(
+                    frames,
+                    context,
+                    ge_stitch.get("target_box_frames"),
+                    direction=str(ge_stitch["direction"]),
+                )
                 carried_audio_flag = bool(ge_stitch.get("base_carried_audio"))
                 audio_pin_rec = copy.deepcopy(ge_stitch.get("base_audio_pin"))
                 carried_from_rec = ge_stitch.get("base_carried_from")
