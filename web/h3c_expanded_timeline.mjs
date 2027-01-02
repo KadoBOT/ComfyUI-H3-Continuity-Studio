@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=eba1d196aa3f';
+import * as model from './h3c_timeline_model.mjs?v=226ea9709179';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=1ba096d97e3f';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=eba1d196aa3f';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=9213527feadf';
+} from './h3c_partial_video.mjs?v=632275402549';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=226ea9709179';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=9aac3219363c';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=4a4a6c17f938';
-import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=2e7ed322f106';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=fd6645173598';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=a7c434db3d51';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=a038fdb84071';
 import {
   addAudioClipKeyframeAtPlayhead,
   applyAudioLaneMixClasses,
@@ -27,36 +27,36 @@ import {
   toggleAudioClipMute,
   toggleAudioClipSolo,
   toggleAudioTrackLock,
-} from './h3c_audio_mix_overlay.mjs?v=16fdcec7fa98';
+} from './h3c_audio_mix_overlay.mjs?v=7e5f44488f6b';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=35067d6f5471';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=bc3f05e0ef21';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=171c1ed2ab49';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=4cbc9f139762';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=0915e6a66499';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=16b364896c84';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=651105c77ff5';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=eba1d196aa3f';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=9b44f15b810d';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=226ea9709179';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=1a2dfdd159ad';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=c8680e3c36d1';
 import {
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,
-} from './h3c_generative_extend.mjs?v=0d498b1d29ba';
+} from './h3c_generative_extend.mjs?v=7af30074be54';
 import {
   formatExtendButtonTooltip,
   formatPendingExtendBadge,
   populateExtendDialog,
-} from './h3c_extend_dialog.mjs?v=183b675896b1';
+} from './h3c_extend_dialog.mjs?v=de9250dcbc6e';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1a2630e754ae';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=57ebc74834cd';
 import { formatTriggerWordsNotice, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
-import { MentionLayer } from './h3c_mentions.mjs?v=a1f3d78c7be8';
+import { MentionLayer } from './h3c_mentions.mjs?v=b3ee8bf82e90';
 import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=cc5c5d8c1570';
 import {
   MEMORY_MODES,
@@ -67,22 +67,22 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=c9b310026022';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=8b5e003d00f6';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=a15f247676a4';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=44db10b500d0';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=8f31a7bcb0b4';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=a8adca7763ce';
-import { placeClip } from './h3c_track_editor.mjs?v=456d438e2200';
+} from './h3c_timeline_interactions.mjs?v=c5a496f2db0c';
+import { placeClip } from './h3c_track_editor.mjs?v=4b3097cd4ccf';
 import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=8718e5038f7e';
+} from './h3c_retime_controls.mjs?v=1cb99618a3dd';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1639,6 +1639,7 @@ const CSS = `
 .h3cet-comp-grip::before, .h3cet-comp-grip::after { content: ""; display: block; width: 10px; height: 2px; border-radius: 1px; background: currentColor; }
 .h3cet-comp-nav { display: inline-flex; align-items: center; gap: 2px; }
 .h3cet-comp-title { font-size: 12px; font-weight: 600; color: var(--h3c-text); padding: 0 4px; white-space: nowrap; }
+.h3cet-comp-color-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--h3c-clip-color); flex-shrink: 0; margin-left: 2px; border: 1px solid rgba(255,255,255,0.35); forced-color-adjust: none; }
 .h3cet-root .h3cet-comp-tool { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 26px; height: 26px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--h3b-muted); font-family: inherit; font-weight: 500; font-size: 11.5px; line-height: 1; cursor: pointer; white-space: nowrap; }
 .h3cet-root .h3cet-comp-tool:hover:not(:disabled) { background: var(--h3b-bg); color: var(--h3c-text-on-accent); }
 .h3cet-root .h3cet-comp-tool:disabled { opacity: 0.36; cursor: default; }
@@ -1784,6 +1785,9 @@ const CSS = `
 /* Inline Pinned Moments & Progressive More Drawer (below hairline divider) */
 .h3cet-moments { display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; background: var(--h3c-bg); border: 1px solid var(--h3b-line); border-radius: 9px; }
 .h3cet-more-box { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--h3b-line); }
+.h3cet-more-box .h3cet-color-menu-block { padding: 0; gap: 6px; }
+.h3cet-more-box .h3cet-color-menu-label { font-size: 11px; font-weight: 600; letter-spacing: 0.01em; text-transform: none; color: var(--h3c-text-muted); }
+.h3cet-more-box .h3cet-color-menu-row { gap: 6px; }
 .h3cet-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .h3cet-pair.is-single { grid-template-columns: 1fr; }
 .h3cet-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -4026,10 +4030,10 @@ export class ExpandedTimeline {
     ];
   }
 
-  _buildColorSwatchBlock(targetIndices, { onApplied = null } = {}) {
+  _buildColorSwatchBlock(targetIndices, { onApplied = null, locked = false, lockTitle = '' } = {}) {
     const editor = this.editor;
     const state = editor.state;
-    const readOnly = Boolean(editor.readOnly?.length);
+    const isLocked = () => Boolean(locked || editor.readOnly?.length || editor.promptDraftsReady?.() === false);
     const validIndices = (Array.isArray(targetIndices) ? targetIndices : [targetIndices])
       .filter((i) => Number.isInteger(i) && i >= 0 && i < (state?.boxes?.length ?? 0));
     const block = el('div', 'h3cet-color-menu-block');
@@ -4050,9 +4054,16 @@ export class ExpandedTimeline {
       else swatch.style['--swatch-color'] = preset.color;
       swatch.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (editor.readOnly?.length || !validIndices.length) return;
-        editor.setClipsColor?.(validIndices, preset.color);
-        onApplied?.();
+        if (isLocked() || !validIndices.length) return;
+        const composerSeqBefore = this._composerRenderSeq ?? 0;
+        const applied = editor.setClipsColor?.(validIndices, preset.color);
+        sync(validIndices);
+        onApplied?.({
+          changed: applied !== false,
+          color: preset.color,
+          action: 'swatch',
+          composerRendered: (this._composerRenderSeq ?? 0) !== composerSeqBefore,
+        });
       });
       swatches.push(swatch);
       row.append(swatch);
@@ -4063,24 +4074,33 @@ export class ExpandedTimeline {
     clearBtn.setAttribute('aria-label', 'Clear clip color');
     clearBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (editor.readOnly?.length || !validIndices.length) return;
-      editor.setClipsColor?.(validIndices, '');
-      onApplied?.();
+      if (isLocked() || !validIndices.length) return;
+      const composerSeqBefore = this._composerRenderSeq ?? 0;
+      const applied = editor.setClipsColor?.(validIndices, '');
+      sync(validIndices);
+      onApplied?.({
+        changed: applied !== false,
+        color: '',
+        action: 'clear',
+        composerRendered: (this._composerRenderSeq ?? 0) !== composerSeqBefore,
+      });
     });
     row.append(clearBtn);
     block.append(row);
 
     const sync = (indices = validIndices) => {
-      const locked = Boolean(editor.readOnly?.length);
+      const disabledNow = isLocked();
       const colors = [...new Set(indices.map((i) => model.clipColor(editor.state?.boxes?.[i])))];
       const activeColor = colors.length === 1 ? colors[0] : '';
       const anyColor = indices.some((i) => Boolean(model.clipColor(editor.state?.boxes?.[i])));
       for (const swatch of swatches) {
         const active = Boolean(activeColor) && swatch.dataset.clipColor?.toUpperCase() === activeColor;
         swatch.setAttribute('aria-pressed', String(active));
-        swatch.disabled = locked || !indices.length;
+        swatch.disabled = disabledNow || !indices.length;
+        if (disabledNow && lockTitle) swatch.title = lockTitle;
       }
-      clearBtn.disabled = locked || !anyColor;
+      clearBtn.disabled = disabledNow || !anyColor;
+      if (disabledNow && lockTitle) clearBtn.title = lockTitle;
     };
     sync(validIndices);
     return { block, swatches, clearBtn, sync };
@@ -5197,20 +5217,9 @@ export class ExpandedTimeline {
             },
             hintKind: 'trim',
             isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0 || tracks.isBoxOnLockedTrack(this.editor?.state, this.editor?.state?.boxes?.find((b) => b.id === boxId)),
-            getMin: () => {
-              const b = this._edgeBounds(boxId);
-              return b.rev ? (b.renderedTotal - b.maxOut) : b.minIn;
-            },
-            getMax: () => {
-              const b = this._edgeBounds(boxId);
-              const lo = b.rev ? (b.renderedTotal - b.maxOut) : b.minIn;
-              const hi = b.rev ? (b.renderedTotal - (b.origIn + 1)) : (b.origOut - 1);
-              return Math.max(lo, hi);
-            },
-            getValue: () => {
-              const b = this._edgeBounds(boxId);
-              return b.rev ? (b.renderedTotal - b.origOut) : b.origIn;
-            },
+            getMin: () => this._edgeBounds(boxId).left.min,
+            getMax: () => this._edgeBounds(boxId).left.max,
+            getValue: () => this._edgeBounds(boxId).left.value,
             step: 1,
             coarseStep: 10,
             formatValue: (v) => `In ${formatFrameTime(v, model.FPS)}`,
@@ -5229,18 +5238,9 @@ export class ExpandedTimeline {
             },
             hintKind: 'trim',
             isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0 || tracks.isBoxOnLockedTrack(this.editor?.state, this.editor?.state?.boxes?.find((b) => b.id === boxId)),
-            getMin: () => {
-              const b = this._edgeBounds(boxId);
-              return b.rev ? (b.renderedTotal - (b.origOut - 1)) : (b.origIn + 1);
-            },
-            getMax: () => {
-              const b = this._edgeBounds(boxId);
-              return b.rev ? (b.renderedTotal - b.minIn) : b.maxOut;
-            },
-            getValue: () => {
-              const b = this._edgeBounds(boxId);
-              return b.rev ? (b.renderedTotal - b.origIn) : b.origOut;
-            },
+            getMin: () => this._edgeBounds(boxId).right.min,
+            getMax: () => this._edgeBounds(boxId).right.max,
+            getValue: () => this._edgeBounds(boxId).right.value,
             step: 1,
             coarseStep: 10,
             formatValue: (v) => `Out ${formatFrameTime(v, model.FPS)}`,
@@ -5962,47 +5962,47 @@ export class ExpandedTimeline {
     const state = editor.state;
     const idx = state.boxes.findIndex((b) => b.id === boxId);
     if (idx < 0) {
-      return { idx: -1, origIn: 0, origOut: 1, origVis: 1, minIn: 0, maxOut: 1, spd: 1, rev: false, resizeMin: 1, resizeMax: model.MAX_FRAMES, trackMaxPlayed: Infinity, fresh: true, ctx: 39, maxF: model.MAX_FRAMES };
+      const empty = model.visualEdgeTrimBounds(state, -1);
+      return {
+        ...empty,
+        idx: -1,
+        renderedTotal: 0,
+        origIn: 0,
+        origOut: 1,
+        origVis: 1,
+        spd: 1,
+        rev: false,
+        resizeMin: 1,
+        resizeMax: model.MAX_FRAMES,
+        fresh: true,
+        ctx: 39,
+        maxF: model.MAX_FRAMES,
+      };
     }
     const box = state.boxes[idx];
-    const renderedTotal = model.renderedFrames(state, idx);
-    const origVis = model.visibleFrames(state, idx);
-    const origIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-    const origOut = Number.isInteger(box.trim_out) ? Math.min(renderedTotal, box.trim_out) : renderedTotal;
-    const spd = box.freeze ? 1 : model.clipSpeed(box);
-    const rev = box.freeze ? false : model.clipReverse(box);
+    const tb = model.visualEdgeTrimBounds(state, idx);
     const fresh = model.isFresh(state, idx);
     const ctx = editor.host?.context?.() ?? 39;
     const maxF = model.maxFrames(state);
-    let minIn = 0;
-    let maxOut = renderedTotal;
-    let trackMaxPlayed = Infinity;
-    if (tracks.enabled(state)) {
-      const spans = tracks.placements(state, (_, i) => model.visibleFrames(state, i));
-      const curStart = box.start;
-      const curEnd = curStart + origVis;
-      let minStart = 0;
-      let maxEnd = Infinity;
-      for (const p of spans) {
-        if (p.id === box.id || p.track !== box.track) continue;
-        if (p.end <= curStart && p.end > minStart) minStart = p.end;
-        if (p.start >= curEnd && p.start < maxEnd) maxEnd = p.start;
-      }
-      const leftHeadroomSrc = Math.floor(Math.max(0, curStart - minStart) * spd);
-      const rightHeadroomSrc = Number.isFinite(maxEnd) ? Math.floor(Math.max(0, maxEnd - curEnd) * spd) : Infinity;
-      if (rev) {
-        maxOut = Math.min(renderedTotal, origOut + leftHeadroomSrc);
-        minIn = Number.isFinite(rightHeadroomSrc) ? Math.max(0, origIn - rightHeadroomSrc) : 0;
-      } else {
-        minIn = Math.max(0, origIn - leftHeadroomSrc);
-        maxOut = Number.isFinite(rightHeadroomSrc) ? Math.min(renderedTotal, origOut + rightHeadroomSrc) : renderedTotal;
-      }
-      if (Number.isFinite(maxEnd)) trackMaxPlayed = Math.max(origVis, maxEnd - curStart);
-    }
     const lim = model.limits(fresh, ctx, maxF);
     const resizeMin = box.exact ? 1 : lim.min;
-    const resizeMax = Number.isFinite(trackMaxPlayed) ? Math.min(lim.max, trackMaxPlayed) : lim.max;
-    return { idx, box, renderedTotal, origIn, origOut, origVis, minIn, maxOut, spd, rev, resizeMin, resizeMax, trackMaxPlayed, fresh, ctx, maxF };
+    const resizeMax = Number.isFinite(tb.trackMaxPlayed) ? Math.min(lim.max, tb.trackMaxPlayed) : lim.max;
+    return {
+      ...tb,
+      idx,
+      box,
+      renderedTotal: tb.rendered,
+      origIn: tb.trimIn,
+      origOut: tb.trimOut,
+      origVis: tb.visible,
+      spd: tb.speed,
+      rev: tb.reverse,
+      resizeMin,
+      resizeMax,
+      fresh,
+      ctx,
+      maxF,
+    };
   }
 
   _nudgeEdge(boxId, mode, targetVal) {
@@ -6015,38 +6015,14 @@ export class ExpandedTimeline {
       editor.host?.showToast?.(tracks.trackLockedMessage(state, b.box.track));
       return;
     }
-    if (mode === 'trim-left') {
-      if (b.rev) {
-        const nextOut = Math.max(b.origIn + 1, Math.min(b.maxOut, b.renderedTotal - Math.round(targetVal)));
-        if (nextOut === b.origOut) return;
-        editor.host?.undoStep?.();
-        model.trimClip(state, b.idx, { trim_out: nextOut });
-        editor.commit();
-        editor.host?.undoStep?.();
-      } else {
-        const nextVal = Math.max(b.minIn, Math.min(b.origOut - 1, Math.round(targetVal)));
-        if (nextVal === b.origIn) return;
-        editor.host?.undoStep?.();
-        model.trimClip(state, b.idx, { trim_in: nextVal });
-        editor.commit();
-        editor.host?.undoStep?.();
-      }
-    } else if (mode === 'trim-right') {
-      if (b.rev) {
-        const nextIn = Math.max(b.minIn, Math.min(b.origOut - 1, b.renderedTotal - Math.round(targetVal)));
-        if (nextIn === b.origIn) return;
-        editor.host?.undoStep?.();
-        model.trimClip(state, b.idx, { trim_in: nextIn });
-        editor.commit();
-        editor.host?.undoStep?.();
-      } else {
-        const nextVal = Math.max(b.origIn + 1, Math.min(b.maxOut, Math.round(targetVal)));
-        if (nextVal === b.origOut) return;
-        editor.host?.undoStep?.();
-        model.trimClip(state, b.idx, { trim_out: nextVal });
-        editor.commit();
-        editor.host?.undoStep?.();
-      }
+    if (mode === 'trim-left' || mode === 'trim-right') {
+      const edge = mode === 'trim-left' ? 'left' : 'right';
+      const mapped = model.visualEdgeValueToTrimArgs(state, b.idx, edge, targetVal);
+      if (!mapped.changed) return;
+      editor.host?.undoStep?.();
+      model.trimClip(state, b.idx, mapped.trimArgs);
+      editor.commit();
+      editor.host?.undoStep?.();
     } else if (mode === 'resize') {
       let nextVal;
       if (b.box.exact) {
@@ -6140,7 +6116,9 @@ export class ExpandedTimeline {
       guideOffsetX: RAIL_WIDTH,
     });
     const overlays = this._createDragOverlays();
-    let nextVal = mode === 'trim-left' ? (rev ? origOut : origIn) : mode === 'trim-right' ? (rev ? origIn : origOut) : origVis;
+    let nextVal = origVis;
+    let pendingTrim = null;
+    let pendingTrimChanged = false;
     let extendPreviewFrames = 0;
     let extendHandleFrames = 0;
     let extendDirection = null;
@@ -6201,18 +6179,13 @@ export class ExpandedTimeline {
             edge: 'start',
           });
           const snappedDelta = snapped.start - clipStart;
-          const srcDelta = spd === 1 ? snappedDelta : Math.round(snappedDelta * spd);
-          const rawOverflow = rev
-            ? ((origOut - srcDelta) - renderedTotal)
-            : (-(origIn + srcDelta));
-          if (rawOverflow > 0) {
+          const mapped = model.visualEdgeDeltaToTrimArgs(state, idx, 'left', snappedDelta);
+          pendingTrim = mapped.trimArgs;
+          pendingTrimChanged = mapped.changed;
+          if (mapped.rawOverflow > 0) {
             const dir = rev ? 'tail' : 'head';
             const elig = canGenerativeExtend(state, idx, dir, { contextFrames: ctx });
-            if (rev) nextVal = maxOut;
-            else nextVal = minIn;
-            const boundVis = rev
-              ? model.retimedFrames(nextVal - origIn, spd)
-              : model.retimedFrames(origOut - nextVal, spd);
+            const boundVis = mapped.visible;
             const deltaVis = origVis - boundVis;
             const newW = Math.max(44, origW - deltaVis * pxPerFrame);
             if (isMultitrack) {
@@ -6225,7 +6198,7 @@ export class ExpandedTimeline {
             if (elig.canGenerate && elig.maxGenerativeFrames >= EXTEND_GRID_STEP) {
               const snappedGen = Math.min(
                 elig.maxGenerativeFrames,
-                EXTEND_GRID_STEP * Math.max(1, Math.round(rawOverflow / EXTEND_GRID_STEP)),
+                EXTEND_GRID_STEP * Math.max(1, Math.round(mapped.rawOverflow / EXTEND_GRID_STEP)),
               );
               const totalVisAfter = boundVis + model.retimedFrames(snappedGen, spd);
               setText(durEl, `${model.seconds(totalVisAfter)} s`);
@@ -6244,17 +6217,8 @@ export class ExpandedTimeline {
             return;
           }
           clearExtendPreview();
-          let newVis;
-          let labelKey;
-          if (rev) {
-            nextVal = Math.max(origIn + 1, Math.min(maxOut, origOut - srcDelta));
-            newVis = model.retimedFrames(nextVal - origIn, spd);
-            labelKey = 'trim_out';
-          } else {
-            nextVal = Math.max(minIn, Math.min(origOut - 1, origIn + srcDelta));
-            newVis = model.retimedFrames(origOut - nextVal, spd);
-            labelKey = 'trim_in';
-          }
+          const newVis = mapped.visible;
+          const labelKey = mapped.field;
           const deltaVis = origVis - newVis;
           const newW = Math.max(44, origW - deltaVis * pxPerFrame);
           if (isMultitrack) {
@@ -6267,7 +6231,7 @@ export class ExpandedTimeline {
           const edgeFrame = clipStart + deltaVis;
           adapter.placeGuide(overlays.guide, snapped.guide !== null ? edgeFrame : null);
           const snapTag = snapped.guideKind ? ` · ${snapped.guideKind}` : '';
-          overlays.showReadout(`${newVis}f · ${labelKey} ${nextVal} · ${model.seconds(newVis)}s${snapTag}`, adapter.frameToX(edgeFrame));
+          overlays.showReadout(`${newVis}f · ${labelKey} ${mapped.value} · ${model.seconds(newVis)}s${snapTag}`, adapter.frameToX(edgeFrame));
         } else if (mode === 'trim-right') {
           const snapped = resolveSnap(state, {
             id: box.id,
@@ -6281,18 +6245,13 @@ export class ExpandedTimeline {
             edge: 'end',
           });
           const snappedDelta = snapped.end - clipEnd;
-          const srcDelta = spd === 1 ? snappedDelta : Math.round(snappedDelta * spd);
-          const rawOverflow = rev
-            ? (-(origIn - srcDelta))
-            : ((origOut + srcDelta) - renderedTotal);
-          if (rawOverflow > 0) {
+          const mapped = model.visualEdgeDeltaToTrimArgs(state, idx, 'right', snappedDelta);
+          pendingTrim = mapped.trimArgs;
+          pendingTrimChanged = mapped.changed;
+          if (mapped.rawOverflow > 0) {
             const dir = rev ? 'head' : 'tail';
             const elig = canGenerativeExtend(state, idx, dir, { contextFrames: ctx });
-            if (rev) nextVal = minIn;
-            else nextVal = maxOut;
-            const boundVis = rev
-              ? model.retimedFrames(origOut - nextVal, spd)
-              : model.retimedFrames(nextVal - origIn, spd);
+            const boundVis = mapped.visible;
             const deltaVis = boundVis - origVis;
             const newW = Math.max(44, origW + deltaVis * pxPerFrame);
             adapter.applyCardGeometry(col, { widthPx: newW });
@@ -6300,7 +6259,7 @@ export class ExpandedTimeline {
             if (elig.canGenerate && elig.maxGenerativeFrames >= EXTEND_GRID_STEP) {
               const snappedGen = Math.min(
                 elig.maxGenerativeFrames,
-                EXTEND_GRID_STEP * Math.max(1, Math.round(rawOverflow / EXTEND_GRID_STEP)),
+                EXTEND_GRID_STEP * Math.max(1, Math.round(mapped.rawOverflow / EXTEND_GRID_STEP)),
               );
               const totalVisAfter = boundVis + model.retimedFrames(snappedGen, spd);
               setText(durEl, `${model.seconds(totalVisAfter)} s`);
@@ -6319,17 +6278,8 @@ export class ExpandedTimeline {
             return;
           }
           clearExtendPreview();
-          let newVis;
-          let labelKey;
-          if (rev) {
-            nextVal = Math.max(minIn, Math.min(origOut - 1, origIn - srcDelta));
-            newVis = model.retimedFrames(origOut - nextVal, spd);
-            labelKey = 'trim_in';
-          } else {
-            nextVal = Math.max(origIn + 1, Math.min(maxOut, origOut + srcDelta));
-            newVis = model.retimedFrames(nextVal - origIn, spd);
-            labelKey = 'trim_out';
-          }
+          const newVis = mapped.visible;
+          const labelKey = mapped.field;
           const deltaVis = newVis - origVis;
           const newW = Math.max(44, origW + deltaVis * pxPerFrame);
           adapter.applyCardGeometry(col, { widthPx: newW });
@@ -6337,7 +6287,7 @@ export class ExpandedTimeline {
           const edgeFrame = clipStart + newVis;
           adapter.placeGuide(overlays.guide, snapped.guide !== null ? edgeFrame : null);
           const snapTag = snapped.guideKind ? ` · ${snapped.guideKind}` : '';
-          overlays.showReadout(`${newVis}f · ${labelKey} ${nextVal} · ${model.seconds(newVis)}s${snapTag}`, adapter.frameToX(edgeFrame));
+          overlays.showReadout(`${newVis}f · ${labelKey} ${mapped.value} · ${model.seconds(newVis)}s${snapTag}`, adapter.frameToX(edgeFrame));
         } else {
           const snapped = resolveSnap(state, {
             id: box.id,
@@ -6383,14 +6333,9 @@ export class ExpandedTimeline {
           return;
         }
         clearExtendPreview();
-        if (mode === 'trim-left' && (rev ? nextVal !== origOut : nextVal !== origIn)) {
+        if ((mode === 'trim-left' || mode === 'trim-right') && pendingTrim && pendingTrimChanged) {
           editor.host?.undoStep?.();
-          model.trimClip(state, idx, rev ? { trim_out: nextVal } : { trim_in: nextVal });
-          editor.commit();
-          editor.host?.undoStep?.();
-        } else if (mode === 'trim-right' && (rev ? nextVal !== origIn : nextVal !== origOut)) {
-          editor.host?.undoStep?.();
-          model.trimClip(state, idx, rev ? { trim_in: nextVal } : { trim_out: nextVal });
+          model.trimClip(state, idx, pendingTrim);
           editor.commit();
           editor.host?.undoStep?.();
         } else if (mode === 'resize' && nextVal !== origVis) {
@@ -8410,6 +8355,7 @@ export class ExpandedTimeline {
 
   _renderComposer({ focusPrimary = false } = {}) {
     if (!this._composerTarget) return;
+    this._composerRenderSeq = (this._composerRenderSeq ?? 0) + 1;
     const editor = this.editor;
     const state = editor.state;
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
@@ -8524,6 +8470,16 @@ export class ExpandedTimeline {
     });
     const titleText = layer ? `Clip ${idx + 1} · ${summary.layerLabel}` : `Clip ${idx + 1}`;
     const titleEl = el('span', 'h3cet-comp-title', titleText);
+    const clipColor = model.clipColor(box);
+    let colorDot = null;
+    if (clipColor) {
+      colorDot = el('span', 'h3cet-comp-color-dot');
+      colorDot.setAttribute('aria-hidden', 'true');
+      colorDot.dataset.clipColor = clipColor;
+      colorDot.dataset.clipColorName = model.clipColorName(clipColor);
+      if (typeof colorDot.style?.setProperty === 'function') colorDot.style.setProperty('--h3c-clip-color', clipColor);
+      else colorDot.style['--h3c-clip-color'] = clipColor;
+    }
     const nextBtn = el('button', 'h3cet-comp-tool');
     nextBtn.type = 'button';
     nextBtn.dataset.action = 'next-clip';
@@ -8538,7 +8494,8 @@ export class ExpandedTimeline {
         this.openClipComposer(idx + 1, null, this._promptNodes.get(state.boxes[idx + 1].id)?.cell);
       }
     });
-    nav.append(prevBtn, titleEl, nextBtn);
+    if (colorDot) nav.append(prevBtn, colorDot, titleEl, nextBtn);
+    else nav.append(prevBtn, titleEl, nextBtn);
     head.append(grip, nav);
 
     if (takes.length > 1) {
@@ -9936,6 +9893,28 @@ export class ExpandedTimeline {
     const editor = this.editor;
     const more = el('div', 'h3cet-more-box');
     more.dataset.moreDrawer = box.id;
+
+    // 0. Color label swatches (single-clip parity with Compact Clip Inspector)
+    const colorField = el('div', 'h3cet-field');
+    colorField.dataset.moreColor = box.id;
+    const trackLocked = tracks.isBoxOnLockedTrack(state, box);
+    const trackLockMsg = trackLocked ? tracks.trackLockedMessage(state, box.track) : '';
+    const colorControls = this._buildColorSwatchBlock([idx], {
+      locked: Boolean(readOnly),
+      lockTitle: trackLockMsg,
+      onApplied: ({ changed = true, color = '', action = '', composerRendered = false } = {}) => {
+        if (changed && !composerRendered) this._renderComposer();
+        const scope = this._composerEl?.querySelector?.(`[data-more-color="${box.id}"]`);
+        if (!scope) return;
+        const swatches = [...(scope.querySelectorAll?.('.h3cet-color-swatch') ?? [])];
+        const target = action === 'swatch' && color
+          ? swatches.find((btn) => btn.dataset?.clipColor === color && !btn.disabled)
+          : swatches.find((btn) => !btn.disabled);
+        target?.focus?.();
+      },
+    });
+    colorField.append(colorControls.block);
+    more.append(colorField);
 
     // 1. 2-column Seed & How it starts
     const topPair = el('div', 'h3cet-pair');

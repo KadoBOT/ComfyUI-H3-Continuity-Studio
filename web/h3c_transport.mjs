@@ -4,7 +4,7 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=16b364896c84';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=ee82cd1c983d';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=c98858f930fd';
 import {
   formatLabelWithShortcut,
   formatShortcutHint,
