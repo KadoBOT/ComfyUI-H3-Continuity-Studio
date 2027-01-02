@@ -522,6 +522,56 @@ export const OPTIONAL_SOCKET_COPY = Object.freeze({
     storyBanner:
       'text_generator is hidden by default on the Timeline node. Configure an External AI service in AI Provider & Settings or reveal text_generator on the node to wire a local ComfyUI Generate Text node.',
   }),
+  images: Object.freeze({
+    socket: 'images',
+    revealLabel: 'Reveal images',
+    revealTooltip: 'Close Studio, expose the hidden images socket on H3C_Timeline, and center the canvas on it',
+    default:
+      'images is hidden by default on the Timeline node. Reveal the socket and connect image references to mention @image1.',
+  }),
+  audios: Object.freeze({
+    socket: 'audios',
+    revealLabel: 'Reveal audio',
+    revealTooltip: 'Close Studio, expose the hidden audios socket on H3C_Timeline, and center the canvas on it',
+    default:
+      'audios is hidden by default on the Timeline node. Reveal the socket and connect standalone audio references to mention @audio1.',
+  }),
+  videos: Object.freeze({
+    socket: 'videos',
+    revealLabel: 'Reveal video',
+    revealTooltip: 'Close Studio, expose the hidden videos socket on H3C_Timeline, and center the canvas on it',
+    default:
+      'videos is hidden by default on the Timeline node. Reveal the socket and connect video references to mention @video1.',
+  }),
+  video_audios: Object.freeze({
+    socket: 'video_audios',
+    revealLabel: 'Reveal video audio',
+    revealTooltip: 'Close Studio, expose the hidden video_audios socket on H3C_Timeline, and center the canvas on it',
+    default:
+      'video_audios is hidden by default on the Timeline node. Reveal the socket and connect paired video audio references to mention @video_audio1.',
+  }),
+  trigger_words: Object.freeze({
+    socket: 'trigger_words',
+    revealLabel: 'Reveal trigger_words',
+    revealTooltip: 'Close Studio, expose the hidden trigger_words socket on H3C_Timeline, and center the canvas on it',
+    default:
+      'trigger_words is hidden by default on the Timeline node. Reveal the socket to wire LoRA trigger words injected at render time.',
+    unwiredHint: '',
+  }),
+  still_recipe: Object.freeze({
+    socket: 'still_recipe',
+    revealLabel: 'Reveal still_recipe',
+    revealTooltip: 'Close Studio, expose the hidden still_recipe socket on H3C_Timeline, and center the canvas on it',
+    default:
+      'still_recipe is hidden by default on the Timeline node. Reveal the socket and connect a still recipe.',
+  }),
+  story: Object.freeze({
+    socket: 'story',
+    revealLabel: 'Reveal story',
+    revealTooltip: 'Close Studio, expose the hidden story socket on H3C_Timeline, and center the canvas on it',
+    default:
+      'story is hidden by default on the Timeline node. Reveal the socket and connect a Story node.',
+  }),
 });
 
 export function formatUnwiredSocketGuidance(socketName, context = 'default') {
@@ -550,6 +600,14 @@ export function missingSocketFromError(error) {
   if (!text) return null;
   if (/\bstill_image\b/.test(text)) return 'still_image';
   if (/\btext_generator\b/.test(text)) return 'text_generator';
+  if (/\btrigger_words\b/.test(text)) return 'trigger_words';
+  if (/\bvideo_audios(?:\.video_audio\d+)?\b/.test(text)) return 'video_audios';
+  if (/\bstill_recipe\b/.test(text)) return 'still_recipe';
+  if (/\bimages\.image\d+\b/.test(text)) return 'images';
+  if (/\baudios\.audio\d+\b/.test(text)) return 'audios';
+  if (/\bvideos\.video\d+\b/.test(text)) return 'videos';
+  const contextualMatch = /\b(images|audios|videos|story)\s+(?:socket\b|is\s+hidden\s+by\s+default\b|on\s+(?:the\s+)?(?:H3C_)?Timeline\b)|\b(?:reveal|missing|connect|wire)\s+(?:the\s+)?(?:hidden\s+)?(images|audios|videos|story)\b(?:\s+socket\b)?|\bsocket\s+(images|audios|videos|story)\b/i.exec(text);
+  if (contextualMatch) return (contextualMatch[1] || contextualMatch[2] || contextualMatch[3]).toLowerCase();
   return null;
 }
 
