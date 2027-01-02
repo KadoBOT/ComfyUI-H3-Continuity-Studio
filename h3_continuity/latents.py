@@ -8,7 +8,8 @@ import comfy.nested_tensor
 
 from .latent_handover import ZeroVaeCarryWindow, offgrid_window_video, snap_zero_vae_carry_window
 from .timing import (AUDIO_TICKS_PER_SECOND, FPS, GRID_STEP, audio_context_window, audio_tail_start,
-                     frames_for_tokens, seam_overlap_ticks, ticks_for_frames, tokens_for_frames)
+                     cumulative_ticks_for_frames, frames_for_tokens, seam_overlap_ticks, ticks_for_frames,
+                     tokens_for_frames)
 
 AUDIO_LATENT_CROSSFADE_TICKS = 4
 AUDIO_LATENT_EXACT_TOLERANCE = 1e-5
@@ -595,9 +596,20 @@ def stitch_scene_latents(
     stitched_audio = None
     prev_frames = 0
     prev_audio_ticks = 0
-    audio_cumulative_frames = 0
+    cumulative_video_frames = 0
+    prev_had_audio = False
+    silent_frame_spans: list[tuple[int, int]] = []
     crossfaded_seams = 0
     exact_seams = 0
+
+    def _record_silent_span(start_f: int, end_f: int) -> None:
+        if end_f <= start_f:
+            return
+        if silent_frame_spans and silent_frame_spans[-1][1] == start_f:
+            silent_frame_spans[-1] = (silent_frame_spans[-1][0], end_f)
+        else:
+            silent_frame_spans.append((start_f, end_f))
+
     for position, (video, audio, context) in enumerate(parts):
         if position and not context:
             raise ValueError(f"segment {position + 1} is a cut, not a continuation; only continuing segments join")
@@ -606,32 +618,96 @@ def stitch_scene_latents(
         cur_frames = frames_for_tokens(video.shape[2])
         tokens = tokens_for_frames(context) if (position and context) else 0
         videos.append(video[:1, :, tokens:])
+        prev_cumulative = cumulative_video_frames
+        new_frames = cur_frames if position == 0 else max(0, cur_frames - context)
+        next_cumulative = prev_cumulative + new_frames
+
         if audio is not None:
+            cur_a = audio[:1]
             if stitched_audio is None:
-                stitched_audio = audio[:1]
-                audio_cumulative_frames = cur_frames
-            else:
+                if prev_cumulative > 0:
+                    prefix_ticks = cumulative_ticks_for_frames(prev_cumulative)
+                    prefix = torch.zeros(
+                        (*cur_a.shape[:-1], prefix_ticks),
+                        device=cur_a.device,
+                        dtype=cur_a.dtype,
+                    )
+                    ov = seam_overlap_ticks(
+                        prev_cumulative,
+                        cur_frames,
+                        context,
+                        prev_stitched_ticks=prefix_ticks,
+                        cur_ticks=int(cur_a.shape[-1]),
+                    )
+                    if ov >= 0:
+                        eff_ov = min(ov, int(cur_a.shape[-1]))
+                        stitched_audio = torch.cat([prefix, cur_a[..., eff_ov:]], dim=-1)
+                    else:
+                        extra = torch.zeros(
+                            (*cur_a.shape[:-1], -ov),
+                            device=cur_a.device,
+                            dtype=cur_a.dtype,
+                        )
+                        stitched_audio = torch.cat([prefix, extra, cur_a], dim=-1)
+                else:
+                    stitched_audio = cur_a
+            elif prev_had_audio:
                 stitched_audio, faded = stitch_audio_latents(
                     stitched_audio,
-                    audio[:1],
+                    cur_a,
                     prev_frames,
                     context,
                     crossfade_ticks=crossfade_ticks,
                     tolerance=tolerance,
                     prev_clip_ticks=prev_audio_ticks,
-                    cumulative_frames=audio_cumulative_frames,
+                    cumulative_frames=prev_cumulative,
                     cur_frames=cur_frames,
                 )
                 if faded:
                     crossfaded_seams += 1
                 else:
                     exact_seams += 1
-                audio_cumulative_frames += max(0, cur_frames - context)
+            else:
+                cur_a = cur_a.to(device=stitched_audio.device, dtype=stitched_audio.dtype)
+                ov = seam_overlap_ticks(
+                    prev_cumulative,
+                    cur_frames,
+                    context,
+                    prev_stitched_ticks=int(stitched_audio.shape[-1]),
+                    cur_ticks=int(cur_a.shape[-1]),
+                )
+                if ov >= 0:
+                    eff_ov = min(ov, int(cur_a.shape[-1]))
+                    stitched_audio = torch.cat([stitched_audio, cur_a[..., eff_ov:]], dim=-1)
+                else:
+                    extra = torch.zeros(
+                        (*stitched_audio.shape[:-1], -ov),
+                        device=stitched_audio.device,
+                        dtype=stitched_audio.dtype,
+                    )
+                    stitched_audio = torch.cat([stitched_audio, extra, cur_a], dim=-1)
             prev_audio_ticks = int(audio.shape[-1])
+            prev_had_audio = True
+        else:
+            _record_silent_span(prev_cumulative, next_cumulative)
+            if stitched_audio is not None:
+                target_ticks = cumulative_ticks_for_frames(next_cumulative)
+                pad_ticks = max(0, target_ticks - int(stitched_audio.shape[-1]))
+                if pad_ticks > 0:
+                    pad = torch.zeros(
+                        (*stitched_audio.shape[:-1], pad_ticks),
+                        device=stitched_audio.device,
+                        dtype=stitched_audio.dtype,
+                    )
+                    stitched_audio = torch.cat([stitched_audio, pad], dim=-1)
+            prev_had_audio = False
+
+        cumulative_video_frames = next_cumulative
         prev_frames = cur_frames
     return torch.cat(videos, dim=2), stitched_audio, {
         "crossfaded_seams": crossfaded_seams,
         "exact_seams": exact_seams,
+        "silent_frame_spans": silent_frame_spans,
     }
 
 

@@ -1,6 +1,7 @@
 """Tests for preserving seam metadata, carried audio prefixes, and overlap assets on stack and CPU-flattened entries."""
 
 import copy
+from dataclasses import asdict
 import json
 import os
 import shutil
@@ -938,7 +939,7 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         self.assertGreaterEqual(float(out_cutaway_jl[:, :join1 + timing.sample_at_frame(4, RATE)].min()), 0.19)
 
     def test_stack_format_version_3_invalidates_v2_cached_stack(self):
-        self.assertEqual(stacks.STACK_FORMAT_VERSION, 3)
+        self.assertGreaterEqual(stacks.STACK_FORMAT_VERSION, 3)
         duck_patch = {"id": "p_duck", "kind": "audio_patch", "in_frame": 4, "out_frame": 20, "audio_mode": "duck", "gain_db": -6.0}
         tl, manifest, _, seg2 = self._two_clip_continuing_setup(clip2_patches=[duck_patch])
         v3_digest = stacks.sources(self.folder, tl, 1, seg2, manifest=manifest)
@@ -946,6 +947,31 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         with mock.patch.object(stacks, "STACK_FORMAT_VERSION", 2):
             v2_digest = stacks.sources(self.folder, tl, 1, seg2, manifest=manifest)
         self.assertNotEqual(v2_digest, v3_digest)
+
+    def test_stack_format_version_4_and_exit_mode_invalidate_cached_stack(self):
+        self.assertEqual(stacks.STACK_FORMAT_VERSION, 4)
+        tl_keep, manifest_keep, _, seg2, _ = self._three_clip_fast_patch_setup(
+            {"kind": "ai_chunk", "in_frame": 17, "out_frame": 34, "exit_mode": "keep_ending", "audio_mode": "keep_original"},
+            f2=51,
+            patch_id="p_v4_keep",
+        )
+        v4_digest = stacks.sources(self.folder, tl_keep, 1, seg2, manifest=manifest_keep)
+        self.assertIsNotNone(v4_digest)
+        with mock.patch.object(stacks, "STACK_FORMAT_VERSION", 3):
+            v3_digest = stacks.sources(self.folder, tl_keep, 1, seg2, manifest=manifest_keep)
+        self.assertNotEqual(v3_digest, v4_digest)
+
+        tl_cont, manifest_cont, _, seg2_c, _ = self._three_clip_fast_patch_setup(
+            {"kind": "ai_chunk", "in_frame": 17, "out_frame": 34, "exit_mode": "continue_to_end", "audio_mode": "keep_original"},
+            f2=51,
+            patch_id="p_v4_keep",
+        )
+        # Reuse the exact same patch file and timestamps so only exit_mode differs in the timeline.
+        manifest_cont["segments"] = manifest_keep["segments"]
+        manifest_cont["patches"] = manifest_keep["patches"]
+        cont_digest = stacks.sources(self.folder, tl_cont, 1, seg2, manifest=manifest_cont)
+        self.assertIsNotNone(cont_digest)
+        self.assertNotEqual(v4_digest, cont_digest)
 
     def test_archived_takes_mismatched_length_and_silent_audio_source_take(self):
         t1 = "2026-12-01T15:00:00"
@@ -1153,6 +1179,343 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         # Video overlap still eligible against seg1, while 40 Hz audio alignment rejects mismatching predecessor.
         self.assertTrue(media.continuation_seam_eligible(seg1, flat_entry))
         self.assertIsNone(media.carried_local_sample(seg1, timing.sample_at_frame(f1, RATE), flat_entry, 0, RATE))
+
+    def _three_clip_fast_patch_setup(
+        self,
+        patch_spec,
+        *,
+        f2=34,
+        trim_in=0,
+        trim_out=None,
+        patch_id="p_fast",
+        include_patch_window=True,
+    ):
+        t1 = "2026-12-01T17:00:00"
+        t2 = "2026-12-01T17:01:00"
+        t3 = "2026-12-01T17:02:00"
+        f1, f3, ctx = 56, 34, 22
+        pin2 = {"start_tick": 2, "ticks": 8}
+        pin3 = {"start_tick": 1, "ticks": 4}
+
+        w1 = torch.full((2, timing.sample_at_frame(f1, RATE)), 0.25, dtype=torch.float32)
+        seg1 = _write_segment(
+            self.folder, "seg_0001", coded(f1, 0, SIZE), w1,
+            created=t1, index=1, box_id="a", context_frames=0, played=f1,
+        )
+        w2 = torch.cat([
+            torch.full((2, timing.sample_at_frame(ctx, RATE)), 0.25, dtype=torch.float32),
+            torch.full((2, timing.sample_at_frame(f2, RATE)), 0.60, dtype=torch.float32),
+        ], dim=1)
+        seg2 = _write_segment(
+            self.folder, "seg_0002", coded(f2, 1, SIZE), w2,
+            created=t2, index=2, box_id="b", context_frames=ctx, played=f2,
+            carried_audio=True, carried_from=t1, audio_pin=pin2, with_overlap=True,
+        )
+        w3 = torch.cat([
+            torch.full((2, timing.sample_at_frame(ctx, RATE)), 0.60, dtype=torch.float32),
+            torch.full((2, timing.sample_at_frame(f3, RATE)), 0.45, dtype=torch.float32),
+        ], dim=1)
+        seg3 = _write_segment(
+            self.folder, "seg_0003", coded(f3, 2, SIZE), w3,
+            created=t3, index=3, box_id="c", context_frames=ctx, played=f3,
+            carried_audio=True, carried_from=t2, audio_pin=pin3, with_overlap=True,
+        )
+        p_entry = _write_segment(
+            self.folder, f"patch@{patch_id}", coded(f2, 2, SIZE),
+            torch.full((2, timing.sample_at_frame(f2, RATE)), 0.15, dtype=torch.float32),
+            created="2026-12-01T17:05:00", index=1, box_id="b", context_frames=0, played=f2,
+        )
+        p_entry["patch"] = patch_id
+        p_entry["base_take"] = t2
+        if include_patch_window:
+            win = patches.compute_window(
+                f2,
+                ctx,
+                int(patch_spec["in_frame"]),
+                int(patch_spec["out_frame"]),
+                patch_spec.get("exit_mode") or "keep_ending",
+            )
+            p_entry["patch_window"] = asdict(win)
+
+        b2_kwargs = {"cut": False, "exact": True, "patches": [dict(patch_spec, id=patch_id)]}
+        if trim_in:
+            b2_kwargs["trim_in"] = trim_in
+        if trim_out is not None:
+            b2_kwargs["trim_out"] = trim_out
+        tl = rules.parse(json.dumps(document(
+            [
+                box("a", f1, "One.", cut=True, exact=True),
+                box("b", f2, "Two.", **b2_kwargs),
+                box("c", f3, "Three.", cut=False, exact=True),
+            ],
+            requires=["clip-edits-1"],
+        )))
+        manifest = {
+            "version": 1,
+            "name": "seq_fast_seams",
+            "segments": [seg1, seg2, seg3],
+            "patches": [p_entry],
+            "takes": [],
+        }
+        store.write_manifest(self.folder, manifest)
+        return tl, manifest, seg1, seg2, seg3
+
+    def test_single_pass_interior_ai_patch_preserves_continuity_and_stream_copy(self):
+        ctx, f1, f2 = 22, 56, 51
+        for kind in ("ai_chunk", "keyframe_chunk"):
+            with self.subTest(kind=kind):
+                patch_id = f"p_int_{kind}"
+                tl, manifest, seg1, seg2, seg3 = self._three_clip_fast_patch_setup(
+                    {"kind": kind, "in_frame": 17, "out_frame": 34, "audio_mode": "keep_original"},
+                    f2=f2,
+                    patch_id=patch_id,
+                )
+                active = stacks._active_patches(self.folder, tl, manifest, 1, seg2)
+                self.assertIsNotNone(stacks._single_pass_patch(tl, 1, None, active, f2))
+
+                with mock.patch.object(
+                    media, "stream_copy_video_with_audio", wraps=media.stream_copy_video_with_audio
+                ) as spy_copy:
+                    view, _ = stacks.substitute(self.folder, tl, manifest, 3, 16)
+                self.assertEqual(spy_copy.call_count, 1)
+                self.assertTrue(spy_copy.call_args[0][0].endswith(f"patch@{patch_id}.mp4"))
+
+                stack_b = view["segments"][1]
+                self.assertEqual(stack_b["stack"], "b")
+                self.assertEqual(stack_b["context_frames"], ctx)
+                self.assertEqual(stack_b["frames"], ctx + f2)
+                self.assertEqual(stack_b["played"], f2)
+                self.assertEqual(stack_b.get("carried_from"), seg1["created"])
+                self.assertTrue(stack_b.get("carried_audio"))
+                self.assertEqual(stack_b.get("audio_pin"), {"start_tick": 2, "ticks": 8})
+                self.assertEqual(stack_b["video"]["overlap"]["file"], "seg_0002_overlap.mp4")
+                self.assertTrue(store.has_overlap_video(self.folder, stack_b))
+                self.assertEqual(stack_b.get("base_created"), seg2["created"])
+                self.assertEqual(stack_b.get("base_frames"), seg2["frames"])
+
+                # Saved safetensors waveform retains the carried prefix; muxed MP4 audio starts at played frame 0.
+                w_stack = store.load_waveform(self.folder, stack_b)
+                ctx_s = timing.sample_at_frame(ctx, RATE)
+                played_s = timing.sample_at_frame(f2, RATE)
+                self.assertEqual(w_stack.shape[1], ctx_s + played_s)
+                self.assertTrue(torch.allclose(w_stack[:, :ctx_s], torch.full((2, ctx_s), 0.25)))
+                self.assertTrue(torch.allclose(w_stack[:, ctx_s:], torch.full((2, played_s), 0.60)))
+
+                mp4_samples, mp4_sr = _decode_mp4_audio_samples(os.path.join(self.folder, stack_b["video"]["file"]))
+                expected_mp4 = round(played_s * mp4_sr / RATE)
+                self.assertAlmostEqual(mp4_samples, expected_mp4, delta=2500)
+                self.assertLess(mp4_samples, round((ctx_s + played_s) * mp4_sr / RATE) - 10000)
+
+                # Both incoming (seg1 -> stack_b) and outgoing (stack_b -> seg3) seams stay eligible & 40 Hz aligned.
+                end1 = timing.sample_at_frame(f1, RATE)
+                end2 = timing.sample_at_frame(ctx + f2, RATE)
+                self.assertTrue(media.continuation_seam_eligible(seg1, stack_b))
+                self.assertEqual(
+                    media.carried_local_sample(seg1, end1, stack_b, 0, RATE),
+                    media.carried_local_sample(seg1, end1, seg2, 0, RATE),
+                )
+                self.assertIsNotNone(media.carried_local_sample(seg1, end1, stack_b, 0, RATE))
+
+                self.assertTrue(media.continuation_seam_eligible(stack_b, seg3))
+                self.assertEqual(
+                    media.carried_local_sample(stack_b, end2, seg3, 0, RATE),
+                    media.carried_local_sample(seg2, end2, seg3, 0, RATE),
+                )
+                self.assertIsNotNone(media.carried_local_sample(stack_b, end2, seg3, 0, RATE))
+
+    def test_single_pass_boundary_touching_patches_gate_only_modified_boundary(self):
+        ctx, f1, f2 = 22, 56, 34
+        end1 = timing.sample_at_frame(f1, RATE)
+        native_end2 = timing.sample_at_frame(ctx + f2, RATE)
+
+        # 1. Frame-0 fast-path patch disables incoming continuity while keeping outgoing tail lineage intact.
+        tl_f0, manifest_f0, seg1_f0, seg2_f0, seg3_f0 = self._three_clip_fast_patch_setup(
+            {"kind": "ai_chunk", "in_frame": 0, "out_frame": 12, "audio_mode": "keep_original"},
+            patch_id="p_f0",
+        )
+        with mock.patch.object(
+            media, "stream_copy_video_with_audio", wraps=media.stream_copy_video_with_audio
+        ) as spy_f0:
+            view_f0, _ = stacks.substitute(self.folder, tl_f0, manifest_f0, 3, 16)
+        self.assertEqual(spy_f0.call_count, 1)
+        st_f0 = view_f0["segments"][1]
+
+        self.assertEqual(st_f0["context_frames"], 0)
+        self.assertEqual(st_f0["frames"], f2)
+        self.assertNotIn("carried_from", st_f0)
+        self.assertNotIn("carried_audio", st_f0)
+        self.assertNotIn("audio_pin", st_f0)
+        self.assertNotIn("overlap", st_f0["video"])
+        self.assertFalse(media.continuation_seam_eligible(seg1_f0, st_f0))
+        self.assertIsNone(media.carried_local_sample(seg1_f0, end1, st_f0, 0, RATE))
+
+        self.assertEqual(st_f0.get("base_created"), seg2_f0["created"])
+        self.assertEqual(st_f0.get("base_frames"), seg2_f0["frames"])
+        self.assertEqual(st_f0.get("base_offset_frames"), ctx)
+        self.assertTrue(media.continuation_seam_eligible(st_f0, seg3_f0))
+        self.assertAlmostEqual(
+            media.carried_local_sample(st_f0, timing.sample_at_frame(f2, RATE), seg3_f0, 0, RATE),
+            media.carried_local_sample(seg2_f0, native_end2, seg3_f0, 0, RATE),
+            delta=1,
+        )
+
+        # 2. Tail-touching fast-path patch disables outgoing video tail lineage while preserving incoming continuity.
+        tl_tail, manifest_tail, seg1_t, seg2_t, seg3_t = self._three_clip_fast_patch_setup(
+            {"kind": "ai_chunk", "in_frame": 20, "out_frame": f2, "audio_mode": "keep_original"},
+            patch_id="p_tail",
+        )
+        with mock.patch.object(
+            media, "stream_copy_video_with_audio", wraps=media.stream_copy_video_with_audio
+        ) as spy_tail:
+            view_tail, _ = stacks.substitute(self.folder, tl_tail, manifest_tail, 3, 16)
+        self.assertEqual(spy_tail.call_count, 1)
+        st_tail = view_tail["segments"][1]
+
+        self.assertEqual(st_tail["context_frames"], ctx)
+        self.assertEqual(st_tail.get("carried_from"), seg1_t["created"])
+        self.assertTrue(st_tail.get("carried_audio"))
+        self.assertEqual(st_tail.get("audio_pin"), {"start_tick": 2, "ticks": 8})
+        self.assertTrue(store.has_overlap_video(self.folder, st_tail))
+        self.assertTrue(media.continuation_seam_eligible(seg1_t, st_tail))
+        self.assertEqual(
+            media.carried_local_sample(seg1_t, end1, st_tail, 0, RATE),
+            media.carried_local_sample(seg1_t, end1, seg2_t, 0, RATE),
+        )
+
+        self.assertNotIn("base_created", st_tail)
+        self.assertNotIn("base_frames", st_tail)
+        self.assertFalse(media.continuation_seam_eligible(st_tail, seg3_t))
+
+    def test_single_pass_snapped_boundaries_and_continue_to_end_gate_regenerated_ends(self):
+        ctx, f1 = 22, 56
+        end1 = timing.sample_at_frame(f1, RATE)
+
+        for include_window in (True, False):
+            suffix = "win" if include_window else "fallback"
+
+            # 1. exit_mode="continue_to_end" with out_frame < played regenerates the clip tail.
+            with self.subTest(case="continue_to_end", include_window=include_window):
+                tl_c, manifest_c, seg1_c, seg2_c, seg3_c = self._three_clip_fast_patch_setup(
+                    {
+                        "kind": "ai_chunk",
+                        "in_frame": 17,
+                        "out_frame": 34,
+                        "exit_mode": "continue_to_end",
+                        "audio_mode": "keep_original",
+                    },
+                    f2=51,
+                    patch_id=f"p_cte_{suffix}",
+                    include_patch_window=include_window,
+                )
+                view_c, _ = stacks.substitute(self.folder, tl_c, manifest_c, 3, 16)
+                st_c = view_c["segments"][1]
+                self.assertEqual(st_c["context_frames"], ctx)
+                self.assertTrue(media.continuation_seam_eligible(seg1_c, st_c))
+                self.assertEqual(
+                    media.carried_local_sample(seg1_c, end1, st_c, 0, RATE),
+                    media.carried_local_sample(seg1_c, end1, seg2_c, 0, RATE),
+                )
+                self.assertNotIn("base_created", st_c)
+                self.assertNotIn("base_frames", st_c)
+                self.assertFalse(media.continuation_seam_eligible(st_c, seg3_c))
+
+            # 2. Head-snapping: in_frame=4 on ctx=22 snaps edit_start_l=22 (snapped_start=0), regenerating frame 0.
+            with self.subTest(case="head_snap", include_window=include_window):
+                tl_h, manifest_h, seg1_h, seg2_h, seg3_h = self._three_clip_fast_patch_setup(
+                    {"kind": "ai_chunk", "in_frame": 4, "out_frame": 20, "audio_mode": "keep_original"},
+                    f2=34,
+                    patch_id=f"p_hsnap_{suffix}",
+                    include_patch_window=include_window,
+                )
+                view_h, _ = stacks.substitute(self.folder, tl_h, manifest_h, 3, 16)
+                st_h = view_h["segments"][1]
+                self.assertEqual(st_h["context_frames"], 0)
+                self.assertNotIn("carried_from", st_h)
+                self.assertNotIn("carried_audio", st_h)
+                self.assertNotIn("audio_pin", st_h)
+                self.assertNotIn("overlap", st_h["video"])
+                self.assertFalse(media.continuation_seam_eligible(seg1_h, st_h))
+                self.assertIsNone(media.carried_local_sample(seg1_h, end1, st_h, 0, RATE))
+                # Outgoing tail (frames 29..33) remains suffix-pinned and intact.
+                self.assertEqual(st_h.get("base_created"), seg2_h["created"])
+                self.assertEqual(st_h.get("base_frames"), seg2_h["frames"])
+                self.assertEqual(st_h.get("base_offset_frames"), ctx)
+                self.assertTrue(media.continuation_seam_eligible(st_h, seg3_h))
+
+            # 3. Tail-snapping: out_frame=30 on ctx=22, f2=34 leaves total_l - out_l = 4 < GRID_BASE, regenerating tail.
+            with self.subTest(case="tail_snap", include_window=include_window):
+                tl_t, manifest_t, seg1_t, seg2_t, seg3_t = self._three_clip_fast_patch_setup(
+                    {"kind": "ai_chunk", "in_frame": 17, "out_frame": 30, "audio_mode": "keep_original"},
+                    f2=34,
+                    patch_id=f"p_tsnap_{suffix}",
+                    include_patch_window=include_window,
+                )
+                view_t, _ = stacks.substitute(self.folder, tl_t, manifest_t, 3, 16)
+                st_t = view_t["segments"][1]
+                self.assertEqual(st_t["context_frames"], ctx)
+                self.assertTrue(media.continuation_seam_eligible(seg1_t, st_t))
+                self.assertEqual(
+                    media.carried_local_sample(seg1_t, end1, st_t, 0, RATE),
+                    media.carried_local_sample(seg1_t, end1, seg2_t, 0, RATE),
+                )
+                self.assertNotIn("base_created", st_t)
+                self.assertNotIn("base_frames", st_t)
+                self.assertFalse(media.continuation_seam_eligible(st_t, seg3_t))
+
+    def test_single_pass_trimmed_fast_path_patches_respect_trim_boundaries(self):
+        ctx, f1, f2 = 22, 56, 51
+        end1 = timing.sample_at_frame(f1, RATE)
+        native_end2 = timing.sample_at_frame(ctx + f2, RATE)
+
+        # 1. Tail-trimmed fast-path patch: incoming continuity preserved, outgoing tail lineage disabled.
+        tl_to, manifest_to, seg1_to, seg2_to, seg3_to = self._three_clip_fast_patch_setup(
+            {"kind": "ai_chunk", "in_frame": 17, "out_frame": 34, "audio_mode": "keep_original"},
+            f2=f2,
+            trim_out=40,
+            patch_id="p_trim_out",
+        )
+        view_to, _ = stacks.substitute(self.folder, tl_to, manifest_to, 3, 16)
+        st_to = view_to["segments"][1]
+
+        self.assertEqual(st_to["context_frames"], ctx)
+        self.assertEqual(st_to["played"], 40)
+        self.assertTrue(media.continuation_seam_eligible(seg1_to, st_to))
+        self.assertEqual(
+            media.carried_local_sample(seg1_to, end1, st_to, 0, RATE),
+            media.carried_local_sample(seg1_to, end1, seg2_to, 0, RATE),
+        )
+        self.assertNotIn("base_created", st_to)
+        self.assertNotIn("base_frames", st_to)
+        self.assertFalse(media.continuation_seam_eligible(st_to, seg3_to))
+        self.assertIsNone(media.carried_local_sample(st_to, timing.sample_at_frame(ctx + 40, RATE), seg3_to, 0, RATE))
+
+        # 2. Head-trimmed fast-path patch: incoming continuity disabled, outgoing tail lineage preserved with offset.
+        tl_ti, manifest_ti, seg1_ti, seg2_ti, seg3_ti = self._three_clip_fast_patch_setup(
+            {"kind": "ai_chunk", "in_frame": 17, "out_frame": 34, "audio_mode": "keep_original"},
+            f2=f2,
+            trim_in=6,
+            patch_id="p_trim_in",
+        )
+        view_ti, _ = stacks.substitute(self.folder, tl_ti, manifest_ti, 3, 16)
+        st_ti = view_ti["segments"][1]
+
+        self.assertEqual(st_ti["context_frames"], 0)
+        self.assertEqual(st_ti["played"], f2 - 6)
+        self.assertNotIn("carried_from", st_ti)
+        self.assertNotIn("carried_audio", st_ti)
+        self.assertNotIn("overlap", st_ti["video"])
+        self.assertFalse(media.continuation_seam_eligible(seg1_ti, st_ti))
+        self.assertIsNone(media.carried_local_sample(seg1_ti, end1, st_ti, 0, RATE))
+
+        self.assertEqual(st_ti.get("base_created"), seg2_ti["created"])
+        self.assertEqual(st_ti.get("base_frames"), seg2_ti["frames"])
+        self.assertEqual(st_ti.get("base_offset_frames"), ctx + 6)
+        self.assertTrue(media.continuation_seam_eligible(st_ti, seg3_ti))
+        self.assertAlmostEqual(
+            media.carried_local_sample(st_ti, timing.sample_at_frame(f2 - 6, RATE), seg3_ti, 0, RATE),
+            media.carried_local_sample(seg2_ti, native_end2, seg3_ti, 0, RATE),
+            delta=1,
+        )
 
 
 class _FakeVideoVAE:

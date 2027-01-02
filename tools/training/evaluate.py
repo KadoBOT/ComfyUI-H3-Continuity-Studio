@@ -467,7 +467,9 @@ def evaluate_seam_adapter(
             gt_before_psnr.append(compute_psnr(px_pert[:, :, sf:], px_true[:, :, sf:]))
             gt_after_psnr.append(compute_psnr(px_fix[:, :, sf:], px_true[:, :, sf:]))
 
-    pairs_all = list(cont_pairs or [])
+    from tools.training.dataset import is_partial_patch_pair
+
+    pairs_all = [p for p in (cont_pairs or []) if not is_partial_patch_pair(p)]
     eval_pairs = [p for p in pairs_all if p.get("split") == "test"]
     used_train_pair_fallback = False
     if not eval_pairs and pairs_all:
@@ -561,12 +563,42 @@ def evaluate_artifact_on_dataset(
     )
 
 
-def evaluate_artifact_cpu_invariants(recipe_path: Any, artifact_path: str | Path) -> dict[str, Any]:
+def _extract_dit_projection_dims(
+    dit_model: Any,
+    target_blocks: list[int] | tuple[int, ...],
+    target_projs: list[str] | tuple[str, ...],
+) -> dict[str, tuple[int, int]] | None:
+    """Derive ``{projection: (in_features, out_features)}`` from a DiT model's target attention layers."""
+    if not target_blocks:
+        return None
+    blocks = getattr(dit_model, "blocks", None)
+    if blocks is None:
+        return None
+    first_block = blocks[int(target_blocks[0])]
+    attn = getattr(first_block, "attn", None)
+    if attn is None:
+        return None
+    dims: dict[str, tuple[int, int]] = {}
+    for proj_name in target_projs:
+        mod = getattr(attn, str(proj_name), None)
+        in_f = getattr(mod, "in_features", None)
+        out_f = getattr(mod, "out_features", None)
+        if in_f is not None and out_f is not None:
+            dims[str(proj_name)] = (int(in_f), int(out_f))
+    return dims or None
+
+
+def evaluate_artifact_cpu_invariants(
+    recipe_path: Any,
+    artifact_path: str | Path,
+    *,
+    expected_projection_dims: dict[str, tuple[int, int]] | None = None,
+) -> dict[str, Any]:
     """Run fast CPU structural & invariant checks on a trained artifact without downloading checkpoints."""
     from safetensors.torch import load_file
 
     from tools.training.config import TrainingRecipe, load_recipe
-    from tools.training.package import sha256_file, validate_comfyui_lora_keys
+    from tools.training.package import _expected_lora_projection_dims, sha256_file, validate_comfyui_lora_keys
 
     recipe = recipe_path if isinstance(recipe_path, TrainingRecipe) else load_recipe(recipe_path)
     src = Path(artifact_path)
@@ -584,11 +616,23 @@ def evaluate_artifact_cpu_invariants(recipe_path: Any, artifact_path: str | Path
     invariants_passed = True
     if recipe.kind == "dit_lora":
         sd = load_file(str(src), device="cpu")
+        expected_alpha = (
+            float(recipe.model.get("lora_alpha", recipe.model["lora_rank"]))
+            if "lora_alpha" in recipe.model or "lora_rank" in recipe.model
+            else None
+        )
+        resolved_proj_dims = (
+            expected_projection_dims
+            if expected_projection_dims is not None
+            else _expected_lora_projection_dims(recipe)
+        )
         lora_info = validate_comfyui_lora_keys(
             sd,
             expected_blocks=recipe.model.get("target_blocks"),
             expected_projections=recipe.model.get("target_projections"),
             expected_rank=recipe.model.get("lora_rank"),
+            expected_alpha=expected_alpha,
+            expected_projection_dims=resolved_proj_dims,
         )
         all_finite = all(bool(torch.isfinite(t).all()) for t in sd.values())
         invariants_passed = bool(all_finite)
@@ -663,19 +707,26 @@ def _load_eval_splits(
     path = Path(dataset_path)
     if not path.exists():
         raise FileNotFoundError(f"Dataset path not found: {path}")
+    from tools.training.dataset import is_partial_patch_clip, is_partial_patch_pair
     from tools.training.train import _load_dataset_splits
 
     train_clips, test_clips, train_pairs, test_pairs, dataset_summary = _load_dataset_splits(
         path,
         recipe=recipe,
     )
-    used_train_clips_fallback = (not test_clips) and bool(train_clips)
-    selected_clips = test_clips if test_clips else train_clips
+    full_test_clips = [c for c in test_clips if not is_partial_patch_clip(c)]
+    full_train_clips = [c for c in train_clips if not is_partial_patch_clip(c)]
+    used_train_clips_fallback = (not full_test_clips) and bool(full_train_clips)
+    selected_clips = full_test_clips if full_test_clips else full_train_clips
     test_latents = [c["video"] for c in selected_clips]
-    cont_pairs = [p for p in test_pairs if p.get("lineage_verified", True)]
+    cont_pairs = [
+        p for p in test_pairs if p.get("lineage_verified", True) and not is_partial_patch_pair(p)
+    ]
     used_train_pairs_fallback = False
     if not cont_pairs:
-        cont_pairs = [p for p in train_pairs if p.get("lineage_verified", True)]
+        cont_pairs = [
+            p for p in train_pairs if p.get("lineage_verified", True) and not is_partial_patch_pair(p)
+        ]
         used_train_pairs_fallback = bool(cont_pairs)
 
     summary = dict(dataset_summary)
@@ -758,8 +809,10 @@ def prepare_dit_eval_items(
     if eval_items:
         return eval_items
 
+    from tools.training.dataset import is_partial_patch_pair
+
     for p in continuation_pairs:
-        if not p.get("lineage_verified", True):
+        if not p.get("lineage_verified", True) or is_partial_patch_pair(p):
             continue
         z = p["curr_window"]
         c_tok = int(p.get("ctx_tok", 0))
@@ -878,7 +931,7 @@ def evaluate_dit_lora_dataset(
     from safetensors.torch import load_file
     from tools.training.config import is_low_vram_plan, resolve_runtime_plan
     from tools.training.h3_standalone_models import load_dit_from_runtime_plan
-    from tools.training.package import validate_comfyui_lora_keys
+    from tools.training.package import _expected_lora_projection_dims, validate_comfyui_lora_keys
 
     resolved_plan = plan if plan is not None else resolve_runtime_plan(recipe)
     device = torch.device(resolved_plan.device)
@@ -904,8 +957,10 @@ def evaluate_dit_lora_dataset(
     seam_span_cfg = int(tr.get("seam_span_tokens", 4))
     max_tokens = int(recipe.dataset.get("max_tokens", 22))
 
+    from tools.training.dataset import is_partial_patch_clip
+
     eval_items = prepare_dit_eval_items(
-        [c["video"] for c in test_clips],
+        [c["video"] for c in test_clips if not is_partial_patch_clip(c)],
         test_pairs,
         spatial_tile_cap=resolved_plan.spatial_tile_cap,
         max_tokens=max_tokens,
@@ -915,7 +970,7 @@ def evaluate_dit_lora_dataset(
     used_train_split_fallback = False
     if not eval_items:
         eval_items = prepare_dit_eval_items(
-            [c["video"] for c in train_clips],
+            [c["video"] for c in train_clips if not is_partial_patch_clip(c)],
             train_pairs,
             spatial_tile_cap=resolved_plan.spatial_tile_cap,
             max_tokens=max_tokens,
@@ -929,15 +984,26 @@ def evaluate_dit_lora_dataset(
         )
 
     lora_sd = load_file(str(artifact_path), device="cpu")
+    target_blocks = [int(b) for b in recipe.model["target_blocks"]]
+    target_projs = [str(p) for p in recipe.model["target_projections"]]
+    expected_alpha = (
+        float(recipe.model.get("lora_alpha", recipe.model["lora_rank"]))
+        if "lora_alpha" in recipe.model or "lora_rank" in recipe.model
+        else None
+    )
+    injected_proj_dims = (
+        _extract_dit_projection_dims(dit, target_blocks, target_projs) or _expected_lora_projection_dims(recipe)
+        if dit is not None
+        else None
+    )
     validate_comfyui_lora_keys(
         lora_sd,
         expected_blocks=recipe.model.get("target_blocks"),
         expected_projections=recipe.model.get("target_projections"),
         expected_rank=recipe.model.get("lora_rank"),
+        expected_alpha=expected_alpha,
+        expected_projection_dims=injected_proj_dims,
     )
-
-    target_blocks = [int(b) for b in recipe.model["target_blocks"]]
-    target_projs = [str(p) for p in recipe.model["target_projections"]]
 
     if dit is None:
         dit_ckpt = _resolve_checkpoint_path(
@@ -951,6 +1017,19 @@ def evaluate_dit_lora_dataset(
             grad_from_block=min(target_blocks),
             use_checkpointing=False,
         )
+        loaded_proj_dims = (
+            _extract_dit_projection_dims(dit_model, target_blocks, target_projs)
+            or _expected_lora_projection_dims(recipe)
+        )
+        if loaded_proj_dims is not None:
+            validate_comfyui_lora_keys(
+                lora_sd,
+                expected_blocks=recipe.model.get("target_blocks"),
+                expected_projections=recipe.model.get("target_projections"),
+                expected_rank=recipe.model.get("lora_rank"),
+                expected_alpha=expected_alpha,
+                expected_projection_dims=loaded_proj_dims,
+            )
     else:
         dit_model = dit
 
@@ -1391,7 +1470,22 @@ def evaluate_artifact(
                 "thresholds, regression_thresholds, and allow_missing require sequence_dir to be provided."
             )
 
-    report = evaluate_artifact_cpu_invariants(recipe_path, artifact_path)
+    cpu_expected_proj_dims: dict[str, tuple[int, int]] | None = None
+    if dit is not None:
+        from tools.training.config import TrainingRecipe, load_recipe
+
+        _recipe = recipe_path if isinstance(recipe_path, TrainingRecipe) else load_recipe(recipe_path)
+        if _recipe.kind == "dit_lora":
+            cpu_expected_proj_dims = _extract_dit_projection_dims(
+                dit,
+                [int(b) for b in _recipe.model.get("target_blocks", ())],
+                [str(p) for p in _recipe.model.get("target_projections", ())],
+            )
+    report = evaluate_artifact_cpu_invariants(
+        recipe_path,
+        artifact_path,
+        expected_projection_dims=cpu_expected_proj_dims,
+    )
     dataset_report: dict[str, Any] | None = None
     benchmark_report: dict[str, Any] | None = None
     regression_gate_ok = True
