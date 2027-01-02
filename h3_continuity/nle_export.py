@@ -546,6 +546,8 @@ def _prepare_manifest_and_audio(
             "through_bridges": bool(a_clip.get("through_bridges")),
             "windows": windows,
         }
+        if "box_windows" in a_clip:
+            sc_entry["box_locked"] = True
         for mix_key in ("gain_db", "fade_in_sec", "fade_out_sec", "muted", "solo", "disabled", "volume_keyframes"):
             if mix_key in a_clip:
                 sc_entry[mix_key] = a_clip[mix_key]

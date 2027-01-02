@@ -9,14 +9,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=2a336ef29e77';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=42c8c9f4dde8';
+} from './h3c_timeline_model.mjs?v=487508172fba';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=e2b0340addbe';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
-import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {icon} from './h3c_icons.mjs?v=16b364896c84';
+import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=4a4a6c17f938';
+import {icon} from './h3c_icons.mjs?v=9c4c93a4ede6';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=2cde777e00ae';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=bb222c0da7a4';
 import {VideoScopesDrawer} from './h3c_video_scopes.mjs?v=96af25537cd6';
 import {
   VIEWER_ZOOM_MIN,
@@ -30,6 +30,15 @@ import {
   createGuideSvgElement,
   StageViewportController,
 } from './h3c_stage_viewport.mjs?v=108685bf3792';
+import {
+  normalizeColorGrade,
+  isColorGradeActive,
+  normalizeLookLut,
+  isLookLutActive,
+  parseCubeLut,
+  buildCssFilterFallback,
+  WebGL2ColorGradeRenderer,
+} from './h3c_color_grade.mjs?v=97d2bdafdae5';
 
 export {
   VIEWER_ZOOM_MIN,
@@ -149,6 +158,10 @@ const CSS = `
 .h3csp-video {
   position: absolute; inset: 0; width: 100%; height: 100%;
   object-fit: contain; background: #000;
+}
+.h3csp-grade-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; z-index: 2; pointer-events: none;
 }
 .h3csp-active { opacity: 1; z-index: 2; }
 .h3csp-standby { opacity: 0; z-index: 1; pointer-events: none; }
@@ -499,9 +512,8 @@ function buildAudioBoxSpans(state, trackIndex) {
     const retimed = isClipRetimed(box);
     const trimIn = !retimed && isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const isFreeze = Boolean(Number.isInteger(box.freeze?.frames) && box.freeze.frames > 0);
-    const baseFrames = retimed
-      ? vis
-      : (isFreeze ? box.freeze.frames : (Number(box.frames) || vis));
+    const renderedFrames = isFreeze ? box.freeze.frames : (Number(box.frames) || vis);
+    const baseFrames = retimed ? vis : renderedFrames;
     let insertedFrames = 0;
     if (cutBridges.length) {
       let lo = 0, hi = cutBridges.length;
@@ -516,6 +528,7 @@ function buildAudioBoxSpans(state, trackIndex) {
       id: box.id,
       start: (p.start - trimIn) / FPS,
       duration: baseFrames / FPS,
+      ...(retimed && renderedFrames !== vis ? {base_duration: renderedFrames / FPS} : {}),
       ...(insertedFrames ? {inserted: insertedFrames / FPS} : {}),
     };
   });
@@ -636,11 +649,12 @@ function _windowLocalKeyframeTime(win, fallbackClipSourceStart, t, side) {
   const winEnd = Number(win.outputEndSec) || winStart;
   const winDur = Math.max(0, winEnd - winStart);
   const elapsed = t - winStart;
+  const speed = Number.isFinite(Number(win.speed)) && Number(win.speed) > 0 ? Number(win.speed) : 1;
   if (win.reverse) {
-    const localTimeSec = (winSrc - baseSrc) + winDur - elapsed;
+    const localTimeSec = (winSrc - baseSrc) + (winDur - elapsed) * speed;
     return {localTimeSec, effectiveSide: side === 'left' ? 'right' : 'left'};
   }
-  return {localTimeSec: (winSrc - baseSrc) + elapsed, effectiveSide: side};
+  return {localTimeSec: (winSrc - baseSrc) + elapsed * speed, effectiveSide: side};
 }
 
 function resolveTrackKeyframeTime(windows, spanStart, clipSourceStartSec, outputTimeSec, {side = 'right'} = {}) {
@@ -781,6 +795,14 @@ function computeUnslicedSpanSec(clip, resolved, spanProjected, isFullOutput) {
       lastEnd = wEnd;
     }
   }
+  const firstSpeed = typeof firstW.speed === 'number' && Number.isFinite(firstW.speed) && firstW.speed > 0 ? firstW.speed : 1;
+  const lastSpeed = typeof lastW.speed === 'number' && Number.isFinite(lastW.speed) && lastW.speed > 0 ? lastW.speed : 1;
+  const firstSrcDur = typeof firstW.source_duration === 'number' && Number.isFinite(firstW.source_duration)
+    ? firstW.source_duration
+    : (Number(firstW.duration) || 0) * firstSpeed;
+  const lastSrcDur = typeof lastW.source_duration === 'number' && Number.isFinite(lastW.source_duration)
+    ? lastW.source_duration
+    : (Number(lastW.duration) || 0) * lastSpeed;
   const boxResolved = Array.isArray(resolved) ? resolved.filter((w) => w && w.box != null) : [];
   if (boxResolved.length > 0) {
     if (isFullOutput) {
@@ -788,47 +810,53 @@ function computeUnslicedSpanSec(clip, resolved, spanProjected, isFullOutput) {
     }
     const byBox = new Map(boxResolved.map((w) => [w.box, w]));
     const resStart = Math.min(...boxResolved.map((w) => Number(w.start) || 0));
-    const resEnd = Math.max(...boxResolved.map((w) => (Number(w.start) || 0) + (Number(w.duration) || 0)));
     const rFirst = byBox.get(firstW.box);
     let spanStartSec;
     if (rFirst) {
-      let firstTl;
+      const earlierBoxes = Math.max(0, (Number(rFirst.start) || 0) - resStart);
+      let headInBoxSrc;
       if (firstW.reverse) {
         const rFirstEndOff = (Number(rFirst.offset) || 0) + (Number(rFirst.duration) || 0);
-        const wFirstEndOff = (Number(firstW.offset) || 0) + (Number(firstW.duration) || 0);
-        firstTl = (Number(rFirst.start) || 0) + (rFirstEndOff - wFirstEndOff);
+        const wFirstEndOff = (Number(firstW.offset) || 0) + firstSrcDur;
+        headInBoxSrc = rFirstEndOff - wFirstEndOff;
       } else {
-        firstTl = (Number(rFirst.start) || 0) + ((Number(firstW.offset) || 0) - (Number(rFirst.offset) || 0));
+        headInBoxSrc = (Number(firstW.offset) || 0) - (Number(rFirst.offset) || 0);
       }
-      spanStartSec = (Number(firstW.start) || 0) - (firstTl - resStart);
+      spanStartSec = (Number(firstW.start) || 0) - earlierBoxes - (headInBoxSrc / firstSpeed);
     } else {
       const resSrcStart = Math.min(...boxResolved.map((w) => Number(w.source_start) || 0));
-      spanStartSec = (Number(firstW.start) || 0) - ((Number(firstW.source_start) || 0) - resSrcStart);
+      spanStartSec = (Number(firstW.start) || 0) - (((Number(firstW.source_start) || 0) - resSrcStart) / firstSpeed);
     }
     const rLast = byBox.get(lastW.box);
     let spanEndSec;
     if (rLast) {
-      let lastTlEnd;
+      let tailInBoxSrc;
       if (lastW.reverse) {
-        lastTlEnd = (Number(rLast.start) || 0)
-          + (Number(rLast.duration) || 0)
-          - ((Number(lastW.offset) || 0) - (Number(rLast.offset) || 0));
+        tailInBoxSrc = (Number(lastW.offset) || 0) - (Number(rLast.offset) || 0);
       } else {
-        lastTlEnd = (Number(rLast.start) || 0)
-          + ((Number(lastW.offset) || 0) - (Number(rLast.offset) || 0))
-          + (Number(lastW.duration) || 0);
+        const rLastEndOff = (Number(rLast.offset) || 0) + (Number(rLast.duration) || 0);
+        const wLastEndOff = (Number(lastW.offset) || 0) + lastSrcDur;
+        tailInBoxSrc = rLastEndOff - wLastEndOff;
       }
-      spanEndSec = lastEnd + (resEnd - lastTlEnd);
+      const rLastStart = Number(rLast.start) || 0;
+      const laterBoxes = boxResolved.filter((w) => (Number(w.start) || 0) > rLastStart + 1e-9);
+      let laterSec = 0;
+      if (laterBoxes.length > 0) {
+        const laterStart = Math.min(...laterBoxes.map((w) => Number(w.start) || 0));
+        const laterEnd = Math.max(...laterBoxes.map((w) => (Number(w.start) || 0) + (Number(w.duration) || 0)));
+        laterSec = Math.max(0, laterEnd - laterStart);
+      }
+      spanEndSec = lastEnd + (tailInBoxSrc / lastSpeed) + laterSec;
     } else {
       const resSrcEnd = Math.max(...boxResolved.map((w) => (Number(w.source_start) || 0) + (Number(w.duration) || 0)));
-      spanEndSec = lastEnd + (resSrcEnd - ((Number(lastW.source_start) || 0) + (Number(lastW.duration) || 0)));
+      spanEndSec = lastEnd + ((resSrcEnd - ((Number(lastW.source_start) || 0) + lastSrcDur)) / lastSpeed);
     }
     return {spanStartSec, spanEndSec};
   }
   const clipSrcStart = Number(clip.source_start) || 0;
   const clipSrcEnd = clipSrcStart + (Number(clip.duration) || 0);
-  const elapsedBefore = (Number(firstW.source_start) || 0) - clipSrcStart;
-  const remainingAfter = clipSrcEnd - ((Number(lastW.source_start) || 0) + (Number(lastW.duration) || 0));
+  const elapsedBefore = ((Number(firstW.source_start) || 0) - clipSrcStart) / firstSpeed;
+  const remainingAfter = (clipSrcEnd - ((Number(lastW.source_start) || 0) + lastSrcDur)) / lastSpeed;
   return {
     spanStartSec: (Number(firstW.start) || 0) - elapsedBefore,
     spanEndSec: lastEnd + remainingAfter,
@@ -878,10 +906,15 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
       const outputEndSec = clamp(rawEnd, 0, totalDuration);
       if (outputEndSec <= outputStartSec + 1e-6) continue;
       const reverse = Boolean(w.reverse);
+      const speed = typeof w.speed === 'number' && Number.isFinite(w.speed) && w.speed > 0 ? w.speed : 1.0;
       const sourceStartSec = reverse
-        ? (Number(w.source_start) || 0) + (rawEnd - outputEndSec)
-        : (Number(w.source_start) || 0) + (outputStartSec - rawStart);
+        ? (Number(w.source_start) || 0) + (rawEnd - outputEndSec) * speed
+        : (Number(w.source_start) || 0) + (outputStartSec - rawStart) * speed;
       const winObj = {outputStartSec, outputEndSec, sourceStartSec};
+      if (speed !== 1.0) {
+        winObj.speed = speed;
+        winObj.sourceDurationSec = (outputEndSec - outputStartSec) * speed;
+      }
       if (reverse || hasKeyframes) {
         winObj.reverse = reverse;
         winObj.clipSourceStartSec = clipSourceStartSec;
@@ -1396,6 +1429,8 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
       if (!stacked && spd !== 1.0) seg.playbackRate = spd;
       if (!stacked && rev) seg.reverse = true;
       if (!stacked && !box.freeze && !pitchPreserve) seg.audioPitchPreserve = false;
+      const boxGrade = normalizeColorGrade(box.color_grade);
+      if (boxGrade && isColorGradeActive(boxGrade)) seg.colorGrade = boxGrade;
       if (piece.soundId && piece.soundId !== piece.boxId) {
         const soundBridges = editBridgesByBoxId.get(piece.soundId);
         const soundReplacedByBridge = Boolean(
@@ -1713,6 +1748,7 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
   }
   const key = keyParts.join('');
 
+  const lookLut = normalizeLookLut(state?.look_lut);
   return {
     mode,
     segments,
@@ -1725,6 +1761,7 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
     totalBoxes,
     hasOverlapApprox,
     hasPendingBridge,
+    ...(lookLut ? {lookLut} : {}),
     clock,
     key,
   };
@@ -1897,6 +1934,13 @@ export class SequencePlayer {
     this._scrubPlaylistEpoch = 0;
     this._slotListeners = [];
     this._failedProxyUrls = new Set();
+    this._gradeOverrides = new Map();
+    this._lookLutOverride = undefined;
+    this._gradeBypass = false;
+    this._lutCache = new Map();
+    this._fetchImpl = typeof options.fetchImpl === 'function'
+      ? options.fetchImpl
+      : (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
 
     // Build DOM: .h3csp-root > (.h3csp-stage + .h3csp-controls + hidden .h3csp-audio-bin)
     this.root = document.createElement('div');
@@ -1921,13 +1965,22 @@ export class SequencePlayer {
 
     // Strictly 2 <video> elements (active + standby preloader) with explicit integer width/height.
     this._slots = [this._createVideoSlot(width, height, true), this._createVideoSlot(width, height, false)];
+    this._gradeCanvas = document.createElement('canvas');
+    this._gradeCanvas.className = 'h3csp-grade-canvas';
+    this._gradeCanvas.hidden = true;
+    this._gradeCanvas.setAttribute('aria-hidden', 'true');
+    this._gradeRenderer = new WebGL2ColorGradeRenderer(this._gradeCanvas, {
+      onContextLost: () => this.renderColorGradeFrame(),
+      onContextRestored: () => this.renderColorGradeFrame(),
+    });
+    this._lutFailedAt = new Map();
     this._gapOverlay = document.createElement('div');
     this._gapOverlay.className = 'h3csp-gap-overlay';
     this._gapOverlay.hidden = true;
 
     this._guidesSvg = createGuideSvgElement('h3csp-guides');
 
-    this._viewport.append(this._slots[0], this._slots[1], this._gapOverlay, this._guidesSvg);
+    this._viewport.append(this._slots[0], this._slots[1], this._gradeCanvas, this._gapOverlay, this._guidesSvg);
     this._stage.append(this._viewport);
 
     this._viewportController = new StageViewportController({
@@ -2187,6 +2240,7 @@ export class SequencePlayer {
     const onReady = () => {
       if (video === this._activeSlot()) {
         this._maybePreloadStandby();
+        this.renderColorGradeFrame();
         this._scopesDrawer?.sampleNow();
       }
     };
@@ -2195,6 +2249,14 @@ export class SequencePlayer {
         this._scopesDrawer?.sampleNow();
       }
     };
+    const onFrameUpdate = () => {
+      if (video === this._activeSlot() && !this._destroyed) {
+        this.renderColorGradeFrame();
+      }
+    };
+    video.addEventListener('seeked', onFrameUpdate);
+    video.addEventListener('timeupdate', onFrameUpdate);
+    this._slotListeners.push([video, 'seeked', onFrameUpdate], [video, 'timeupdate', onFrameUpdate]);
     const onEnded = () => {
       if (video === this._activeSlot() && this._playing && !this._destroyed) {
         const segments = this.playlist?.segments ?? [];
@@ -2587,13 +2649,14 @@ export class SequencePlayer {
         pushTime(wEnd);
         const baseSrc = Number.isFinite(Number(w.clipSourceStartSec)) ? Number(w.clipSourceStartSec) : fallbackBase;
         const winSrc = Number.isFinite(Number(w.sourceStartSec)) ? Number(w.sourceStartSec) : baseSrc;
+        const speed = Number.isFinite(Number(w.speed)) && Number(w.speed) > 0 ? Number(w.speed) : 1;
         const localStart = winSrc - baseSrc;
-        const localEnd = localStart + wDur;
+        const localEnd = localStart + wDur * speed;
         for (const kf of kfs) {
           if (kf.tSec < localStart - 1e-6 || kf.tSec > localEnd + 1e-6) continue;
           const outT = w.reverse
-            ? wStart + (localEnd - kf.tSec)
-            : wStart + (kf.tSec - localStart);
+            ? wStart + (localEnd - kf.tSec) / speed
+            : wStart + (kf.tSec - localStart) / speed;
           pushTime(clamp(outT, wStart, wEnd));
         }
       }
@@ -3048,10 +3111,15 @@ export class SequencePlayer {
     const tracksList = this._cachedAudioTracks;
     const tracksBySlot = this._cachedAudioTracksBySlot;
     const hasPreFaderBus = Boolean(this._mixBus && this._masterGain);
-    const rate = this._playbackRate;
+    const baseRate = this._playbackRate;
     for (const [slot, audio] of this._audioElements.entries()) {
       const meta = tracksBySlot.get(slot);
       const track = meta?.track ?? null;
+      const activeWin = track ? findAudioWindow(track.windows, outputTimeSec, 0.005, -0.005, this._syncWindowHints, slot) : null;
+      const winSpeed = activeWin && Number.isFinite(Number(activeWin.speed)) && Number(activeWin.speed) > 0
+        ? Number(activeWin.speed)
+        : 1;
+      const rate = clamp(baseRate * winSpeed, 0.0625, 16);
       const chain = this._audioNodes.get(slot) ?? (this._webAudioArmed ? this._ensureAudioChain(slot, audio) : null);
       let last = this._audioLastApplied.get(slot);
       if (!last) {
@@ -3233,8 +3301,9 @@ export class SequencePlayer {
       if (!audio || audio.paused !== false || audio.seeking || audio.ended) continue;
       if ((audio.readyState ?? 0) < 2) continue;
       const win = findAudioWindow(track.windows, t, 0.05, 0.15, this._masterWindowHints, track.slot);
-      if (!win) continue;
-      const audioOut = win.outputStartSec + ((Number(audio.currentTime) || 0) - win.sourceStartSec);
+      if (!win || win.reverse) continue;
+      const winSpeed = Number.isFinite(Number(win.speed)) && Number(win.speed) > 0 ? Number(win.speed) : 1;
+      const audioOut = win.outputStartSec + ((Number(audio.currentTime) || 0) - win.sourceStartSec) / winSpeed;
       if (Number.isFinite(audioOut) && Math.abs(audioOut - t) <= AUDIO_HARD_DRIFT_SEC) return audioOut;
     }
     return null;
@@ -3255,8 +3324,24 @@ export class SequencePlayer {
       const audio = this._audioElements.get(track.slot);
       if (!audio) continue;
       const win = findAudioWindow(track.windows, t, 0.005, -0.005, this._syncWindowHints, track.slot);
+      if (win && win.reverse) {
+        // HTML <audio> cannot natively play backwards; cleanly pause/mute during reversed locked windows.
+        audio.pause?.();
+        if (force) {
+          const winSpeed = Number.isFinite(Number(win.speed)) && Number(win.speed) > 0 ? Number(win.speed) : 1;
+          safeSetCurrentTime(audio, Math.max(0, win.sourceStartSec + Math.max(0, win.outputEndSec - t) * winSpeed));
+        }
+        continue;
+      }
       if (win && this._playing) {
-        const expected = Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec));
+        const winSpeed = Number.isFinite(Number(win.speed)) && Number(win.speed) > 0 ? Number(win.speed) : 1;
+        const targetRate = clamp(this._playbackRate * winSpeed, 0.0625, 16);
+        if (Math.abs((Number(audio.playbackRate) || 1) - targetRate) >= AUDIO_VALUE_EPSILON) {
+          audio.playbackRate = targetRate;
+          const last = this._audioLastApplied.get(track.slot);
+          if (last) last.playbackRate = targetRate;
+        }
+        const expected = Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec) * winSpeed);
         const cur = Number(audio.currentTime) || 0;
         const wasPaused = audio.paused !== false;
         const canDriftSeek = (audio.readyState ?? 1) >= 1 && !audio.seeking;
@@ -3277,7 +3362,8 @@ export class SequencePlayer {
       } else {
         audio.pause?.();
         if (win && force) {
-          safeSetCurrentTime(audio, Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec)));
+          const winSpeed = Number.isFinite(Number(win.speed)) && Number(win.speed) > 0 ? Number(win.speed) : 1;
+          safeSetCurrentTime(audio, Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec) * winSpeed));
         }
       }
     }
@@ -4099,6 +4185,7 @@ export class SequencePlayer {
       const clampedLocal = clamp(rawLocal, 0, outputDur);
       this._outputTime = seg.outputStartSec + clampedLocal;
     }
+    this.renderColorGradeFrame();
 
     // Check active playRegion boundary first.
     if (this._region && this._outputTime >= this._region.end - REGION_END_EPSILON_SEC) {
@@ -4228,7 +4315,21 @@ export class SequencePlayer {
 
   updatePlaylist(nextPlaylist) {
     if (!nextPlaylist || this._destroyed) return;
-    if (this.playlist && nextPlaylist.key === this.playlist.key) return;
+    // Authoritative playlist updates (commit, undo/redo, checkpoint restore, project switch, MCP sync)
+    // supersede any transient live-drag overrides.
+    this._gradeOverrides.clear();
+    this._lookLutOverride = undefined;
+    // Always sync non-destructive color grades / look_lut without reloading video slots.
+    if (this.playlist && nextPlaylist.key === this.playlist.key) {
+      this.playlist.lookLut = nextPlaylist.lookLut ?? null;
+      const curSegs = this.playlist.segments ?? [];
+      const nextSegs = nextPlaylist.segments ?? [];
+      for (let i = 0; i < Math.min(curSegs.length, nextSegs.length); i += 1) {
+        curSegs[i].colorGrade = nextSegs[i].colorGrade ?? null;
+      }
+      this.renderColorGradeFrame();
+      return;
+    }
 
     const prevPlaylist = this.playlist;
     const prevTime = this._outputTime;
@@ -4469,7 +4570,13 @@ export class SequencePlayer {
     const label = seg.kind === 'bridge'
       ? `Bridge ${seg.clipNumber ?? ''}`.trim()
       : `Clip ${seg.clipNumber ?? 1}/${totalBoxes || 1}`;
-    return [{ id: 'active', slot: 'a', label, video }];
+    const gradedCanvas = (
+      this._gradeCanvas
+      && !this._gradeCanvas.hidden
+      && Number(this._gradeCanvas.width) > 0
+      && Number(this._gradeCanvas.height) > 0
+    ) ? this._gradeCanvas : null;
+    return [{ id: 'active', slot: 'a', label, video: gradedCanvas || video }];
   }
 
   get viewerZoom() { return this._viewportController?.viewerZoom ?? 'fit'; }
@@ -4522,6 +4629,164 @@ export class SequencePlayer {
     this._viewportController?.syncLayout();
   }
 
+  // -------------------------------------------------------------------------
+  // Real-time WebGL2 primary color grading & 3D LUT preview (+ CSS fallback)
+  // -------------------------------------------------------------------------
+
+  get webgl2GradingAvailable() {
+    return Boolean(this._gradeRenderer?.webgl2Available);
+  }
+
+  setSegmentGrade(boxId, grade) {
+    if (!boxId || this._destroyed) return;
+    if (grade == null) {
+      this._gradeOverrides.delete(boxId);
+    } else {
+      const norm = normalizeColorGrade(grade);
+      if (!norm) this._gradeOverrides.delete(boxId);
+      else this._gradeOverrides.set(boxId, norm);
+      if (norm?.lut_name) this._ensureLutLoaded(norm.lut_name);
+    }
+    this.renderColorGradeFrame();
+  }
+
+  setLookLut(lookLut) {
+    if (this._destroyed) return;
+    this._lookLutOverride = lookLut === undefined ? undefined : normalizeLookLut(lookLut);
+    if (this._lookLutOverride?.lut_name) this._ensureLutLoaded(this._lookLutOverride.lut_name);
+    this.renderColorGradeFrame();
+  }
+
+  clearGradeOverrides() {
+    if (this._destroyed) return;
+    this._gradeOverrides.clear();
+    this._lookLutOverride = undefined;
+    this.renderColorGradeFrame();
+  }
+
+  invalidateLutCache() {
+    if (this._destroyed) return;
+    this._lutCache.clear();
+    this._lutFailedAt?.clear();
+    this._gradeRenderer?.invalidateLuts?.();
+    this.renderColorGradeFrame();
+  }
+
+  setGradeBypass(bypass) {
+    if (this._destroyed) return;
+    this._gradeBypass = Boolean(bypass);
+    this.renderColorGradeFrame();
+  }
+
+  setParsedLut(lutName, parsedLut) {
+    if (!lutName) return;
+    if (parsedLut) this._lutCache.set(lutName, parsedLut);
+    else this._lutCache.delete(lutName);
+    this.renderColorGradeFrame();
+  }
+
+  _effectiveLookLut() {
+    return this._lookLutOverride !== undefined ? this._lookLutOverride : (this.playlist?.lookLut ?? null);
+  }
+
+  _effectiveGradeForSegment(seg) {
+    if (!seg || seg.kind !== 'box') return null;
+    if (seg.boxId && this._gradeOverrides.has(seg.boxId)) {
+      return this._gradeOverrides.get(seg.boxId);
+    }
+    return seg.colorGrade ?? null;
+  }
+
+  _ensureLutLoaded(lutName) {
+    if (!lutName || this._lutCache.has(lutName) || !this._fetchImpl) return;
+    const failedAt = this._lutFailedAt?.get(lutName);
+    if (failedAt != null && (Date.now() - failedAt) < 5000) return;
+    this._lutFailedAt?.delete(lutName);
+    this._lutCache.set(lutName, 'loading');
+    const url = `/h3c/api/v1/luts/${encodeURIComponent(lutName)}`;
+    Promise.resolve(this._fetchImpl(url))
+      .then((res) => (res && res.ok ? res.text() : null))
+      .then((text) => {
+        if (this._destroyed) return;
+        if (!text) {
+          this._lutCache.delete(lutName);
+          this._lutFailedAt?.set(lutName, Date.now());
+          return;
+        }
+        try {
+          const parsed = parseCubeLut(text, {name: lutName});
+          this._lutFailedAt?.delete(lutName);
+          this._lutCache.set(lutName, parsed);
+          this.renderColorGradeFrame();
+        } catch {
+          this._lutCache.delete(lutName);
+          this._lutFailedAt?.set(lutName, Date.now());
+        }
+      })
+      .catch(() => {
+        if (!this._destroyed) {
+          this._lutCache.delete(lutName);
+          this._lutFailedAt?.set(lutName, Date.now());
+        }
+      });
+  }
+
+  renderColorGradeFrame() {
+    if (this._destroyed || !this._gradeCanvas) return;
+    const segments = this.playlist?.segments ?? [];
+    const seg = segments[this._activeIndex] ?? null;
+    const active = this._activeSlot();
+    const standby = this._standbySlot();
+    if (standby?.style) standby.style.filter = '';
+
+    if (this._gradeBypass || !seg || seg.kind === 'gap' || !active) {
+      this._gradeCanvas.hidden = true;
+      if (active?.style) active.style.filter = '';
+      return;
+    }
+
+    const grade = this._effectiveGradeForSegment(seg);
+    const lookLut = this._effectiveLookLut();
+    const gradeActive = isColorGradeActive(grade);
+    const lookActive = isLookLutActive(lookLut);
+
+    if (!gradeActive && !lookActive) {
+      this._gradeCanvas.hidden = true;
+      if (active.style) active.style.filter = '';
+      return;
+    }
+
+    if (gradeActive && grade?.lut_name) this._ensureLutLoaded(grade.lut_name);
+    if (lookActive && lookLut?.lut_name) this._ensureLutLoaded(lookLut.lut_name);
+
+    const clipLutObj = gradeActive && grade?.lut_name ? this._lutCache.get(grade.lut_name) : null;
+    const lookLutObj = lookActive && lookLut?.lut_name ? this._lutCache.get(lookLut.lut_name) : null;
+    const clipLut = clipLutObj && clipLutObj !== 'loading' ? clipLutObj : null;
+    const lookLutParsed = lookLutObj && lookLutObj !== 'loading' ? lookLutObj : null;
+
+    if (this._gradeRenderer?.webgl2Available) {
+      const rendered = this._gradeRenderer.renderFrame(active, {
+        grade: gradeActive ? grade : null,
+        clipLut,
+        lookLut: lookLutParsed,
+        lookLutIntensity: lookActive ? Number(lookLut.lut_intensity ?? 1) : 0,
+      });
+      if (rendered) {
+        this._gradeCanvas.hidden = false;
+        if (active.style) active.style.filter = '';
+        if (this._scopesDrawer?.open) this._scopesDrawer.requestSample?.();
+        return;
+      }
+    }
+
+    // Graceful CSS filter fallback when WebGL2 is unavailable or video frame not yet decoded
+    this._gradeCanvas.hidden = true;
+    if (active.style) {
+      active.style.filter = gradeActive ? buildCssFilterFallback(grade) : '';
+    }
+    if (this._scopesDrawer?.open) this._scopesDrawer.requestSample?.();
+  }
+
   destroy() {
     this._destroyed = true;
     this._scrubPlaylistEpoch += 1;
@@ -4534,6 +4799,10 @@ export class SequencePlayer {
     this._scrubAudioPending.clear();
     this._scrubAudioFailed.clear();
     this.release();
+    this._gradeRenderer?.destroy();
+    this._gradeRenderer = null;
+    this._lutCache.clear();
+    this._gradeOverrides.clear();
     this._scopesDrawer?.destroy();
     this._scopesDrawer = null;
     this._viewportController?.destroy();

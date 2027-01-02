@@ -93,6 +93,15 @@ If `box_id` is included in the JSON body it must match the path `clip_id` (a
 mismatch returns 400); success advances the revision and returns the updated
 project alongside `extend_plan`.
 
+GET `/h3c/api/v1/luts` lists validated `.cube` 1D/3D LUTs in the configured
+Studio LUT directory, and GET `/h3c/api/v1/luts/{lut_name}` streams a validated
+`.cube` file's UTF-8 text (rejecting path traversal, symlink escapes, and grid
+sizes above 65x65x65). PUT `/h3c/api/v1/projects/{project_id}/clips/{clip_id}/color-grade`
+updates or resets a clip's non-destructive `clip-edits-1` primary `color_grade`
+under `expected_revision` without altering `layout_key()`, and
+PUT `/h3c/api/v1/projects/{project_id}/look-lut` sets or clears the optional
+sequence-level `look_lut`.
+
 Each track in `timeline.tracks[]` accepts an optional boolean `"locked"` (`true`
 when locked; omitted when unlocked). While a track remains `"locked": true`,
 mutating its `boxes`, `audio_clips` (except `muted`/`solo` auditioning fields),

@@ -205,6 +205,8 @@ class Timeline:
     audio_pitch_preserve: list = field(default_factory=list)
     disabled: list = field(default_factory=list)
     generative_extend: list = field(default_factory=list)
+    color_grade: list = field(default_factory=list)
+    look_lut: dict | None = None
     patches: list = field(default_factory=list)
     markers: list = field(default_factory=list)
     # Imported video clips (`imported-videos-1`): parallel to boxes, excluded from Box so metadata never alters layout_key.
@@ -381,6 +383,8 @@ def parse(text):
     parsed.audio_pitch_preserve = [_audio_pitch_preserve(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.disabled = [_disabled(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.generative_extend = [_generative_extend(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.color_grade = [_color_grade(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.look_lut = _look_lut(data.get("look_lut"))
     parsed.markers = _markers(data.get("markers"))
     tracks.validate(parsed, data, lambda box, index: visible_frames(parsed, index))
     parsed.patches = []
@@ -829,19 +833,30 @@ def audio_box_spans(timeline):
     if timeline.tracks is not None:
         spans = []
         for index, box in enumerate(timeline.boxes):
+            rendered = _rendered_frames(timeline, index)
             if _is_clip_retimed(timeline, index):
                 span_start = box_start(timeline, index)
-                duration = visible_frames(timeline, index) / FPS
+                vis_frames = visible_frames(timeline, index)
+                span = dict(id=box.id, start=span_start, duration=vis_frames / FPS)
+                if rendered != vis_frames:
+                    span["base_duration"] = rendered / FPS
             else:
                 span_start = base_start(timeline, index)
-                duration = _rendered_frames(timeline, index) / FPS
-            spans.append(dict(id=box.id, start=span_start, duration=duration))
+                span = dict(id=box.id, start=span_start, duration=rendered / FPS)
+            spans.append(span)
     else:
         start, spans = 0, []
         for index, box in enumerate(timeline.boxes):
-            vis = visible_frames(timeline, index) / FPS
-            duration = vis if _is_clip_retimed(timeline, index) else _rendered_frames(timeline, index) / FPS
-            spans.append(dict(id=box.id, start=start, duration=duration))
+            vis_frames = visible_frames(timeline, index)
+            vis = vis_frames / FPS
+            rendered = _rendered_frames(timeline, index)
+            if _is_clip_retimed(timeline, index):
+                span = dict(id=box.id, start=start, duration=vis)
+                if rendered != vis_frames:
+                    span["base_duration"] = rendered / FPS
+            else:
+                span = dict(id=box.id, start=start, duration=rendered / FPS)
+            spans.append(span)
             start += vis
     _attach_inserted_bridges(timeline, spans)
     cache["audio_box_spans"] = spans
@@ -1478,6 +1493,29 @@ def _disabled(raw, n):
     if type(value) is not bool:
         raise _error(f"box {n} disabled must be true or false")
     return value
+
+
+def _color_grade(raw, n):
+    from . import clip_edits
+
+    value = raw.get("color_grade")
+    if value is None:
+        return None
+    try:
+        return clip_edits.normalize_color_grade(value, label=f"box {n} color_grade")
+    except ValueError as err:
+        raise _error(str(err)) from None
+
+
+def _look_lut(raw):
+    from . import clip_edits
+
+    if raw is None:
+        return None
+    try:
+        return clip_edits.normalize_look_lut(raw, label="look_lut")
+    except ValueError as err:
+        raise _error(str(err)) from None
 
 
 def _markers(raw):
@@ -2291,6 +2329,32 @@ def box_generative_extend(timeline, index):
 def has_disabled_clips(timeline):
     """Whether any box in `timeline` is non-destructively disabled."""
     return any(getattr(timeline, "disabled", ()) or ())
+
+
+def clip_color_grade(timeline, index):
+    """Return normalized per-clip `color_grade` dict for box `index`, or None."""
+    grades = getattr(timeline, "color_grade", ())
+    if 0 <= index < len(grades) and isinstance(grades[index], dict):
+        return grades[index]
+    return None
+
+
+def timeline_look_lut(timeline):
+    """Return normalized sequence-level `look_lut` dict on `timeline`, or None."""
+    lut = getattr(timeline, "look_lut", None)
+    return lut if isinstance(lut, dict) else None
+
+
+def has_active_color_grades(timeline):
+    """Return True when any clip has an active `color_grade` or the sequence has an active `look_lut`."""
+    from . import clip_edits
+
+    if clip_edits.is_look_lut_active(timeline_look_lut(timeline)):
+        return True
+    return any(
+        clip_edits.is_color_grade_active(grade)
+        for grade in (getattr(timeline, "color_grade", ()) or ())
+    )
 
 
 def _resolve_take_box_index(timeline, take_id, manifest=None, *, box_id_to_index=None, created_to_index=None):

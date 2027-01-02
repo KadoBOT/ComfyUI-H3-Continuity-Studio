@@ -3552,6 +3552,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
     with sequence_lock(folder):
         from . import cut_transitions as ct
         ct_fp = ct.fingerprint_payload(getattr(timeline, "cut_transitions", None)) if timeline is not None else ()
+        cg_fp = sequence_mastering.grade_fingerprint(timeline) if timeline is not None else None
         if kind == "draft" and spec.get("is_default_mp4", True):
             try:
                 sources = audio_tracks.soundtrack_sources(soundtrack)
@@ -3559,7 +3560,8 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
                 sources = ()
             existing_master = store.current_full_video(folder, manifest, [*spliced, *replaced], sources,
                                                        key="full_video", blend_seams=True,
-                                                       loop_trim=effective_loop_trim, mastering=mastering_opts, cut_transitions=ct_fp)
+                                                       loop_trim=effective_loop_trim, mastering=mastering_opts,
+                                                       cut_transitions=ct_fp, color_grade_hash=cg_fp)
             if existing_master is not None and not (unique_filename and existing_master.get("file") == f"{name}{VIDEO_KINDS['full'][1]}"):
                 return f"Full video: {os.path.join(folder, existing_master['file'])}."
         if background:
@@ -3839,15 +3841,17 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
         return None, _not_rebuilt(error)
     from . import cut_transitions as ct
     ct_fp = ct.fingerprint_payload(getattr(timeline, "cut_transitions", None)) if timeline is not None else ()
+    cg_fp = sequence_mastering.grade_fingerprint(timeline) if timeline is not None else None
     fingerprint = store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources,
                                                blend_seams=blend_seams, loop_trim=loop_trim,
-                                               cut_transitions=ct_fp, delivery_key=dkey)
+                                               cut_transitions=ct_fp, delivery_key=dkey, color_grade_hash=cg_fp)
     if fingerprint is None:
         return None, "Full video not rebuilt: a segment video or audio source is missing."
     master_fingerprint = (fingerprint if blend_seams
                           else store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources,
                                                             blend_seams=True, loop_trim=loop_trim,
-                                                            cut_transitions=ct_fp, delivery_key=dkey))
+                                                            cut_transitions=ct_fp, delivery_key=dkey,
+                                                            color_grade_hash=cg_fp))
     try:
         if has_range:
             virtual_parts = _virtual_parts_for_range(
@@ -4002,9 +4006,11 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             seam_samples=seam_samples,
             clip_spans=clip_spans,
         )
+    from . import timeline as rules
+    has_grades = timeline is not None and rules.has_active_color_grades(timeline)
     window_scenes = (
         sequence_mastering.window_scenes_for_ordered_parts(video_ordered, timeline=timeline)
-        if sequence_mastering.is_video_active(mastering_opts)
+        if (sequence_mastering.is_video_active(mastering_opts) or has_grades)
         else None
     )
     from . import export_seams
@@ -4017,12 +4023,13 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "segment_indices": [seg["index"] for seg in segments] if has_range else None,
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
-            "build_fingerprint": sequence_mastering.cache_tag(fingerprint, mastering_opts),
+            "build_fingerprint": sequence_mastering.cache_tag(fingerprint, mastering_opts, timeline=timeline),
             "mastering": mastering_opts, "window_scenes": window_scenes,
             "has_soundtrack": bool(soundtrack), "ordered": copy.deepcopy(ordered), "timeline": timeline,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
             "has_active_transitions": has_active_transitions, "cut_transitions": ct_fp,
-            "loop_trim": bool(loop_trim), "delivery": spec, "timeline": timeline,
+            "color_grade_hash": cg_fp,
+            "loop_trim": bool(loop_trim), "delivery": spec,
             "active_bridges": active_bridge_ids,
             "windows": _video_windows(folder, video_ordered),
             "output_trim": video_output_trim,
@@ -4236,9 +4243,16 @@ def _finish_full_video(plan):
     }
     if seams and any(item is not None for item in seams):
         kwargs["seams"] = seams
-    if sequence_mastering.is_video_active(mastering_opts):
+    from . import timeline as rules
+    plan_tl = plan.get("timeline")
+    plan_has_grades = plan_tl is not None and rules.has_active_color_grades(plan_tl)
+    if sequence_mastering.is_video_active(mastering_opts) or plan_has_grades:
         kwargs["color_match"] = mastering_opts["color_match"]
         kwargs["window_scenes"] = plan.get("window_scenes")
+        if plan_tl is not None:
+            plan_look = rules.timeline_look_lut(plan_tl)
+            if plan_look is not None:
+                kwargs["look_lut"] = plan_look
     if transitions and any(item is not None for item in transitions):
         kwargs["transitions"] = transitions
     if caption_renderer is not None:
@@ -4310,9 +4324,11 @@ def _finish_full_video(plan):
                 joined = [entry for entry in view["segments"] if entry["index"] in index_set]
             else:
                 joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
+            cg_fp = plan.get("color_grade_hash")
             if (joined != plan["segments"] or store.full_video_fingerprint(
                     folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                    blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):
+                    blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey,
+                    color_grade_hash=cg_fp) != expected_fp):
                 discarded_written = True
                 kept_stems = _kept_manifest_stems(latest) | pinned
                 kept_subtitles = _kept_manifest_subtitles(latest) | pinned
@@ -4321,7 +4337,7 @@ def _finish_full_video(plan):
             elif (not unique_filename and kind == "draft" and store.current_full_video(
                     folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                     key="full_video", blend_seams=True, loop_trim=loop_trim,
-                    mastering=mastering_opts, cut_transitions=ct_fp) is not None):
+                    mastering=mastering_opts, cut_transitions=ct_fp, color_grade_hash=cg_fp) is not None):
                 superseded_existing = latest["full_video"]["file"]
                 kept_stems = _kept_manifest_stems(latest) | pinned
                 kept_subtitles = _kept_manifest_subtitles(latest) | pinned

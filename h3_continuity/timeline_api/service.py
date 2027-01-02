@@ -76,19 +76,21 @@ def _expected_export_candidates(seq_folder, req, manifest, spec, quality, *, par
         return True, [("track_full", master_fp), ("track_draft", draft_fp)]
     loop_trim = rules.is_loop_trim_active(parsed)
     dkey = delivery.delivery_fingerprint_key(spec)
+    from .. import sequence_mastering
+    cg_fp = sequence_mastering.grade_fingerprint(parsed)
     if not is_default_mp4:
         fp = store.full_video_fingerprint(
             seq_folder, manifest, (), (), blend_seams=(quality == "master"), loop_trim=loop_trim,
-            delivery_key=dkey,
+            delivery_key=dkey, color_grade_hash=cg_fp,
         )
         return False, [("delivery_video", fp)]
     master_fp = store.full_video_fingerprint(
-        seq_folder, manifest, (), (), blend_seams=True, loop_trim=loop_trim
+        seq_folder, manifest, (), (), blend_seams=True, loop_trim=loop_trim, color_grade_hash=cg_fp,
     )
     if quality == "master":
         return False, [("full_video", master_fp)]
     draft_fp = store.full_video_fingerprint(
-        seq_folder, manifest, (), (), blend_seams=False, loop_trim=loop_trim
+        seq_folder, manifest, (), (), blend_seams=False, loop_trim=loop_trim, color_grade_hash=cg_fp,
     )
     return False, [("full_video", master_fp), ("draft_video", draft_fp)]
 
@@ -392,6 +394,135 @@ class TimelineAPI:
         )
         updated = self.update_project(project_id, {**doc, "expected_revision": expected_revision})
         return {**updated, "extend_plan": plan.to_dict()}
+
+    def list_luts(self):
+        from .. import lut as lut_mod
+
+        lut_dir = getattr(self, "lut_dir", None)
+        return {
+            "api_version": 1,
+            "luts": lut_mod.list_luts(lut_dir),
+        }
+
+    def get_lut_text(self, lut_name):
+        from .. import lut as lut_mod
+
+        lut_dir = lut_mod.resolve_lut_directory(getattr(self, "lut_dir", None))
+        try:
+            text, _, _ = lut_mod.read_lut_text(lut_dir, lut_name)
+            # Validate syntax before returning to client
+            lut_mod.parse_cube_lut(text, name=lut_name)
+            return text
+        except FileNotFoundError:
+            raise APIError("not_found", f"LUT {lut_name!r} was not found.", status=404) from None
+        except ValueError as err:
+            raise APIError("invalid_request", str(err), status=400, path="/lut_name") from None
+
+    def set_clip_color_grade(self, project_id, clip_id, body):
+        from .. import clip_edits
+
+        if not isinstance(body, dict):
+            raise APIError("invalid_request", "Request must be a JSON object.", status=400)
+        expected_revision = body.get("expected_revision")
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise APIError("invalid_request", "expected_revision must be a positive integer.", status=400, path="/expected_revision")
+        current = self.records.get_project(project_id)
+        self.records._check_edit(current, expected_revision)
+        doc = {
+            key: copy.deepcopy(current[key])
+            for key in ("name", "timeline", "settings", "assets", "consumer", "semantic_boxes")
+            if key in current
+        }
+        tl = doc.setdefault("timeline", {"version": 1, "boxes": []})
+        boxes = tl.get("boxes") or []
+        target_box = next((b for b in boxes if isinstance(b, dict) and b.get("id") == clip_id), None)
+        if target_box is None:
+            raise APIError("not_found", f"Clip {clip_id!r} was not found in project.", status=404, path="/clip_id")
+        reset = bool(body.get("reset", False))
+        if reset:
+            raw_grade = None
+        else:
+            incoming = body.get("color_grade")
+            if incoming is None:
+                raw_grade = None
+            elif isinstance(incoming, dict) and not bool(body.get("replace", False)):
+                existing = target_box.get("color_grade")
+                raw_grade = dict(existing) if isinstance(existing, dict) else {}
+                raw_grade.update(incoming)
+            else:
+                raw_grade = incoming
+        try:
+            normalized = clip_edits.normalize_color_grade(raw_grade, label="color_grade")
+        except ValueError as err:
+            raise APIError("invalid_request", str(err), status=422, path="/color_grade") from None
+        if normalized is None or not clip_edits.is_color_grade_active(normalized) and normalized.get("enabled", True):
+            target_box.pop("color_grade", None)
+            effective_grade = None
+        else:
+            target_box["color_grade"] = normalized
+            effective_grade = normalized
+            reqs = tl.setdefault("requires", [])
+            if "clip-edits-1" not in reqs:
+                reqs.append("clip-edits-1")
+                reqs.sort()
+        updated = self.update_project(project_id, {**doc, "expected_revision": expected_revision})
+        return {**updated, "clip_id": clip_id, "color_grade": effective_grade}
+
+    def set_look_lut(self, project_id, body):
+        from .. import clip_edits
+
+        if not isinstance(body, dict):
+            raise APIError("invalid_request", "Request must be a JSON object.", status=400)
+        expected_revision = body.get("expected_revision")
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise APIError("invalid_request", "expected_revision must be a positive integer.", status=400, path="/expected_revision")
+        current = self.records.get_project(project_id)
+        self.records._check_edit(current, expected_revision)
+        doc = {
+            key: copy.deepcopy(current[key])
+            for key in ("name", "timeline", "settings", "assets", "consumer", "semantic_boxes")
+            if key in current
+        }
+        tl = doc.setdefault("timeline", {"version": 1, "boxes": []})
+        reset = bool(body.get("reset", False))
+        if reset:
+            raw_lut = None
+        else:
+            incoming = body.get("look_lut")
+            if incoming is None:
+                raw_lut = None
+            elif isinstance(incoming, dict):
+                if "lut_name" not in incoming:
+                    existing_look = tl.get("look_lut")
+                    if isinstance(existing_look, str):
+                        raw_lut = {"lut_name": existing_look, **incoming}
+                    elif isinstance(existing_look, dict):
+                        raw_lut = dict(existing_look)
+                        raw_lut.update(incoming)
+                    else:
+                        raw_lut = incoming
+                elif incoming["lut_name"] is None or (isinstance(incoming["lut_name"], str) and not incoming["lut_name"].strip()):
+                    raw_lut = None
+                else:
+                    existing_look = tl.get("look_lut")
+                    raw_lut = dict(existing_look) if isinstance(existing_look, dict) else {}
+                    raw_lut.update(incoming)
+            else:
+                raw_lut = incoming
+        try:
+            normalized = clip_edits.normalize_look_lut(raw_lut, label="look_lut")
+        except ValueError as err:
+            raise APIError("invalid_request", str(err), status=422, path="/look_lut") from None
+        if normalized is None:
+            tl.pop("look_lut", None)
+        else:
+            tl["look_lut"] = normalized
+            reqs = tl.setdefault("requires", [])
+            if "clip-edits-1" not in reqs:
+                reqs.append("clip-edits-1")
+                reqs.sort()
+        updated = self.update_project(project_id, {**doc, "expected_revision": expected_revision})
+        return {**updated, "look_lut": normalized}
 
     def plan_project(self, project_id, body):
         body = validate("plan_create", body)
@@ -782,7 +913,7 @@ class TimelineAPI:
             tag
             for _, fp in candidates
             if fp is not None
-            for tag in (fp, sequence_mastering.cache_tag(fp, requested_mastering))
+            for tag in (fp, sequence_mastering.cache_tag(fp, requested_mastering, timeline=parsed))
         }
 
         if track_mode:

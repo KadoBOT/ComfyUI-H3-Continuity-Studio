@@ -177,6 +177,38 @@ def register(instance, api):
         req_body = {**body, "box_id": clip_id}
         return web.json_response(await asyncio.to_thread(api.extend_clip, request.match_info["project_id"], req_body))
 
+    @route("get", "/luts")
+    async def luts_list(request, api):
+        return web.json_response(await asyncio.to_thread(api.list_luts))
+
+    @route("get", "/luts/{lut_name}")
+    async def lut_download(request, api):
+        text = await asyncio.to_thread(api.get_lut_text, request.match_info["lut_name"])
+        return web.Response(text=text, content_type="text/plain", charset="utf-8")
+
+    @route("put", "/projects/{project_id}/clips/{clip_id}/color-grade")
+    async def clip_color_grade(request, api):
+        body = await _body(request)
+        return web.json_response(
+            await asyncio.to_thread(
+                api.set_clip_color_grade,
+                request.match_info["project_id"],
+                request.match_info["clip_id"],
+                body,
+            )
+        )
+
+    @route("put", "/projects/{project_id}/look-lut")
+    async def project_look_lut(request, api):
+        body = await _body(request)
+        return web.json_response(
+            await asyncio.to_thread(
+                api.set_look_lut,
+                request.match_info["project_id"],
+                body,
+            )
+        )
+
     # Existing registration fixtures have no application; registration stays pure.
     if callable(api) and hasattr(instance, "app"):
         async def start(app):

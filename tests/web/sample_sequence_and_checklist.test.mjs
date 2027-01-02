@@ -137,9 +137,9 @@ function setupStudioDom() {
 
 setupStudioDom();
 
-const { Studio } = await import('../../web/h3c_studio.mjs?v=e76b4e6135d3');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=4d47d4195b54');
-const { TimelineHistory } = await import('../../web/h3c_history.mjs?v=1a2630e754ae');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=2295f1561304');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=717a0e4ae489');
+const { TimelineHistory } = await import('../../web/h3c_history.mjs?v=357d9cc23bca');
 const { parseJSON, stringifyJSON } = await import('../../web/h3c_project.mjs?v=13b1a5354f5a');
 
 function makeBlankHost({ onCreateSample = null } = {}) {
