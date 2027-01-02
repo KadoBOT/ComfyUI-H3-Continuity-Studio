@@ -19,7 +19,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, latents, media, run_record, scene_join, store, timing, validation
+from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, generation_history, latents, media, run_record, scene_join, store, timing, validation
 from .interrupt import check_interrupted
 
 CATEGORY = "H3 Continuity"
@@ -1257,6 +1257,7 @@ class H3C_SaveSegment(io.ComfyNode):
             folder = sequence.folder
             os.makedirs(folder, exist_ok=True)
             manifest = store.load_manifest(folder)
+            takes_before = len(manifest.get("takes") or [])
             keys = (segment.timeline or {}).get("splice", {})
             with store.SaveTransaction(folder, manifest) as tx:
                 if segment.regeneration:
@@ -1442,6 +1443,18 @@ class H3C_SaveSegment(io.ComfyNode):
                     if segment.timeline:
                         bridges.keep(folder, manifest, keys, now)
                     tx.commit(manifest)
+            archived_folders = [
+                t["folder"]
+                for t in (manifest.get("takes") or [])[takes_before:]
+                if isinstance(t, dict) and t.get("folder")
+            ]
+            generation_history.record_saved_entry(
+                sequence.name,
+                folder,
+                entry,
+                kind="box",
+                archived_folders=archived_folders,
+            )
             spliced = _spliced_bridges(folder, manifest, segment, keys)
 
             new = store.played_frames(entry)
@@ -1474,6 +1487,7 @@ class H3C_SaveSegment(io.ComfyNode):
             folder = sequence.folder
             os.makedirs(folder, exist_ok=True)
             manifest = store.load_manifest(folder)
+            takes_before = len(manifest.get("takes") or [])
             store.align(manifest, segment.box_order)
             earlier = bridges.saved(manifest, record["bridge"])
             with store.SaveTransaction(folder, manifest) as tx:
@@ -1514,6 +1528,19 @@ class H3C_SaveSegment(io.ComfyNode):
                 bridges.keep(folder, manifest, keys, now)
                 tx.commit(manifest)
 
+            archived_folders = [
+                t["folder"]
+                for t in (manifest.get("takes") or [])[takes_before:]
+                if isinstance(t, dict) and t.get("folder")
+            ]
+            generation_history.record_saved_entry(
+                sequence.name,
+                folder,
+                entry,
+                kind="bridge",
+                archived_folders=archived_folders,
+            )
+
             played = entry["played"]
             info = (f"Saved the bridge before box {sequence.index} of '{sequence.name}': {played} new frames "
                     f"({timing.seconds(played):.2f} s).")
@@ -1540,6 +1567,7 @@ class H3C_SaveSegment(io.ComfyNode):
             folder = sequence.folder
             os.makedirs(folder, exist_ok=True)
             manifest = store.load_manifest(folder)
+            takes_before = len(manifest.get("takes") or [])
             store.align(manifest, segment.box_order)
             earlier = layers.saved(manifest, record["layer"])
             with store.SaveTransaction(folder, manifest) as tx:
@@ -1570,6 +1598,19 @@ class H3C_SaveSegment(io.ComfyNode):
                 manifest.setdefault("layers", []).append(entry)
                 layers.keep(folder, manifest, set(record.get("layer_ids", [record["layer"]])), now)
                 tx.commit(manifest)
+
+            archived_folders = [
+                t["folder"]
+                for t in (manifest.get("takes") or [])[takes_before:]
+                if isinstance(t, dict) and t.get("folder")
+            ]
+            generation_history.record_saved_entry(
+                sequence.name,
+                folder,
+                entry,
+                kind="layer",
+                archived_folders=archived_folders,
+            )
 
             played = store.played_frames(entry)
             info = (f"Saved video {record['layer']} of clip {sequence.index} of '{sequence.name}': {played} frames "
@@ -1609,6 +1650,7 @@ class H3C_SaveSegment(io.ComfyNode):
             os.makedirs(folder, exist_ok=True)
             if manifest is None:
                 manifest = store.load_manifest(folder)
+            takes_before = len(manifest.get("takes") or [])
             now, created = unique_created(folder, manifest)
             earlier = next((item for item in manifest.get("patches", []) if item.get("patch") == patch_id), None)
 
@@ -1730,6 +1772,19 @@ class H3C_SaveSegment(io.ComfyNode):
 
                 manifest.setdefault("patches", []).append(entry)
                 tx.commit(manifest)
+
+            archived_folders = [
+                t["folder"]
+                for t in (manifest.get("takes") or [])[takes_before:]
+                if isinstance(t, dict) and t.get("folder")
+            ]
+            generation_history.record_saved_entry(
+                sequence.name,
+                folder,
+                entry,
+                kind="patch",
+                archived_folders=archived_folders,
+            )
 
             played = store.played_frames(entry)
             info = (f"Saved patch {patch_id} of clip {sequence.index} of '{sequence.name}': {played} frames "
@@ -2213,6 +2268,7 @@ class H3C_SaveSegment(io.ComfyNode):
 
                     store.save_segment(folder, entry, video, audio_latent, waveform)
 
+                    takes_before = len(manifest.get("takes") or [])
                     archived = store.archive_box(folder, manifest, box_id, now)
                     patch_ids = set(record.get("patch_ids") or [])
                     if patch_ids and manifest.get("patches"):
@@ -2230,6 +2286,18 @@ class H3C_SaveSegment(io.ComfyNode):
                     manifest["segments"].append(entry)
                     manifest["segments"].sort(key=lambda e: e["index"])
                     tx.commit(manifest)
+                archived_folders = [
+                    t["folder"]
+                    for t in (manifest.get("takes") or [])[takes_before:]
+                    if isinstance(t, dict) and t.get("folder")
+                ]
+                generation_history.record_saved_entry(
+                    sequence.name,
+                    folder,
+                    entry,
+                    kind="box",
+                    archived_folders=archived_folders,
+                )
             finally:
                 if staged_mp4 and os.path.exists(staged_mp4):
                     os.remove(staged_mp4)

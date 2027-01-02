@@ -29,7 +29,7 @@ import {
   clampViewerPan,
   createGuideSvgElement,
   StageViewportController,
-} from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
+} from './h3c_stage_viewport.mjs?v=108685bf3792';
 import {
   normalizeColorGrade,
   isColorGradeActive,

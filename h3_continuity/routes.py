@@ -26,6 +26,7 @@ from . import (
     delivery_queue,
     diagnostics,
     field_assist,
+    generation_history,
     imported_videos,
     library_service,
     llm,
@@ -228,6 +229,7 @@ CLEAR_TAKE_ROUTE = "/h3c/timeline/takes/clear"
 RECONCILE_TAKES_ROUTE = "/h3c/timeline/takes/reconcile"
 DELETE_TAKES_ROUTE = "/h3c/timeline/takes/delete"
 RATE_TAKE_ROUTE = "/h3c/timeline/takes/rate"
+GENERATIONS_HISTORY_ROUTE = "/h3c/timeline/generations/history"
 PREPARE_ROUTE = "/h3c/timeline/prepare"
 INSTRUCTIONS_ROUTE = "/h3c/timeline/instructions"
 BIBLE_ROUTE = "/h3c/timeline/bible"
@@ -1636,6 +1638,22 @@ async def timeline_delete_takes(request):
 
 async def timeline_rate_take(request):
     return await _takes_request(request, takes.rate)
+
+
+async def timeline_generations_history(request):
+    try:
+        query = dict(request.rel_url.query)
+        result = await _run(
+            _FAST_EXECUTOR,
+            generation_history.query_history,
+            query,
+            sequences_root_dir=continuity.sequences_root(),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_generations_history")
+    except (ValueError, TypeError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
 async def audio_info(request):
@@ -3911,6 +3929,7 @@ def register():
     routes.post(RECONCILE_TAKES_ROUTE)(timeline_reconcile_takes)
     routes.post(DELETE_TAKES_ROUTE)(timeline_delete_takes)
     routes.post(RATE_TAKE_ROUTE)(timeline_rate_take)
+    routes.get(GENERATIONS_HISTORY_ROUTE)(timeline_generations_history)
     routes.post(PREPARE_ROUTE)(timeline_prepare)
     routes.get(INSTRUCTIONS_ROUTE)(timeline_instructions)
     routes.get(TIMELINE_PROXY_ROUTE)(timeline_proxy)

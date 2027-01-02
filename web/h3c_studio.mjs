@@ -1,6 +1,7 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=9c4c93a4ede6';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f5e913307a62';
 import {LibraryManager} from './h3c_library_manager.mjs?v=68f0806d4025';
+import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=5044be773c54';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -16,15 +17,15 @@ import { addPictures } from './h3c_pictures.mjs?v=db0358d865c7';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=e358213e6fad';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=14c8e6812e76';
-import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=fc97df429c5d';
+import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=108685bf3792';
 import {
   ComparePlayer,
   describeCandidate,
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=60023d1c2e23';
+} from './h3c_compare_player.mjs?v=e585d04f62f1';
 import {historyShortcut} from './h3c_history.mjs?v=357d9cc23bca';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -35,7 +36,7 @@ import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=06960937f25b';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f6b3e8867dd4';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f1771732b277';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=84af68d3bbc0';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=7b4b670e2072';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=c90d8c51571d';
@@ -1054,6 +1055,7 @@ const CSS = `
 .h3cx-preflight-banner { flex:0 0 auto; display:flex; flex-direction:column; gap:8px; padding:10px 14px; font-size:12px;
   background:#362226; color:#ffd9d4; border-bottom:1px solid #7a3e47; }
 .h3cx-preflight-banner.is-warn { background:#352c1d; color:#ffe6bc; border-bottom-color:#7c6234; }
+.h3cx-preflight-banner.is-resolved { background:#1d3328; color:#d2f6e1; border-bottom-color:#356f52; }
 .h3cx-preflight-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .h3cx-preflight-title { font-weight:600; flex:1 1 auto; min-width:0; }
 .h3cx-preflight-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
@@ -2240,6 +2242,10 @@ export class Studio {
     this.undoButton = button('Undo', 'Undo the last Timeline edit (Ctrl/Cmd+Z outside text fields)', () => this.host?.undo());
     this.redoButton = button('Redo', 'Redo the last undone edit (Ctrl/Cmd+Shift+Z or Ctrl+Y outside text fields)', () => this.host?.redo());
     this.historyButton = button('History', 'Jump to an earlier or later Timeline state', () => this.openHistory());
+    this.genHistoryToggle = button('Generation History', 'Browse and reuse past prompts, seeds, and renders across projects', () => this.toggleGenerationHistory(), 'h3cx-gen-history-toggle');
+    this.genHistoryToggle.setAttribute('aria-controls', 'h3cx-gen-history');
+    this.genHistoryToggle.setAttribute('aria-expanded', 'false');
+    this.genHistoryToggle.setAttribute('aria-pressed', 'false');
     this.downloadVideo = button('Download video', '', () => {
       const download = this.host?.editor.regions().download;
       if (!this.downloadVideo.disabled) download?.click();
@@ -2313,10 +2319,10 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.genHistoryToggle,'takes','Generation History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.shortcutsButton, this.downloadVideo);
-    this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
+    this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle, this.genHistoryToggle);
     bar.append(close, this.nameEl, this.workspaceNav, this.toolsMenuWrap, this.summarySlot, this.savedSlot,
       el('span', 'h3cx-grow'), this.projectActions, this.paneToggles);
     this.bar = bar;
@@ -2391,6 +2397,7 @@ export class Studio {
       }
       for (const ctrl of [
         this.preflightRelinkAllBtn,
+        this.preflightRenderNowBtn,
         this.preflightRetryBtn,
         this.preflightRefreshBtn,
         this.preflightProceedBtn,
@@ -2428,6 +2435,21 @@ export class Studio {
       })
     ), 'h3ct-primary h3cx-preflight-relink-all');
     this.preflightRelinkAllBtn.hidden = true;
+    this.preflightRenderNowBtn = button('Render now', 'Start the pending render with the relinked models', () => (
+      this._runPreflightAction(this.preflightRenderNowBtn, 'Queueing…', async () => {
+        this.hideErrorNotice();
+        try {
+          if (typeof this.host?.runPendingPreflightAction === 'function') {
+            await this.host.runPendingPreflightAction();
+          } else {
+            await this.host?.recheckModelPreflight?.({ retry: true });
+          }
+        } catch (error) {
+          this._showRecoveryError('Could not queue render', error);
+        }
+      })
+    ), 'h3ct-primary h3cx-preflight-render-now');
+    this.preflightRenderNowBtn.hidden = true;
     this.preflightRetryBtn = button('Re-check & Render', 'Refresh installed ComfyUI models and retry rendering', () => (
       this._runPreflightAction(this.preflightRetryBtn, 'Checking…', async () => {
         this.hideErrorNotice();
@@ -2466,7 +2488,7 @@ export class Studio {
     this.preflightDismissBtn = button('Dismiss', 'Dismiss this model preflight notice', () => {
       this.host?.dismissModelPreflight?.();
     }, 'h3cx-preflight-dismiss');
-    preflightActions.append(this.preflightRelinkAllBtn, this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn, this.preflightDismissBtn);
+    preflightActions.append(this.preflightRelinkAllBtn, this.preflightRenderNowBtn, this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn, this.preflightDismissBtn);
     preflightHead.append(this.preflightTitle, preflightActions);
     this.preflightList = el('ul', 'h3cx-preflight-list');
     this.preflightBanner.append(preflightHead, this.preflightList);
@@ -3419,7 +3441,8 @@ export class Studio {
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.undoToast, this.statusToast, this.syncNoticeBanner, this.sizeMatchBanner, this.errorToast, activity, this.exportStatus);
-    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu);
+    this.genHistoryDrawer = new GenerationHistoryDrawer(this);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu, this.genHistoryDrawer.root);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -4196,17 +4219,51 @@ export class Studio {
       }
     };
     if (!report || report.ok) {
+      const hasPendingResolvedAction = typeof this.host?.hasPendingPreflightAction === 'function'
+        && Boolean(this.host.hasPendingPreflightAction());
+      const showResolvedReady = reason !== 'dismissed'
+        && hasPendingResolvedAction
+        && (reason === 'resolved' || report?.resolved === true || report?.ok === true);
+      if (showResolvedReady) {
+        const renderKey = 'resolved:ready';
+        if (this._lastPreflightKey === renderKey && !this.preflightBanner.hidden) return;
+        this._lastPreflightKey = renderKey;
+        this._preflightMissing = [];
+        this._preflightRowControls = [];
+        this.preflightBanner.classList.remove('is-warn');
+        this.preflightBanner.classList.add('is-resolved');
+        this.preflightBanner.setAttribute('role', 'status');
+        this.preflightBanner.hidden = false;
+        const readyMessage = 'All missing workflow models relinked. Ready to render.';
+        setText(this.preflightTitle, readyMessage);
+        if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
+        if (this.preflightRenderNowBtn) this.preflightRenderNowBtn.hidden = false;
+        if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = true;
+        if (this.preflightRefreshBtn) this.preflightRefreshBtn.hidden = true;
+        if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = true;
+        if (this.preflightList) {
+          this.preflightList.hidden = true;
+          this.preflightList.replaceChildren();
+        }
+        movePreflightFocus(this.preflightRenderNowBtn ?? this.preflightDismissBtn);
+        this.announcer?.announce(readyMessage, { politeness: 'polite' });
+        return;
+      }
       const wasVisible = !this.preflightBanner.hidden;
       const wasVisibleWithMissing = wasVisible && (this._preflightMissing?.length > 0);
       this.preflightBanner.hidden = true;
-      this.preflightBanner.classList.remove('is-warn');
+      this.preflightBanner.classList.remove('is-warn', 'is-resolved');
+      this.preflightBanner.setAttribute('role', 'alert');
       if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
+      if (this.preflightRenderNowBtn) this.preflightRenderNowBtn.hidden = true;
       if (this.preflightList) this.preflightList.replaceChildren();
       this._preflightRowControls = [];
       this._preflightMissing = [];
       this._lastPreflightKey = '';
       if (wasVisibleWithMissing && (reason === 'resolved' || report?.ok === true)) {
-        this.announcer?.announce('All missing workflow models relinked.', { politeness: 'polite' });
+        const resolvedMessage = 'All missing workflow models relinked.';
+        this.showStatusToast?.(resolvedMessage, { announce: false });
+        this.announcer?.announce(resolvedMessage, { politeness: 'polite' });
       } else if (wasVisible && reason === 'dismissed') {
         this.announcer?.announce('Model preflight notice dismissed.', { politeness: 'polite' });
       }
@@ -4237,8 +4294,11 @@ export class Studio {
     if (this._lastPreflightKey === renderKey && !this.preflightBanner.hidden) return;
     this._lastPreflightKey = renderKey;
     this._preflightMissing = missing;
+    this.preflightBanner.classList.remove('is-resolved');
     this.preflightBanner.classList.toggle('is-warn', unavailable);
+    this.preflightBanner.setAttribute('role', 'alert');
     this.preflightBanner.hidden = false;
+    if (this.preflightRenderNowBtn) this.preflightRenderNowBtn.hidden = true;
     if (unavailable) {
       setText(this.preflightTitle, report.warning || 'Model preflight could not check installed ComfyUI models.');
       if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
@@ -4338,8 +4398,13 @@ export class Studio {
     this._lastPreflightKey = '';
     this._preflightRowControls = [];
     this._preflightMissing = [];
-    if (this.preflightBanner) this.preflightBanner.hidden = true;
+    if (this.preflightBanner) {
+      this.preflightBanner.hidden = true;
+      this.preflightBanner.classList.remove('is-warn', 'is-resolved');
+      this.preflightBanner.setAttribute('role', 'alert');
+    }
     if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
+    if (this.preflightRenderNowBtn) this.preflightRenderNowBtn.hidden = true;
     if (this.preflightList) this.preflightList.replaceChildren();
   }
 
@@ -4482,7 +4547,7 @@ export class Studio {
     this._statusToastTimer = timer;
   }
 
-  showStatusToast(message, {error = false, autoHideMs = 5000} = {}) {
+  showStatusToast(message, {error = false, autoHideMs = 5000, announce = true} = {}) {
     const isError = Boolean(error);
     const text = isError
       ? (message == null || (typeof message === 'string' && !message.trim()) ? '' : formatUserError(message))
@@ -4501,7 +4566,9 @@ export class Studio {
     if (this.statusToastText) setText(this.statusToastText, text);
     this._statusToastAutoMs = (!isError && Number.isFinite(autoHideMs) && autoHideMs > 0) ? autoHideMs : 0;
     this._resumeStatusToastTimer();
-    this.announcer?.announce(text, {politeness: isError ? 'assertive' : 'polite'});
+    if (announce !== false) {
+      this.announcer?.announce(text, {politeness: isError ? 'assertive' : 'polite'});
+    }
   }
 
   hideStatusToast() {
@@ -6590,7 +6657,25 @@ export class Studio {
     this.openShortcutsDialog(options);
   }
 
+  toggleGenerationHistory() {
+    if (!this.genHistoryDrawer) return null;
+    return this.genHistoryDrawer.toggle({returnFocusTo: this.genHistoryToggle});
+  }
+
+  clearHistoryPreview() {
+    if (!this.chosen?.historyPreview) return;
+    this.chosen = this.resumeAt = null;
+    if (this.view === 'chosen' || this.view === 'compare') {
+      this.view = 'take';
+      this.setScreen();
+    }
+    if (!this.root?.hidden && this.host) {
+      this.refreshPlayer?.(this.host.watch?.() ?? { running: false, preview: null });
+    }
+  }
+
   close() {
+    this.genHistoryDrawer?.close({ restoreFocus: false });
     if (this.root.hidden) return;
     const closingHost = this.host;
     this.closeShortcutsDialog({ restoreFocus: false });
@@ -10195,6 +10280,33 @@ export class Studio {
     this.refreshHistory();
     if (this.inspectorTarget.kind === 'clip')
       this.inspectorTarget = {kind: 'clip', box: host.editor.box()?.id ?? null};
+    const historyCtx = {
+      boxId: host.editor.box()?.id ?? null,
+      projectId: (typeof host.projectId === 'function' ? host.projectId() : host.projectId)
+        ?? (typeof host.editor?.projectId === 'function' ? host.editor.projectId() : host.editor?.projectId)
+        ?? null,
+      sequence: (typeof host.sequenceName === 'function' ? host.sequenceName() : host.sequenceName)
+        ?? (typeof host.name === 'function' ? host.name() : host.name)
+        ?? (typeof host.editor?.name === 'function' ? host.editor.name() : host.editor?.name)
+        ?? null,
+    };
+    const prevHistoryCtx = this._lastHistoryContext;
+    const historyCtxChanged = prevHistoryCtx != null && (
+      prevHistoryCtx.boxId !== historyCtx.boxId
+      || prevHistoryCtx.projectId !== historyCtx.projectId
+      || prevHistoryCtx.sequence !== historyCtx.sequence
+    );
+    this._lastHistoryContext = historyCtx;
+    if (historyCtxChanged) {
+      if (this.chosen?.historyPreview) {
+        this.chosen = this.resumeAt = null;
+        if (this.view === 'chosen' || this.view === 'compare') {
+          this.view = 'take';
+          this.setScreen();
+        }
+      }
+      this.genHistoryDrawer?.onSelectionChanged?.();
+    }
     const watch = host.watch();
     const batch = host.batchState?.() ?? null;
     const batchActive = isBatchActive(batch);
@@ -14603,6 +14715,7 @@ export class Studio {
   // another clip's results do not establish that a file has been deleted.
   chosenAvailable(chosen) {
     const editor = this.host.editor;
+    if (chosen?.historyPreview && chosen?.video?.filename) return true;
     if (!chosen?.video?.filename || !editor.state.boxes.some(box => box.id === chosen.box)
       || (chosen.bridge && !editor.state.bridges?.some(bridge => bridge.before === chosen.box))) return false;
     if (chosen.patch) {
@@ -14833,8 +14946,8 @@ export class Studio {
     // The bridge view plays the take of the selected box's bridge; while the status is fetched again or rendering it keeps it.
     if (this.view === 'bridge' && (box?.id !== this.bridgeBox
       || (editor.status != null && !editor.bridgeStatusOf?.(this.bridgeBox)?.video && runningBridge !== this.bridgeBox))) this.view = 'take';
-    // A chosen take plays only while its box is selected.
-    const chosen = box && this.chosen?.box === box.id ? this.chosen : null;
+    // A chosen take plays only while its box is selected (unless it is a cross-clip/project history preview).
+    const chosen = this.chosen?.historyPreview ? this.chosen : (box && this.chosen?.box === box.id ? this.chosen : null);
     if ((this.view === 'chosen' || this.view === 'compare') && !chosen) this.view = 'take';
     const compareFileA = chosen ? (chosen.videoA ?? this._activeTakeVideoFor(chosen, box)) : null;
     const compareSrcA = compareFileA ? this.host.viewUrl(compareFileA) : null;
