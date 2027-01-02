@@ -787,8 +787,8 @@ def inspect(
                 len_ok = (
                     prior_entry is not None
                     and type(ge_prev_rendered) is int
-                    and prior_played == int(ge_prev_rendered)
                     and expected_base_frames is not None
+                    and int(ge_prev_rendered) in (prior_played, expected_base_frames)
                     and expected_base_frames + ge_added == int(box.frames)
                     and prior_played == int(prior_entry.get("frames") or 0) - prior_base_ctx
                 )

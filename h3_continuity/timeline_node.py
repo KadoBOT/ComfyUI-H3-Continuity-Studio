@@ -5195,8 +5195,8 @@ class H3C_Timeline(io.ComfyNode):
                 and prior_entry.get("latent_width") == width
                 and prior_entry.get("latent_height") == height
                 and type(ge_prev_rendered) is int
-                and prior_played == int(ge_prev_rendered)
                 and expected_base_frames is not None
+                and int(ge_prev_rendered) in (prior_played, expected_base_frames)
                 and expected_base_frames + ge_new_frames == int(box.frames)
                 and prior_played == int(prior_entry.get("frames") or 0) - prior_base_ctx_check
             )
@@ -5214,7 +5214,8 @@ class H3C_Timeline(io.ComfyNode):
                 base_valid = (
                     prior_audio is not None
                     and prior_played == prior_total_frames - prior_base_ctx
-                    and prior_played == int(ge_prev_rendered)
+                    and expected_base_frames is not None
+                    and int(ge_prev_rendered) in (prior_played, expected_base_frames)
                     and expected_base_frames + ge_new_frames == int(box.frames)
                 )
                 eff_anchor_ctx = ge_anchor_ctx

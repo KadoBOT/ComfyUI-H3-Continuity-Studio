@@ -572,6 +572,73 @@ class PendingExtendGuardrailsTest(unittest.TestCase):
                 self.assertTrue(bp_ok["box_meta"]["b1"]["generative_extend"]["has_prior_latent"])
                 self.assertFalse(bp_ok["box_meta"]["b1"]["generative_extend"]["fallback_full_render"])
 
+    def test_batch_plan_accepts_snapped_cut_continuing_head_extend(self):
+        with _optional_stubs():
+            from h3_continuity import batch_plan, timeline as rules
+
+            # Continuing 17k clip (prior_played=68, context_frames=39, frames=107) flipped to cut=True
+            # and head-extended by +17f: apply_extend_clip snaps previous_rendered_frames to
+            # expected_base_frames=73 and sets box.frames=90.
+            tl = {
+                "version": 1,
+                "boxes": [
+                    {"id": "b1", "frames": 56, "seed": 1, "prompt": "Shot 1"},
+                    {
+                        "id": "b2",
+                        "frames": 90,
+                        "cut": True,
+                        "trim_out": 85,
+                        "seed": 2,
+                        "prompt": "Shot 2",
+                        "generative_extend": {
+                            "direction": "head",
+                            "mode": "head_precursor",
+                            "generated_new_frames": 17,
+                            "anchor_context_frames": 39,
+                            "run_total_frames": 56,
+                            "previous_rendered_frames": 73,
+                            "head_frame_shift": 17,
+                        },
+                    },
+                ],
+            }
+
+            with tempfile.TemporaryDirectory() as tmp:
+                for stem in ("seg_001", "seg_002"):
+                    with open(os.path.join(tmp, f"{stem}.safetensors"), "wb") as fh:
+                        fh.write(b"fake")
+                manifest = {
+                    "version": 1,
+                    "segments": [
+                        {
+                            "index": 1,
+                            "stem": "seg_001",
+                            "frames": 56,
+                            "context_frames": 0,
+                            "latent_width": 640,
+                            "latent_height": 384,
+                            "timeline": {"box": "b1"},
+                        },
+                        {
+                            "index": 2,
+                            "stem": "seg_002",
+                            "frames": 107,
+                            "context_frames": 39,
+                            "latent_width": 640,
+                            "latent_height": 384,
+                            "timeline": {"box": "b2"},
+                        },
+                    ],
+                }
+                with open(os.path.join(tmp, "manifest.json"), "w", encoding="utf-8") as fh:
+                    json.dump(manifest, fh)
+
+                settings = {"width": 640, "height": 384, "context_frames": 39, "carry_audio": True}
+                parsed = rules.parse(json.dumps(tl))
+                bp = batch_plan.inspect(tmp, parsed, settings)
+                self.assertTrue(bp["box_meta"]["b2"]["generative_extend"]["has_prior_latent"])
+                self.assertFalse(bp["box_meta"]["b2"]["generative_extend"]["fallback_full_render"])
+
     def test_save_segment_refuses_truncated_stitch_and_never_stamps_done(self):
         with _optional_stubs():
             from h3_continuity import latents, nodes, store
