@@ -2542,7 +2542,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             abs_offset=_ctx_tok,
             spatial_mask=edit_mask_init,
         )
-        if photometric:
+        if photometric or wavelet_mode:
             spatial_photo_targets = _compute_phase_rgb_photometric_targets(
                 spatial_base_edit_in,
                 edit_mask_init,
@@ -2621,6 +2621,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
                 )
             else:
+                use_photometric = photometric or (wavelet_mode and spatial_anc_stats is not None)
                 if spatial_anc_stats is not None:
                     dev_st = _stats_on_device(spatial_anc_stats, video_x0.device, dev_spatial_stats_cache)
                     dev_key = str(video_x0.device)
@@ -2629,7 +2630,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                             device=video_x0.device, dtype=torch.float32
                         )
                     dev_spatial_base = dev_spatial_base_cache[dev_key]
-                    if photometric and spatial_photo_targets is not None:
+                    if use_photometric and spatial_photo_targets is not None:
                         if dev_key not in dev_spatial_photo_cache:
                             dev_spatial_photo_cache[dev_key] = {
                                 p: (
@@ -2658,7 +2659,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
                     end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
                     local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
-                    photometric=photometric, spatial_mask=edit_spatial_mask,
+                    photometric=use_photometric, spatial_mask=edit_spatial_mask,
                     spatial_mask_verified=(edit_spatial_mask is not None),
                     spatial_base=dev_spatial_base,
                     spatial_photo_targets=dev_spatial_photo,
@@ -2927,6 +2928,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     final_descriptor['spatial_mask_empty'] = True
                 elif spatial_anc_stats is not None:
                     final_descriptor['spatial_mask_reference'] = 'host_base'
+                    if wavelet_mode:
+                        final_descriptor['spatial_mask_fallback'] = 'photometric'
             if soft_cfg is not None:
                 final_descriptor['soft_prefix_sigma'] = round(float(getattr(soft_cfg, 'sigma', 0.0) or 0.0), 6)
                 if subspace_receipt is not None:
@@ -3349,6 +3352,11 @@ class H3C_ContinuityProtection(io.ComfyNode):
             gen_end = vm_edit.shape[2] - end_tok
             if ctx_tok < gen_end and not bool((vm_edit[:, :, ctx_tok:gen_end] > 0.5).any()):
                 message += ' Spatial mask empty: stabilization bypassed, frozen pixels preserved.'
+            elif eff_mode == 'wavelet_ot':
+                message += (
+                    ' Spatial mask active: wavelet_ot spatial fallback using host-base photometric anchoring '
+                    'on active pixels, frozen pixels preserved.'
+                )
             else:
                 message += ' Spatial mask active: stabilizing active pixels only, frozen pixels preserved.'
         t_opts = model.model_options.get('transformer_options', {})

@@ -1204,5 +1204,369 @@ class PrefixlessPatchProtectionTest(unittest.TestCase):
         self.assertTrue(torch.equal(restored.tensors[1], latent["samples"].tensors[1]))
 
 
+class WaveletOTSpatialMaskFallbackTest(unittest.TestCase):
+    def test_wavelet_ot_spatial_mask_reduces_rgb_drift_caches_targets_preserves_nullspace_and_records_diagnostics(self):
+        """Spatially masked wavelet_ot patches route to host-base photometric anchoring, cache targets, preserve 21D nullspace, and record fallback diagnostics."""
+        import comfy.utils
+        from h3_continuity import wavelet_ot
+
+        pinv = protection._H3_RGB_RIDGE_PINV
+        u_perp = wavelet_ot.H3_ORTHO_NULLSPACE_BASIS
+        small_rgb_drift = (torch.tensor([0.12, -0.09, 0.10]) @ pinv).view(1, 24, 1, 1, 1)
+
+        for patch_kind in ("ai_chunk", "keyframe_chunk"):
+            for dtype in (torch.float32, torch.bfloat16):
+                with self.subTest(patch_kind=patch_kind, dtype=dtype):
+                    latent, plan, front, base_video, ctx_tok, gen_end = make_spatial_patch(
+                        ending=True, patch_kind=patch_kind, has_spatial_mask=True, mask_pattern="half", dtype=dtype
+                    )
+                    base = patcher()
+                    descriptor = dict(
+                        method=protection.METHOD, source_box="box_1", source_index=1, source_stamp=[1, 2]
+                    )
+                    anchor_clip = torch.randn(1, 24, 12, 4, 4) * 0.35 + 0.2
+                    vm = latent["noise_mask"].tensors[0]
+                    edit_mask = vm[:, :, ctx_tok:gen_end]
+                    active_bool = (edit_mask > 0.5).expand_as(base_video[:, :, ctx_tok:gen_end])
+                    frozen_bool = ~active_bool
+
+                    def drift_predict(xx, _tt, **c):
+                        vid, aud = comfy.utils.unpack_latents(xx, c["latent_shapes"])
+                        drifted = vid.clone()
+                        drift = small_rgb_drift.to(device=vid.device, dtype=vid.dtype)
+                        m = edit_mask.to(device=vid.device, dtype=vid.dtype)
+                        drifted[:, :, ctx_tok:gen_end] = drifted[:, :, ctx_tok:gen_end] + drift * m
+                        return comfy.utils.pack_latents((drifted, aud))[0]
+
+                    with (
+                        mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+                        mock.patch.object(protection, "load_anchor_clip", return_value=(anchor_clip, 0)),
+                        mock.patch.object(protection, "_current_source"),
+                        mock.patch.object(
+                            protection,
+                            "_compute_per_token_rgb_photometric_targets",
+                            wraps=protection._compute_per_token_rgb_photometric_targets,
+                        ) as spy_photo,
+                        mock.patch.object(
+                            protection,
+                            "_stabilize_video",
+                            wraps=protection._stabilize_video,
+                        ) as spy_stab,
+                    ):
+                        model, prepared, owned, info = protection.H3C_ContinuityProtection.execute(
+                            base, latent, plan, enabled=True, strength=0.80, mode="wavelet_ot"
+                        ).args
+                        self.assertIn("Spatial mask active", info)
+                        self.assertIn("wavelet_ot", info)
+                        self.assertIn("photometric", info)
+                        # Precomputed once per active phase during execute() (<= 2 calls).
+                        self.assertGreater(spy_photo.call_count, 0)
+                        self.assertLessEqual(spy_photo.call_count, 2)
+                        spy_photo.reset_mock()
+
+                        (normal, denoised), guider = run(
+                            model, prepared, steps=3, custom_predict=drift_predict
+                        )
+                        # Zero recomputations across all sampling steps.
+                        self.assertEqual(spy_photo.call_count, 0)
+                        self.assertGreater(spy_stab.call_count, 0)
+                        for call in spy_stab.call_args_list:
+                            self.assertIs(call.kwargs.get("photometric"), True)
+                            self.assertIs(call.kwargs.get("match_mean"), False)
+                            self.assertIsNotNone(call.kwargs.get("spatial_photo_targets"))
+
+                    receipt = owned.protection_receipt
+                    self.assertTrue(receipt.complete)
+                    self.assertEqual(receipt.descriptor.get("protection_mode"), "wavelet_ot")
+                    self.assertIs(receipt.descriptor.get("spatial_mask"), True)
+                    self.assertEqual(receipt.descriptor.get("spatial_mask_reference"), "host_base")
+                    self.assertEqual(receipt.descriptor.get("spatial_mask_fallback"), "photometric")
+                    self.assertNotIn("spatial_mask_empty", receipt.descriptor)
+
+                    # Receipt serialization & validate_save round-trip preserves spatial_mask_fallback.
+                    raw_receipt = protection.serialize_receipt(receipt, normal["samples"])
+                    restored_receipt = protection.deserialize_receipt(raw_receipt)
+                    self.assertIsNotNone(restored_receipt)
+                    self.assertEqual(restored_receipt.descriptor.get("spatial_mask_fallback"), "photometric")
+
+                    # Measurable RGB exposure error reduction on active pixels after _stabilize_packed.
+                    expected_in = model.model.latent_format.process_in(base_video.float())
+                    shapes = [tuple(t.shape) for t in prepared["samples"].tensors]
+                    self.assertTrue(guider.denoised_outputs)
+                    raw_vid, _ = comfy.utils.unpack_latents(guider.raw_predictions[0], shapes)
+                    stab_vid, _ = comfy.utils.unpack_latents(guider.denoised_outputs[0], shapes)
+
+                    raw_edit = raw_vid[:, :, ctx_tok:gen_end].float()
+                    stab_edit = stab_vid[:, :, ctx_tok:gen_end].float()
+                    base_edit = expected_in[:, :, ctx_tok:gen_end].float()
+                    err_before = (raw_edit.masked_select(active_bool) - base_edit.masked_select(active_bool)).abs().mean().item()
+                    err_after = (stab_edit.masked_select(active_bool) - base_edit.masked_select(active_bool)).abs().mean().item()
+                    self.assertLess(err_after, err_before * 0.75)
+
+                    # 21D orthogonal nullspace ker(A^T) receives zero photometric perturbation in float32.
+                    if dtype == torch.float32:
+                        delta_edit = stab_edit - raw_edit
+                        ortho_delta = torch.einsum("bcthw,ck->bkthw", delta_edit, u_perp)
+                        self.assertLess(float(ortho_delta.abs().max().item()), 1e-5)
+
+                    # Frozen 0.0 mask pixels, prefix, and suffix remain bit-exact across outputs.
+                    expected_frozen = base_video[:, :, ctx_tok:gen_end].masked_select(frozen_bool)
+                    for output in (normal, denoised):
+                        out_v = output["samples"].tensors[0]
+                        self.assertEqual(out_v.dtype, dtype)
+                        self.assertTrue(bool(torch.isfinite(out_v).all()))
+                        self.assertTrue(torch.equal(out_v[:, :, :ctx_tok], base_video[:, :, :ctx_tok]))
+                        self.assertTrue(torch.equal(out_v[:, :, gen_end:], base_video[:, :, gen_end:]))
+                        self.assertTrue(
+                            torch.equal(out_v[:, :, ctx_tok:gen_end].masked_select(frozen_bool), expected_frozen)
+                        )
+
+        # Non-wavelet_ot modes do not set spatial_mask_fallback in receipt.descriptor.
+        for other_mode in ("full", "photometric", "contrast_only"):
+            with self.subTest(other_mode=other_mode):
+                latent, plan, front, _, _, _ = make_spatial_patch(ending=True, has_spatial_mask=True)
+                descriptor = dict(method=protection.METHOD, source_box="box_1", source_index=1, source_stamp=[1, 2])
+                anchor_clip = torch.randn(1, 24, 12, 4, 4) * 0.35 + 0.2
+                with (
+                    mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+                    mock.patch.object(protection, "load_anchor_clip", return_value=(anchor_clip, 0)),
+                    mock.patch.object(protection, "_current_source"),
+                ):
+                    model, prepared, owned, info = protection.H3C_ContinuityProtection.execute(
+                        patcher(), latent, plan, enabled=True, strength=0.70, mode=other_mode
+                    ).args
+                    run(model, prepared, steps=2)
+                self.assertNotIn("spatial_mask_fallback", owned.protection_receipt.descriptor)
+                self.assertNotIn("wavelet_ot spatial fallback", info)
+
+    def test_wavelet_ot_spatial_mask_bimodal_zero_drift_identity_and_intentional_edit_soft_gating(self):
+        """In wavelet_ot mode, bimodal zero-drift stays within dtype tolerance and large intentional RGB edits pass through soft gating."""
+        import comfy.utils
+
+        pinv = protection._H3_RGB_RIDGE_PINV
+        big_rgb_shift = (torch.tensor([0.75, -0.55, 0.60]) @ pinv).view(1, 24, 1, 1, 1)
+        small_rgb_shift = (torch.tensor([0.10, 0.10, 0.10]) @ pinv).view(1, 24, 1, 1, 1)
+
+        for dtype in (torch.float32, torch.bfloat16):
+            atol = 1e-5 if dtype == torch.float32 else 2e-2
+            with self.subTest(dtype=dtype):
+                torch.manual_seed(707)
+                latent, plan, front, _, ctx_tok, gen_end = make_spatial_patch(
+                    ending=True, has_spatial_mask=True, mask_pattern="half", dtype=dtype
+                )
+                video, _ = latent["samples"].tensors
+                total_tok, h_lat, w_lat = video.shape[2], video.shape[3], video.shape[4]
+
+                # Bimodal host clip: bright background (+1.8), dark 2x2 foreground (-1.4) = 25% of frame.
+                bimodal_base = (torch.randn(1, 24, total_tok, h_lat, w_lat) * 0.35 + 1.8).to(dtype)
+                bimodal_base[:, :, :ctx_tok] = plan.carried_video
+                bimodal_base[:, :, gen_end:] = plan.ending_video
+                bimodal_mask = torch.zeros((1, 1, total_tok, h_lat, w_lat), dtype=torch.float32)
+                bimodal_mask[:, :, ctx_tok:gen_end, 1:3, 1:3] = 1.0
+                bimodal_base[:, :, ctx_tok:gen_end, 1:3, 1:3] = (
+                    torch.randn(1, 24, gen_end - ctx_tok, 2, 2) * 0.45 - 1.4
+                ).to(dtype)
+                latent = latents.apply_spatial_mask(
+                    latent, bimodal_base, bimodal_mask, edit_start_token=ctx_tok, edit_end_token=gen_end, node="H3 Timeline"
+                )
+                descriptor = dict(method=protection.METHOD, source_box="box_1", source_index=1, source_stamp=[1, 2])
+                anchor_clip = torch.randn(1, 24, 12, h_lat, w_lat) * 0.25 + 2.5
+
+                with (
+                    mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+                    mock.patch.object(protection, "load_anchor_clip", return_value=(anchor_clip, 0)),
+                    mock.patch.object(protection, "_current_source"),
+                ):
+                    model, prepared, owned, _ = protection.H3C_ContinuityProtection.execute(
+                        patcher(), latent, plan, enabled=True, strength=0.85, mode="wavelet_ot"
+                    ).args
+                    (normal, denoised), guider = run(model, prepared, steps=3)
+
+                expected_in = model.model.latent_format.process_in(bimodal_base.float())
+                shapes = [tuple(t.shape) for t in prepared["samples"].tensors]
+                edit_mask = bimodal_mask[:, :, ctx_tok:gen_end]
+                frozen_edit = (edit_mask < 0.5).expand_as(bimodal_base[:, :, ctx_tok:gen_end])
+                for denoised_packed in guider.denoised_outputs:
+                    vid_d, _ = comfy.utils.unpack_latents(denoised_packed, shapes)
+                    self.assertEqual(vid_d.dtype, dtype)
+                    diff = (vid_d[:, :, ctx_tok:gen_end].float() - expected_in[:, :, ctx_tok:gen_end]).abs().max().item()
+                    self.assertLessEqual(diff, atol)
+                for output in (normal, denoised):
+                    out_v = output["samples"].tensors[0]
+                    self.assertTrue(
+                        torch.equal(
+                            out_v[:, :, ctx_tok:gen_end].masked_select(frozen_edit),
+                            bimodal_base[:, :, ctx_tok:gen_end].masked_select(frozen_edit),
+                        )
+                    )
+
+        # Intentional large RGB shift (>= PHOTO_GATE_ZERO) passes through photometric soft gating; small drift is pulled back.
+        torch.manual_seed(708)
+        latent, plan, front, _, ctx_tok, gen_end = make_spatial_patch(
+            ending=True, has_spatial_mask=True, mask_pattern="half", dtype=torch.float32
+        )
+        video, _ = latent["samples"].tensors
+        total_tok, h_lat, w_lat = video.shape[2], video.shape[3], video.shape[4]
+        bimodal_base = torch.randn(1, 24, total_tok, h_lat, w_lat) * 0.35 + 1.8
+        bimodal_base[:, :, :ctx_tok] = plan.carried_video
+        bimodal_base[:, :, gen_end:] = plan.ending_video
+        bimodal_mask = torch.zeros((1, 1, total_tok, h_lat, w_lat), dtype=torch.float32)
+        bimodal_mask[:, :, ctx_tok:gen_end, 1:3, 1:3] = 1.0
+        bimodal_base[:, :, ctx_tok:gen_end, 1:3, 1:3] = torch.randn(1, 24, gen_end - ctx_tok, 2, 2) * 0.45 - 1.4
+        latent = latents.apply_spatial_mask(
+            latent, bimodal_base, bimodal_mask, edit_start_token=ctx_tok, edit_end_token=gen_end, node="H3 Timeline"
+        )
+        edit_mask = bimodal_mask[:, :, ctx_tok:gen_end]
+        active_bool = (edit_mask > 0.5).expand_as(bimodal_base[:, :, ctx_tok:gen_end])
+        descriptor = dict(method=protection.METHOD, source_box="box_1", source_index=1, source_stamp=[1, 2])
+        anchor_clip = torch.randn(1, 24, 12, h_lat, w_lat) * 0.25 + 2.5
+
+        def make_shift_predict(shift_vec):
+            def _predict(xx, _tt, **c):
+                vid, aud = comfy.utils.unpack_latents(xx, c["latent_shapes"])
+                shifted = vid.clone()
+                shifted[:, :, ctx_tok:gen_end] = shifted[:, :, ctx_tok:gen_end] + shift_vec * edit_mask
+                return comfy.utils.pack_latents((shifted, aud))[0]
+            return _predict
+
+        with (
+            mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+            mock.patch.object(protection, "load_anchor_clip", return_value=(anchor_clip, 0)),
+            mock.patch.object(protection, "_current_source"),
+        ):
+            model_big, prep_big, _, _ = protection.H3C_ContinuityProtection.execute(
+                patcher(), latent, plan, enabled=True, strength=0.85, mode="wavelet_ot"
+            ).args
+            _, guider_big = run(model_big, prep_big, steps=2, custom_predict=make_shift_predict(big_rgb_shift))
+
+            model_small, prep_small, _, _ = protection.H3C_ContinuityProtection.execute(
+                patcher(), latent, plan, enabled=True, strength=0.85, mode="wavelet_ot"
+            ).args
+            _, guider_small = run(model_small, prep_small, steps=2, custom_predict=make_shift_predict(small_rgb_shift))
+
+        shapes = [tuple(t.shape) for t in prep_big["samples"].tensors]
+        expected_in = model_big.model.latent_format.process_in(bimodal_base.float())[:, :, ctx_tok:gen_end]
+        raw_big, _ = comfy.utils.unpack_latents(guider_big.raw_predictions[0], shapes)
+        out_big, _ = comfy.utils.unpack_latents(guider_big.denoised_outputs[0], shapes)
+        self.assertLess((out_big[:, :, ctx_tok:gen_end] - raw_big[:, :, ctx_tok:gen_end]).abs().max().item(), 1e-4)
+
+        raw_small, _ = comfy.utils.unpack_latents(guider_small.raw_predictions[0], shapes)
+        out_small, _ = comfy.utils.unpack_latents(guider_small.denoised_outputs[0], shapes)
+        err_before = (raw_small[:, :, ctx_tok:gen_end].masked_select(active_bool) - expected_in.masked_select(active_bool)).abs().mean().item()
+        err_after = (out_small[:, :, ctx_tok:gen_end].masked_select(active_bool) - expected_in.masked_select(active_bool)).abs().mean().item()
+        self.assertLess(err_after, err_before)
+
+    def test_wavelet_ot_spatial_mask_keeps_visual_memory_refs_on_full_frame_wavelet_ot(self):
+        """Carried visual-memory refs in evaluate still run full-frame wavelet_ot.stabilize_wavelet_ot against unmasked wavelet_anc_stats."""
+        from h3_continuity import wavelet_ot
+
+        torch.manual_seed(612)
+        latent, plan, front, base_video, ctx_tok, gen_end = make_spatial_patch(
+            ending=True, has_spatial_mask=True, mask_pattern="half"
+        )
+        video, _ = latent["samples"].tensors
+        h_lat, w_lat = video.shape[3], video.shape[4]
+        anchor_clip = torch.randn(1, 24, 12, h_lat, w_lat) * 0.25 + 1.5
+        mem_ref = torch.randn(1, 24, 5, h_lat, w_lat) * 0.25 - 1.0
+        payload = {
+            "refs": [{"latent": mem_ref.clone(), "h3c_memory": True, "kind": "video"}],
+            "keyframes": [],
+            "cond_video_latents": [mem_ref.clone()],
+        }
+        descriptor = dict(method=protection.METHOD, source_box="box_1", source_index=1, source_stamp=[1, 2])
+
+        with (
+            mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+            mock.patch.object(protection, "load_anchor_clip", return_value=(anchor_clip, 0)),
+            mock.patch.object(protection, "_current_source"),
+            mock.patch.object(wavelet_ot, "stabilize_wavelet_ot", wraps=wavelet_ot.stabilize_wavelet_ot) as spy_wav,
+            mock.patch.object(protection, "_stabilize_video", wraps=protection._stabilize_video) as spy_stab,
+        ):
+            model, prepared, owned, _ = protection.H3C_ContinuityProtection.execute(
+                patcher(), latent, plan, enabled=True, strength=0.80, mode="wavelet_ot"
+            ).args
+            _, guider = run(model, prepared, steps=2, payload=payload)
+
+        # Visual-memory ref was stabilized once (and cached) via full-frame wavelet_ot.
+        self.assertEqual(spy_wav.call_count, 1)
+        self.assertTrue(guider.seen_payloads)
+        stab_ref = guider.seen_payloads[0]["cond_video_latents"][0]
+        self.assertFalse(torch.equal(stab_ref, mem_ref))
+        self.assertTrue(bool(torch.isfinite(stab_ref).all()))
+        # Spatially masked edit span used host-base photometric fallback.
+        self.assertGreater(spy_stab.call_count, 0)
+        for call in spy_stab.call_args_list:
+            self.assertIs(call.kwargs.get("photometric"), True)
+            self.assertIs(call.kwargs.get("match_mean"), False)
+        self.assertEqual(owned.protection_receipt.descriptor.get("spatial_mask_fallback"), "photometric")
+
+    def test_wavelet_ot_spatial_mask_edge_patterns_moving_partial_phase0_single_pixel_and_empty(self):
+        """Moving, partial-empty, phase0-empty, single-pixel, and all-empty masks run cleanly in wavelet_ot mode with bit-exact frozen pixels."""
+        for pattern in ("partial_empty_tokens", "phase0_empty", "single_pixel", "empty", "moving"):
+            with self.subTest(pattern=pattern):
+                if pattern == "moving":
+                    latent, plan, front, base_video, ctx_tok, gen_end = make_spatial_patch(
+                        ending=True, has_spatial_mask=True, mask_pattern="half"
+                    )
+                    video, _ = latent["samples"].tensors
+                    total_tok, h_lat, w_lat = video.shape[2], video.shape[3], video.shape[4]
+                    moving_grid = torch.zeros((1, 1, total_tok, h_lat, w_lat), dtype=torch.float32)
+                    for idx_k, tok in enumerate(range(ctx_tok, gen_end)):
+                        if idx_k == 2:
+                            continue  # leave one empty token inside the moving mask
+                        r0 = idx_k % (h_lat - 1)
+                        c0 = (idx_k + 1) % (w_lat - 1)
+                        moving_grid[:, :, tok, r0 : r0 + 2, c0 : c0 + 2] = 1.0
+                    latent = latents.apply_spatial_mask(
+                        latent, base_video, moving_grid,
+                        edit_start_token=ctx_tok, edit_end_token=gen_end, node="H3 Timeline",
+                    )
+                else:
+                    latent, plan, front, base_video, ctx_tok, gen_end = make_spatial_patch(
+                        ending=True, has_spatial_mask=True, mask_pattern=pattern
+                    )
+
+                descriptor = dict(method=protection.METHOD, source_box="box_1", source_index=1, source_stamp=[1, 2])
+                anchor_clip = torch.randn(1, 24, 12, 4, 4) * 0.35 + 0.2
+                with (
+                    mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+                    mock.patch.object(protection, "load_anchor_clip", return_value=(anchor_clip, 0)),
+                    mock.patch.object(protection, "_current_source"),
+                    mock.patch.object(protection, "_stabilize_video", wraps=protection._stabilize_video) as spy_stab,
+                ):
+                    model, prepared, owned, info = protection.H3C_ContinuityProtection.execute(
+                        patcher(), latent, plan, enabled=True, strength=0.80, mode="wavelet_ot"
+                    ).args
+                    (normal, denoised), _ = run(model, prepared, steps=2)
+
+                receipt = owned.protection_receipt
+                self.assertTrue(receipt.complete)
+                self.assertIs(receipt.descriptor.get("spatial_mask"), True)
+                if pattern == "empty":
+                    self.assertIn("Spatial mask empty", info)
+                    self.assertEqual(spy_stab.call_count, 0)
+                    self.assertIs(receipt.descriptor.get("spatial_mask_empty"), True)
+                    self.assertNotIn("spatial_mask_reference", receipt.descriptor)
+                    self.assertNotIn("spatial_mask_fallback", receipt.descriptor)
+                    for output in (normal, denoised):
+                        self.assertTrue(torch.equal(output["samples"].tensors[0], base_video))
+                else:
+                    self.assertIn("wavelet_ot", info)
+                    self.assertGreater(spy_stab.call_count, 0)
+                    self.assertEqual(receipt.descriptor.get("spatial_mask_reference"), "host_base")
+                    self.assertEqual(receipt.descriptor.get("spatial_mask_fallback"), "photometric")
+                    vm = prepared["noise_mask"].tensors[0]
+                    frozen_edit = (vm[:, :, ctx_tok:gen_end] < 0.5).expand_as(base_video[:, :, ctx_tok:gen_end])
+                    expected_frozen = base_video[:, :, ctx_tok:gen_end].masked_select(frozen_edit)
+                    for output in (normal, denoised):
+                        out_v = output["samples"].tensors[0]
+                        self.assertTrue(bool(torch.isfinite(out_v).all()))
+                        self.assertTrue(torch.equal(out_v[:, :, :ctx_tok], base_video[:, :, :ctx_tok]))
+                        self.assertTrue(torch.equal(out_v[:, :, gen_end:], base_video[:, :, gen_end:]))
+                        self.assertTrue(
+                            torch.equal(out_v[:, :, ctx_tok:gen_end].masked_select(frozen_edit), expected_frozen)
+                        )
+
+
 if __name__ == "__main__":
     unittest.main()
