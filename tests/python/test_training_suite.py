@@ -3234,6 +3234,325 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
                 in_dir_target.resolve(),
             )
 
+    def test_parse_optional_int_accepts_exact_ints_and_base10_strings_and_rejects_malformed(self) -> None:
+        self.assertEqual(train_ds._parse_optional_int(0), 0)
+        self.assertEqual(train_ds._parse_optional_int(7), 7)
+        self.assertEqual(train_ds._parse_optional_int(-3), -3)
+        self.assertEqual(train_ds._parse_optional_int("0"), 0)
+        self.assertEqual(train_ds._parse_optional_int("42"), 42)
+        self.assertEqual(train_ds._parse_optional_int(" -7 "), -7)
+        self.assertEqual(train_ds._parse_optional_int("+9"), 9)
+
+        for bad in (True, False, None, "", "   ", "seg_0", "1_000", "3.14", "0x10", 1.0, 1.5, [1], {"a": 1}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(train_ds._parse_optional_int(bad))
+                self.assertEqual(train_ds._parse_optional_int(bad, default=0), 0)
+
+    def test_h3c_bundle_and_lineage_parents_tolerate_malformed_bool_container_null_and_missing_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_bad_idx"
+            samples_dir = bundle_dir / "samples"
+            samples_dir.mkdir(parents=True, exist_ok=True)
+
+            # Include malformed, bool, container, null, missing, and base-10 string index fields
+            # across both primary clips and lineage_parent records.
+            raw_records: list[dict[str, object]] = [
+                {
+                    "sample_id": "0001_parent_dict",
+                    "sample_role": "lineage_parent",
+                    "source": "take",
+                    "source_folder": "seq_bad_idx",
+                    "index": {"bad": 1},
+                    "stem": "parent_dict",
+                    "created": "2026-06-01T10:00:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0002_parent_bool",
+                    "sample_role": "lineage_parent",
+                    "source": "take",
+                    "source_folder": "seq_bad_idx",
+                    "index": True,
+                    "stem": "parent_bool",
+                    "created": "2026-06-01T10:01:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0003_child_str",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "index": "seg_0",
+                    "stem": "child_str",
+                    "created": "2026-06-01T10:02:00Z",
+                    "carried_from": "2026-06-01T10:00:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0004_child_list",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "index": [2],
+                    "stem": "child_list",
+                    "created": "2026-06-01T10:03:00Z",
+                    "carried_from": "2026-06-01T10:01:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0005_primary_null",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "index": None,
+                    "stem": "primary_null",
+                    "created": "2026-06-01T10:04:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0006_primary_missing",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "stem": "primary_missing",
+                    "created": "2026-06-01T10:05:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0007_primary_bool_false",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "index": False,
+                    "stem": "primary_bool_false",
+                    "created": "2026-06-01T10:06:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0008_primary_int_str",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "index": " 7 ",
+                    "stem": "primary_int_str",
+                    "created": "2026-06-01T10:07:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+            ]
+
+            manifest_lines = []
+            for idx, rec in enumerate(raw_records, start=1):
+                sample_id = str(rec["sample_id"])
+                rel_latent = f"samples/{sample_id}.safetensors"
+                torch.manual_seed(400 + idx)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bundle_dir / rel_latent))
+                rec_with_files = {**rec, "files": {"latent": rel_latent}}
+                manifest_lines.append(json.dumps(rec_with_files, sort_keys=True))
+
+            (bundle_dir / "manifest.jsonl").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+            dataset_meta = {
+                "format": "h3c-dataset-v1",
+                "version": 1,
+                "project": {"id": "proj_bad_idx", "title": "seq_bad_idx", "sequence": "seq_bad_idx", "revision": 1},
+                "counts": {"candidates": len(raw_records), "exported": len(raw_records), "skipped": 0},
+                "manifest_file": "manifest.jsonl",
+                "samples_dir": "samples",
+            }
+            (bundle_dir / "dataset.json").write_text(json.dumps(dataset_meta, indent=2) + "\n", encoding="utf-8")
+
+            bundle = train_ds.build_dataset_bundle(bundle_dir, crop_h=8, crop_w=8, max_tokens=17)
+            clips_by_id = {c["sample_id"]: c for c in bundle["clips"]}
+            self.assertEqual(len(clips_by_id), 6)
+            for sid in (
+                "0003_child_str",
+                "0004_child_list",
+                "0005_primary_null",
+                "0006_primary_missing",
+                "0007_primary_bool_false",
+            ):
+                self.assertIs(type(clips_by_id[sid]["index"]), int)
+                self.assertEqual(clips_by_id[sid]["index"], 0)
+            self.assertIs(type(clips_by_id["0008_primary_int_str"]["index"]), int)
+            self.assertEqual(clips_by_id["0008_primary_int_str"]["index"], 7)
+
+            pairs = bundle["continuation_pairs"]
+            self.assertEqual(len(pairs), 2)
+            for pair in pairs:
+                self.assertTrue(pair["lineage_verified"])
+                self.assertIs(type(pair["prev_index"]), int)
+                self.assertIs(type(pair["curr_index"]), int)
+                self.assertEqual(pair["prev_index"], 0)
+                self.assertEqual(pair["curr_index"], 0)
+
+            # Direct _build_continuation_pair defense when index is missing or malformed
+            st_prev = bundle_dir / "samples" / "0001_parent_dict.safetensors"
+            st_curr = bundle_dir / "samples" / "0003_child_str.safetensors"
+            direct_pair = train_ds._build_continuation_pair(
+                seq_name="seq_bad_idx",
+                split_label="train",
+                prev_sample={
+                    "sample_id": "prev_missing_idx",
+                    "context_frames": 0,
+                    "crop_box": (0, 0, 8, 8),
+                    "latent_path": st_prev,
+                    "full_shape": (1, 24, 17, 16, 24),
+                },
+                curr_sample={
+                    "sample_id": "curr_bad_idx",
+                    "index": {"bad": True},
+                    "context_frames": 22,
+                    "crop_box": (0, 0, 8, 8),
+                    "latent_path": st_curr,
+                    "full_shape": (1, 24, 17, 16, 24),
+                },
+                lineage_verified=True,
+            )
+            self.assertIsNotNone(direct_pair)
+            self.assertEqual(direct_pair["prev_index"], 0)
+            self.assertEqual(direct_pair["curr_index"], 0)
+
+    def test_raw_sequences_guard_malformed_index_and_prevent_false_index_minus_one_pairing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "h3_sequences"
+
+            # Sequence 1 (legacy, no carried_from): malformed/bool/container/null/missing indices
+            # must default clip index to 0, log warnings, and NEVER form false index-1 pairs
+            # with real segments at index=1 or index=-1.
+            seq_malformed = root / "seq_malformed"
+            seq_malformed.mkdir(parents=True, exist_ok=True)
+            malformed_segments: list[dict[str, object]] = [
+                {"index": -1, "stem": "seg_neg1", "frames": 56, "context_frames": 0},
+                {"index": "not_an_int", "stem": "seg_bad_str", "frames": 56, "context_frames": 22},
+                {"index": True, "stem": "seg_bool_true", "frames": 56, "context_frames": 22},
+                {"index": False, "stem": "seg_bool_false", "frames": 56, "context_frames": 22},
+                {"index": [0], "stem": "seg_list", "frames": 56, "context_frames": 22},
+                {"index": {"i": 0}, "stem": "seg_dict", "frames": 56, "context_frames": 22},
+                {"index": None, "stem": "seg_null", "frames": 56, "context_frames": 22},
+                {"stem": "seg_missing", "frames": 56, "context_frames": 22},
+                {"index": 1, "stem": "seg_real_1", "frames": 56, "context_frames": 22},
+            ]
+            for i, seg in enumerate(malformed_segments, start=1):
+                torch.manual_seed(500 + i)
+                save_file(
+                    {"video": torch.randn(1, 24, 17, 16, 24)},
+                    str(seq_malformed / f"{seg['stem']}.safetensors"),
+                )
+            (seq_malformed / "manifest.json").write_text(
+                json.dumps({"segments": malformed_segments}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            # Sequence 2 (legacy, no carried_from): valid base-10 string & exact int indices still pair
+            seq_valid = root / "seq_valid"
+            seq_valid.mkdir(parents=True, exist_ok=True)
+            valid_segments: list[dict[str, object]] = [
+                {"index": "0", "stem": "seg_0", "frames": 56, "context_frames": 0},
+                {"index": " 1 ", "stem": "seg_1", "frames": 56, "context_frames": 22},
+                {"index": 2, "stem": "seg_2", "frames": 56, "context_frames": 22},
+            ]
+            for i, seg in enumerate(valid_segments, start=1):
+                torch.manual_seed(600 + i)
+                save_file(
+                    {"video": torch.randn(1, 24, 17, 16, 24)},
+                    str(seq_valid / f"{seg['stem']}.safetensors"),
+                )
+            (seq_valid / "manifest.json").write_text(
+                json.dumps({"segments": valid_segments}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            # Sequence 3 (lineage-verified carried_from): malformed indices still pair by created timestamp
+            seq_lineage = root / "seq_lineage"
+            seq_lineage.mkdir(parents=True, exist_ok=True)
+            lineage_segments: list[dict[str, object]] = [
+                {
+                    "index": {"bad": 1},
+                    "stem": "seg_p",
+                    "frames": 56,
+                    "context_frames": 0,
+                    "created": "2026-06-02T10:00:00Z",
+                    "carried_from": None,
+                },
+                {
+                    "index": "bad_child",
+                    "stem": "seg_c",
+                    "frames": 56,
+                    "context_frames": 22,
+                    "created": "2026-06-02T10:01:00Z",
+                    "carried_from": "2026-06-02T10:00:00Z",
+                },
+            ]
+            for i, seg in enumerate(lineage_segments, start=1):
+                torch.manual_seed(700 + i)
+                save_file(
+                    {"video": torch.randn(1, 24, 17, 16, 24)},
+                    str(seq_lineage / f"{seg['stem']}.safetensors"),
+                )
+            (seq_lineage / "manifest.json").write_text(
+                json.dumps({"segments": lineage_segments}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            with self.assertLogs(train_ds.logger, level="WARNING") as log_ctx:
+                bundle = train_ds.build_dataset_bundle(root, crop_h=8, crop_w=8, max_tokens=17)
+
+            # Warnings emitted for malformed/missing indices
+            self.assertTrue(
+                any("missing or malformed index" in msg for msg in log_ctx.output),
+                f"Expected malformed index warning, got: {log_ctx.output}",
+            )
+
+            malformed_clips = {c["stem"]: c for c in bundle["clips"] if c["seq"] == "seq_malformed"}
+            self.assertEqual(len(malformed_clips), len(malformed_segments))
+            self.assertEqual(malformed_clips["seg_neg1"]["index"], -1)
+            self.assertEqual(malformed_clips["seg_real_1"]["index"], 1)
+            for bad_stem in (
+                "seg_bad_str",
+                "seg_bool_true",
+                "seg_bool_false",
+                "seg_list",
+                "seg_dict",
+                "seg_null",
+                "seg_missing",
+            ):
+                self.assertIs(type(malformed_clips[bad_stem]["index"]), int)
+                self.assertEqual(malformed_clips[bad_stem]["index"], 0)
+
+            pairs_by_seq: dict[str, list[dict[str, object]]] = {}
+            for p in bundle["continuation_pairs"]:
+                pairs_by_seq.setdefault(p["seq"], []).append(p)
+
+            # No false index-1 pairs in seq_malformed
+            self.assertEqual(pairs_by_seq.get("seq_malformed", []), [])
+
+            # Valid base-10 string & exact int pairs in seq_valid
+            valid_pairs = pairs_by_seq.get("seq_valid", [])
+            self.assertEqual(
+                [(p["prev_index"], p["curr_index"]) for p in valid_pairs],
+                [(0, 1), (1, 2)],
+            )
+
+            # Lineage-verified pair still forms in seq_lineage with defaulted 0 indices
+            lineage_pairs = pairs_by_seq.get("seq_lineage", [])
+            self.assertEqual(len(lineage_pairs), 1)
+            self.assertTrue(lineage_pairs[0]["lineage_verified"])
+            self.assertEqual(lineage_pairs[0]["prev_index"], 0)
+            self.assertEqual(lineage_pairs[0]["curr_index"], 0)
+
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
     def test_comfyui_lora_key_formatting_and_validation(self) -> None:
