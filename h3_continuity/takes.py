@@ -818,9 +818,11 @@ def _put_back(sequence, kind, box_id, take, *, incremental=False):
         current = sequence.in_use("patch", box_id)
         if entry.get("patch") != box_id:
             entry = take["entry"] = {**entry, "patch": box_id}
+    elif kind == "bridge":
+        current = sequence.in_use("bridge", box_id)
     earlier = None
     if current is not None and current["stem"] != entry["stem"]:
-        # The box/patch take in place has other file names: it goes to takes/ first.
+        # The box/bridge/patch take in place has other file names: it goes to takes/ first.
         earlier = store.move_take(sequence.folder, current["stem"], now)
     try:
         archived, moves = store.put_back_take(sequence.folder, entry["stem"], take["folder"], now)

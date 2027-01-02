@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
-from . import tracks, timeline as rules, media, store, stacks, audio_tracks, bridges, color, cut_transitions, sequence_mastering
+from . import tracks, timeline as rules, media, store, stacks, audio_tracks, bridges, color, cut_transitions, scene_join, sequence_mastering
 from .timing import FPS
 
 _LOCK = threading.RLock()
@@ -692,17 +692,11 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         sound_items.append((None if is_source else entry, first, count, played, wave, rate, break_seam, continues_prev))
         sound_cut_audio.append(ca)
         if sound_id in box_index:
-            box_obj = parsed.boxes[box_index[sound_id]]
-            if bool(getattr(box_obj, 'new_scene', False)):
-                row_join = 'new_scene'
-            else:
-                row_join = 'cut' if bool(getattr(box_obj, 'cut', False)) else 'continue'
+            row_join = scene_join.resolve_entry_join(entry, box=parsed.boxes[box_index[sound_id]])
         elif is_source or entry is None:
             row_join = 'new_scene'
-        elif isinstance(entry, dict) and (entry.get('new_scene') or (entry.get('timeline') or {}).get('new_scene')):
-            row_join = 'new_scene'
         else:
-            row_join = 'cut'
+            row_join = scene_join.resolve_entry_join(entry)
         sound_joins.append(row_join)
         prev_sound_id = None if (is_bridge_sound or is_source) else sound_id
         prev_was_bridge = is_bridge_row
@@ -1129,6 +1123,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             seam_samples=seam_samples,
             clip_spans=clip_spans,
         )
+    if check_cancel is not None:
+        check_cancel()
     stems = []
     if spec.get('export_stems'):
         if check_cancel is not None:
@@ -1182,6 +1178,9 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     rendered_frames = 0
     encoded_frames = 0
     out_rate_float = float(out_rate)
+    subtitles_out = []
+    replaced_path = False
+    build_completed = False
     try:
         with av.open(temporary, mode='w') as container:
             video = media._add_video_stream(container, out_rate, width, height, effective_crf, target_space, target_codec,
@@ -1338,35 +1337,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
         if check_cancel is not None:
             check_cancel()
-        os.replace(temporary,path)
-    except BaseException:
-        if stems:
-            try:
-                from .nodes import sequence_lock
-                with sequence_lock(folder):
-                    latest = store.load_manifest(folder)
-                    kept_stems = _kept_stem_files(latest)
-                for s in stems:
-                    if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems:
-                        try:
-                            os.remove(os.path.join(folder, s['file']))
-                        except OSError:
-                            pass
-            except Exception:
-                pass
-        raise
-    finally:
-        for stream in streams.values(): stream.close()
-        if os.path.exists(temporary):
-            try:
-                os.remove(temporary)
-            except OSError:
-                pass
-    subtitles_out = []
-    try:
         if spec.get('export_subtitles'):
-            if check_cancel is not None:
-                check_cancel()
             subtitles_out = _subtitles.export_delivery_subtitles(
                 folder,
                 f'{name}_tracks_{key[:8]}',
@@ -1374,6 +1345,27 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 spec,
                 active_bridges=active_inserting,
             )
+        if check_cancel is not None:
+            check_cancel()
+        os.replace(temporary,path)
+        replaced_path = True
+        build_completed = True
+    finally:
+        for stream in streams.values(): stream.close()
+        if os.path.exists(temporary):
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+        if not build_completed:
+            _cleanup_unrecorded_outputs(
+                folder,
+                name,
+                video_file=filename if replaced_path else None,
+                stems=stems,
+                subtitles=subtitles_out,
+            )
+    try:
         from . import export_seams
         seam_boundaries = export_seams.boundaries_from_track_rows(
             rows,
@@ -1395,35 +1387,13 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 out_fps=out_fps,
             )
     except BaseException:
-        try:
-            from .nodes import sequence_lock
-            with sequence_lock(folder):
-                latest = store.load_manifest(folder)
-                kept_files = {
-                    rec.get('file') for rec in (latest or {}).values()
-                    if isinstance(rec, dict) and rec.get('file')
-                }
-                kept_stems = _kept_stem_files(latest)
-                kept_subtitles = _kept_subtitle_files(latest)
-            if filename not in kept_files and os.path.exists(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
-            for s in stems:
-                if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems:
-                    try:
-                        os.remove(os.path.join(folder, s['file']))
-                    except OSError:
-                        pass
-            for s in subtitles_out:
-                if isinstance(s, dict) and s.get('file') and s['file'] not in kept_subtitles:
-                    try:
-                        os.remove(os.path.join(folder, s['file']))
-                    except OSError:
-                        pass
-        except Exception:
-            pass
+        _cleanup_unrecorded_outputs(
+            folder,
+            name,
+            video_file=filename,
+            stems=stems,
+            subtitles=subtitles_out,
+        )
         raise
     frames = rows[-1]['outputEnd']
     in_frame = spec.get('in_frame')
@@ -1487,6 +1457,53 @@ def delivery_state(folder):
         return {'building': False, 'error': error}
 
 
+def clear_errors(folder):
+    """Clear cached non-running track output error entries for `folder` so retries run a fresh encode."""
+    if not isinstance(folder, str) or not folder.strip():
+        return 0
+    norm = os.path.normcase(os.path.normpath(folder))
+    try:
+        real = os.path.normcase(os.path.realpath(folder))
+    except OSError:
+        real = norm
+    cleared = 0
+    with _LOCK:
+        to_delete = []
+        for key, job in _JOBS.items():
+            if not isinstance(job, dict):
+                continue
+            thread = job.get('thread')
+            if thread is not None and thread.is_alive():
+                continue
+            if not job.get('error'):
+                continue
+            job_folder = key[0] if isinstance(key, tuple) and key else key
+            if not isinstance(job_folder, str):
+                continue
+            if os.path.normcase(os.path.normpath(job_folder)) == norm:
+                to_delete.append(key)
+            else:
+                try:
+                    if os.path.normcase(os.path.realpath(job_folder)) == real:
+                        to_delete.append(key)
+                except OSError:
+                    pass
+        for key in to_delete:
+            _JOBS.pop(key, None)
+            cleared += 1
+    return cleared
+
+
+def _queue_pinned_files(sequence):
+    if not isinstance(sequence, str) or not sequence.strip():
+        return set()
+    try:
+        from . import delivery_queue
+        return delivery_queue.pinned_output_files(sequence)
+    except Exception:
+        return set()
+
+
 def _is_request_cancelled(exc):
     try:
         from .takes import RequestCancelled
@@ -1524,12 +1541,17 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
         def run():
             error = ''
             cancelled_exc = False
+            record = None
+            committed = False
             try:
                 record, error = build(folder, name, parsed, snapshot, effective_crf, mode, quality=quality,
                                       active_bridges=active_bridges, mastering=opts, delivery=spec,
                                       check_cancel=check_cancel)
+                if check_cancel is not None:
+                    check_cancel()
                 if record:
                     from .nodes import sequence_lock
+                    pinned = _queue_pinned_files(name)
                     discard_file = None
                     discard_stems = []
                     discard_subtitles = []
@@ -1565,9 +1587,11 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                     and os.path.isfile(os.path.join(folder, m_rec.get('file', '')))
                                 )
                             if master_current:
-                                discard_file = os.path.join(folder, record['file'])
-                                kept_stems = _kept_stem_files(latest)
-                                kept_subtitles = _kept_subtitle_files(latest)
+                                kept_videos = _kept_video_files(latest) | pinned
+                                if record.get('file') and record['file'] not in kept_videos:
+                                    discard_file = os.path.join(folder, record['file'])
+                                kept_stems = _kept_stem_files(latest) | pinned
+                                kept_subtitles = _kept_subtitle_files(latest) | pinned
                                 discard_stems = [
                                     os.path.join(folder, s['file'])
                                     for s in (record.get('stems') or ())
@@ -1578,6 +1602,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                     for s in (record.get('subtitles') or ())
                                     if isinstance(s, dict) and s.get('file') and s['file'] not in kept_subtitles
                                 ]
+                                committed = True
                             else:
                                 latest[record_key] = record
                                 if record_key == 'track_full':
@@ -1586,16 +1611,14 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                     if not sequence_mastering.options_match(latest['track_full'].get('mastering'), opts):
                                         latest.pop('track_full', None)
                                 store.write_manifest(folder, latest)
-                                discard_superseded(folder, latest)
+                                committed = True
+                                discard_superseded(folder, latest, pinned_files=pinned)
                         else:
-                            kept_files = {
-                                rec.get('file') for rec in (latest or {}).values()
-                                if isinstance(rec, dict) and rec.get('file')
-                            }
-                            if record.get('file') and record['file'] not in kept_files:
+                            kept_videos = _kept_video_files(latest) | pinned
+                            if record.get('file') and record['file'] not in kept_videos:
                                 discard_file = os.path.join(folder, record['file'])
-                            kept_stems = _kept_stem_files(latest)
-                            kept_subtitles = _kept_subtitle_files(latest)
+                            kept_stems = _kept_stem_files(latest) | pinned
+                            kept_subtitles = _kept_subtitle_files(latest) | pinned
                             discard_stems = [
                                 os.path.join(folder, s['file'])
                                 for s in (record.get('stems') or ())
@@ -1606,6 +1629,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                 for s in (record.get('subtitles') or ())
                                 if isinstance(s, dict) and s.get('file') and s['file'] not in kept_subtitles
                             ]
+                            committed = True
                     if discard_file:
                         try:
                             os.remove(discard_file)
@@ -1620,6 +1644,14 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                         cancelled_exc = True
                         error = ''
             except Exception as failure:
+                if record and not committed:
+                    _cleanup_unrecorded_outputs(
+                        folder,
+                        name,
+                        video_file=record.get('file'),
+                        stems=record.get('stems'),
+                        subtitles=record.get('subtitles'),
+                    )
                 if _is_request_cancelled(failure):
                     cancelled_exc = True
                 else:
@@ -1637,6 +1669,13 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
         _JOBS[job_key] = dict(key=build_key, thread=thread)
         thread.start()
         return None, True, ''
+
+
+def _kept_video_files(manifest):
+    return {
+        record['file'] for key, record in (manifest or {}).items()
+        if key.startswith('track_') and isinstance(record, dict) and record.get('file')
+    }
 
 
 def _kept_stem_files(manifest):
@@ -1659,13 +1698,48 @@ def _kept_subtitle_files(manifest):
     return kept
 
 
-def discard_superseded(folder, manifest):
+def _cleanup_unrecorded_outputs(folder, name, *, video_file=None, stems=(), subtitles=(), pinned=None):
+    if not video_file and not stems and not subtitles:
+        return
+    if pinned is None:
+        pinned = _queue_pinned_files(name)
+    try:
+        from .nodes import sequence_lock
+        with sequence_lock(folder):
+            latest = store.load_manifest(folder)
+            kept_videos = _kept_video_files(latest) | pinned
+            kept_stems = _kept_stem_files(latest) | pinned
+            kept_subtitles = _kept_subtitle_files(latest) | pinned
+    except Exception:
+        kept_videos = set(pinned)
+        kept_stems = set(pinned)
+        kept_subtitles = set(pinned)
+    discard_paths = []
+    if video_file and video_file not in kept_videos:
+        discard_paths.append(os.path.join(folder, video_file))
+    for item in stems or ():
+        if isinstance(item, dict) and item.get('file') and item['file'] not in kept_stems:
+            discard_paths.append(os.path.join(folder, item['file']))
+    for item in subtitles or ():
+        if isinstance(item, dict) and item.get('file') and item['file'] not in kept_subtitles:
+            discard_paths.append(os.path.join(folder, item['file']))
+    for discard_path in discard_paths:
+        try:
+            os.remove(discard_path)
+        except OSError:
+            pass
+
+
+def discard_superseded(folder, manifest, *, pinned_files=None):
     """Outputs are named by content, so every edit writes a new file; only the recorded ones are kept. A file a
     player still holds (Windows) stays until a later edit."""
-    kept = {record['file'] for key, record in manifest.items()
-            if key.startswith('track_') and isinstance(record, dict) and record.get('file')}
+    kept = _kept_video_files(manifest)
     kept.update(_kept_stem_files(manifest))
     kept.update(_kept_subtitle_files(manifest))
+    if pinned_files is None:
+        pinned_files = _queue_pinned_files(os.path.basename(os.path.normpath(folder)))
+    if pinned_files:
+        kept.update(pinned_files)
     try:
         entries = os.listdir(folder)
     except OSError:
