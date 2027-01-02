@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def make_30_clips(structured=False):
+def make_30_clips(structured=False, with_dialogue=False):
     boxes = []
     for i in range(30):
         box = {
@@ -28,6 +28,21 @@ def make_30_clips(structured=False):
             ),
         }
         if structured:
+            dlg = []
+            if with_dialogue:
+                box["dialogue"] = "manual"
+                dlg = [{
+                    "speakers": ["S1"],
+                    "identity": "Hero",
+                    "language": "English",
+                    "text": f"Watch the corner on alley {i + 1}.",
+                    "delivery": "Quietly",
+                    "voiceover": False,
+                    "singing": False,
+                    "from_previous": False,
+                    "to_next": False,
+                    "cutoff": False,
+                }]
             box["prompt_spec"] = {
                 "version": 1,
                 "advanced": False,
@@ -60,7 +75,7 @@ def make_30_clips(structured=False):
                     "continuity": {},
                     "style": "Cinematic",
                     "scene_sound": "Rain on pavement",
-                    "dialogue": [],
+                    "dialogue": dlg,
                 }],
                 "overall_soundscape": "",
                 "non_diegetic_music": "",
@@ -156,10 +171,24 @@ def main(screenshot_path=None):
             headless=True,
         )
         try:
-            # 1 & 2. Compact 30-clip switching: 0 childList mutations and < 100ms for 10 switches (legacy + structured)
-            for mode_name, structured in [("legacy", False), ("structured", True)]:
+            # 1 & 2. Compact 30-clip switching: 0 childList mutations, 0 _resetPanel calls, and < 16ms p95 across legacy, structured, text AI, and dialogue
+            modes = [
+                ("legacy", False, False, False),
+                ("structured", True, False, False),
+                ("structured_ai", True, True, False),
+                ("structured_dialogue", True, True, True),
+            ]
+            for mode_name, structured, has_ai, with_dialogue in modes:
                 page = browser.new_page(viewport={"width": 1440, "height": 900})
-                html = HTML_TMPL.replace("__DOC_JSON__", json.dumps(json.dumps(make_30_clips(structured=structured))))
+                html = HTML_TMPL.replace(
+                    "__DOC_JSON__",
+                    json.dumps(json.dumps(make_30_clips(structured=structured, with_dialogue=with_dialogue))),
+                )
+                if has_ai:
+                    html = html.replace(
+                        "hasVideo:()=>true,",
+                        "hasVideo:()=>true,hasTextAi:()=>true,aiSettingsChecked:()=>true,",
+                    )
                 page.route("**/*", _serve_route(html))
                 page.goto("http://h3.local/fixture.html", wait_until="networkidle")
                 page.wait_for_function("() => Boolean(window.__editor)")
@@ -170,27 +199,77 @@ def main(screenshot_path=None):
                 page.wait_for_timeout(100)
 
                 res = page.evaluate("""() => {
+                    const pf = window.__editor.promptForm;
+                    let resetCalls = 0;
+                    const origReset = pf ? pf._resetPanel.bind(pf) : null;
+                    if (pf) pf._resetPanel = (...a) => { resetCalls++; return origReset(...a); };
                     let childListCount = 0;
                     const obs = new MutationObserver(records => {
                         for (const r of records) if (r.type === 'childList') childListCount++;
                     });
                     obs.observe(document.body, { childList: true, subtree: true });
+                    const times = [];
                     const t0 = performance.now();
                     for (let k = 0; k < 10; k++) {
+                        const s0 = performance.now();
                         window.__editor.select(2 + (k % 10));
+                        void document.body.offsetHeight;
+                        times.push(performance.now() - s0);
                     }
-                    void document.body.offsetHeight;
                     const elapsed = performance.now() - t0;
                     for (const r of obs.takeRecords()) if (r.type === 'childList') childListCount++;
                     obs.disconnect();
-                    return { elapsed, childListCount };
+                    if (pf) pf._resetPanel = origReset;
+                    times.sort((a, b) => a - b);
+                    const p95 = times[Math.min(times.length - 1, Math.round(0.95 * (times.length - 1)))];
+                    return { elapsed, p95, childListCount, resetCalls };
                 }""")
-                print(f"[compact-switch:{mode_name}] 10 switches: {res['elapsed']:.2f}ms, childList={res['childListCount']}")
+                print(
+                    f"[compact-switch:{mode_name}] 10 switches: {res['elapsed']:.2f}ms, "
+                    f"p95={res['p95']:.2f}ms, childList={res['childListCount']}, resetCalls={res['resetCalls']}"
+                )
                 assert res["childListCount"] == 0, f"{mode_name}: expected 0 childList mutations, got {res['childListCount']}"
+                assert res["resetCalls"] == 0, f"{mode_name}: expected 0 _resetPanel calls, got {res['resetCalls']}"
+                assert res["p95"] < 16.0, f"{mode_name}: expected < 16ms p95, got {res['p95']:.2f}ms"
                 assert res["elapsed"] < 100.0, f"{mode_name}: expected < 100ms for 10 switches, got {res['elapsed']:.2f}ms"
 
-                if structured and screenshot_path:
+                if mode_name == "structured" and screenshot_path:
                     page.screenshot(path=str(screenshot_path), full_page=False)
+
+                if mode_name == "structured_dialogue":
+                    # Verify pooled dialogue edits, checkbox toggles, and undo/redo target the newly selected clip
+                    mut = page.evaluate("""() => {
+                        const ed = window.__editor;
+                        const host = window.__host;
+                        ed.select(5);
+                        const words = ed.promptForm.controls.get('Shot 1 dialogue 1 words');
+                        words.value = 'Edited on clip 6';
+                        words.dispatchEvent(new Event('input', { bubbles: true }));
+                        ed.flushTyping();
+                        const chk = ed.promptForm.root.querySelector('input[aria-label="Shot 1 dialogue 1 Off-screen voiceover"]');
+                        chk.checked = true;
+                        chk.dispatchEvent(new Event('change', { bubbles: true }));
+                        const afterToggle = {
+                            c6Text: ed.state.boxes[5].prompt_spec.shots[0].dialogue[0].text,
+                            c6Vo: ed.state.boxes[5].prompt_spec.shots[0].dialogue[0].voiceover,
+                            c1Vo: ed.state.boxes[0].prompt_spec.shots[0].dialogue[0].voiceover,
+                        };
+                        host.history.undo();
+                        const afterUndo = ed.state.boxes[5].prompt_spec.shots[0].dialogue[0].voiceover;
+                        host.history.redo();
+                        const afterRedo = ed.state.boxes[5].prompt_spec.shots[0].dialogue[0].voiceover;
+                        // Click pooled AI trigger on Shot 1 Main Action to confirm compose bar opens for active clip
+                        const trigger = ed.promptForm.root.querySelector('button[aria-label="Enhance Shot 1 Main Action with AI"]');
+                        trigger.click();
+                        const aiBarOpen = Boolean(ed.promptForm.root.querySelector('.h3fa-bar'));
+                        return { afterToggle, afterUndo, afterRedo, aiBarOpen };
+                    }""")
+                    assert mut["afterToggle"]["c6Text"] == "Edited on clip 6", mut
+                    assert mut["afterToggle"]["c6Vo"] is True, mut
+                    assert mut["afterToggle"]["c1Vo"] is False, mut
+                    assert mut["afterUndo"] is False, mut
+                    assert mut["afterRedo"] is True, mut
+                    assert mut["aiBarOpen"] is True, mut
 
                 # 3. 50 progress/b_preview updates via refreshProgress skip refreshHistory/showStory/renderNavigation
                 if not structured:

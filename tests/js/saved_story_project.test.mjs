@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ProjectSession} from '../../web/h3c_project.mjs?v=e208a8947e2d';
+import {ProjectSession} from '../../web/h3c_project.mjs?v=13b1a5354f5a';
 
 function fixture({cached=false,matching=false}={}) {
   const server={id:'p',profile_sha256:'profile',revision:2,sequence:'api_p',name:'Project',
