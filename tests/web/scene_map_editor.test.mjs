@@ -505,3 +505,155 @@ test('destroy cancels any pending animation frame', t => {
   callback(32);
   assert.equal(drawCalls, 0);
 });
+
+test('Escape cancels an active marker drag, releases pointer capture, cancels rAF, and prevents later commit', t => {
+  const raf = mockRaf(t);
+  const {made, reported} = editor();
+  const captured = [], released = [];
+  made.canvas.setPointerCapture = id => captured.push(id);
+  made.canvas.releasePointerCapture = id => released.push(id);
+
+  made.select({kind: 'camera'});
+  made.pointerDown(press(40, 50));
+  assert.deepEqual(captured, [1]);
+  assert.deepEqual(made.selected, {kind: 'marker', index: 0});
+
+  made.pointerMove(press(120, 80));
+  assert.equal(raf.pending.size, 1);
+  const [scheduledId] = raf.pending.keys();
+  assert.ok(Math.abs(made.layout.markers[0].x - 0.6) < 1e-9);
+
+  const esc = keyEvent('Escape');
+  made.keyDown(esc);
+  assert.equal(esc.prevented, true);
+  assert.equal(esc.stopped, true);
+  assert.deepEqual(released, [1]);
+  assert.deepEqual(raf.cancelled, [scheduledId]);
+  assert.equal(raf.pending.size, 0);
+  assert.equal(made.drag, null);
+  assert.equal(made.moved, false);
+  assert.deepEqual([made.layout.markers[0].x, made.layout.markers[0].y], [0.2, 0.5]);
+  assert.deepEqual(made.selected, {kind: 'camera'});
+  assert.equal(reported.length, 0);
+
+  // Subsequent move and up must not mutate or commit the canceled drag
+  made.pointerMove(press(160, 80));
+  made.pointerUp(press(160, 80));
+  assert.deepEqual([made.layout.markers[0].x, made.layout.markers[0].y], [0.2, 0.5]);
+  assert.equal(reported.length, 0);
+});
+
+test('pointercancel and Escape roll back moved markers, newly added markers, and placed cameras without calling onLayout', () => {
+  const {made, reported} = editor({markerId: () => 'm42'});
+  const released = [];
+  made.canvas.setPointerCapture = () => {};
+  made.canvas.releasePointerCapture = id => released.push(id);
+
+  // Move existing marker then cancel via canvas pointercancel listener
+  made.pointerDown(press(40, 50));
+  made.pointerMove(press(140, 20));
+  made.canvas.dispatchEvent({type: 'pointercancel', ...press(140, 20)});
+  assert.deepEqual(released, [1]);
+  assert.equal(made.drag, null);
+  assert.deepEqual([made.layout.markers[0].x, made.layout.markers[0].y], [0.2, 0.5]);
+  assert.equal(reported.length, 0);
+
+  // Add marker mode: pointercancel removes uncommitted marker
+  made.mode = 'marker';
+  made.pointerDown(press(150, 20));
+  assert.equal(made.layout.markers.length, 2);
+  made.pointerMove(press(160, 30));
+  made.canvas.dispatchEvent({type: 'pointercancel', ...press(160, 30)});
+  assert.equal(made.layout.markers.length, 1);
+  assert.equal(made.layout.markers[0].id, 'm7');
+  assert.equal(reported.length, 0);
+
+  // Camera mode: Escape restores prior camera state without switching mode
+  made.mode = 'camera';
+  made.pointerDown(press(120, 60));
+  made.pointerMove(press(160, 20));
+  made.keyDown(keyEvent('Escape'));
+  assert.equal(made.mode, 'camera');
+  assert.deepEqual([made.layout.camera.x, made.layout.camera.y, made.layout.camera.tx, made.layout.camera.ty], [0.5, 0.9, 0.5, 0.4]);
+  assert.equal(reported.length, 0);
+
+  // Camera mode with no prior camera: pointercancel restores camera to null
+  const empty = editor({layout: {width: 2000, height: 1000, markers: [], camera: null}});
+  empty.made.mode = 'camera';
+  empty.made.pointerDown(press(100, 50));
+  assert.ok(empty.made.layout.camera);
+  empty.made.canvas.dispatchEvent({type: 'pointercancel', ...press(100, 50)});
+  assert.equal(empty.made.layout.camera, null);
+  assert.equal(empty.reported.length, 0);
+});
+
+test('mismatched pointerId events are ignored during an active drag', () => {
+  const {made, reported} = editor();
+  const pressWith = (x, y, pointerId) => ({...press(x, y), pointerId});
+
+  made.pointerDown(pressWith(40, 50, 1));
+  made.pointerMove(pressWith(140, 50, 2));
+  assert.equal(made.layout.markers[0].x, 0.2);
+
+  made.canvas.dispatchEvent({type: 'pointercancel', ...pressWith(140, 50, 2)});
+  assert.ok(made.drag);
+
+  made.pointerUp(pressWith(140, 50, 2));
+  assert.ok(made.drag);
+  assert.equal(reported.length, 0);
+
+  made.pointerMove(pressWith(100, 50, 1));
+  made.pointerUp(pressWith(100, 50, 1));
+  assert.equal(made.drag, null);
+  assert.equal(reported.length, 1);
+  assert.ok(Math.abs(reported[0].markers[0].x - 0.5) < 1e-9);
+});
+
+test('dragging camera or target preserves non-zero separation on exact and near-coincident coordinates', () => {
+  const {made, reported} = editor();
+
+  // Drag camera from (100, 90) directly onto target at (100, 40)
+  made.pointerDown(press(100, 90));
+  assert.equal(made.drag.kind, 'camera');
+  made.pointerMove(press(100, 40));
+  let cam = made.layout.camera;
+  assert.ok(Math.hypot(cam.tx - cam.x, cam.ty - cam.y) >= 0.01, 'exact camera-on-target drag must stay separated');
+  made.pointerUp(press(100, 40));
+
+  // Reset camera and test near-coincident floating-point camera drag (within 1e-3 of target)
+  made.setLayout(LAYOUT);
+  made.pointerDown(press(100, 90));
+  made.pointerMove(press(100.05, 40.02));
+  cam = made.layout.camera;
+  assert.ok(Math.hypot(cam.tx - cam.x, cam.ty - cam.y) >= 0.01, 'near-coincident camera drag must stay separated');
+  made.pointerUp(press(100.05, 40.02));
+
+  // Reset camera and drag aim target from (100, 40) onto camera at (100, 90) and near-coincident point
+  made.setLayout(LAYOUT);
+  made.pointerDown(press(100, 40));
+  assert.equal(made.drag.kind, 'target');
+  made.pointerMove(press(100, 90));
+  cam = made.layout.camera;
+  assert.ok(Math.hypot(cam.tx - cam.x, cam.ty - cam.y) >= 0.01, 'exact target-on-camera drag must stay separated');
+  made.pointerMove(press(100.05, 90.02));
+  cam = made.layout.camera;
+  assert.ok(Math.hypot(cam.tx - cam.x, cam.ty - cam.y) >= 0.01, 'near-coincident target drag must stay separated');
+  made.pointerUp(press(100.05, 90.02));
+  assert.ok(reported.length >= 3);
+});
+
+test('destroy during an active drag clears drag state and releases pointer capture safely', () => {
+  const {made} = editor();
+  const released = [];
+  made.canvas.setPointerCapture = () => {};
+  made.canvas.releasePointerCapture = id => released.push(id);
+
+  made.pointerDown(press(40, 50));
+  made.pointerMove(press(90, 50));
+  assert.ok(made.drag);
+
+  made.destroy();
+  assert.equal(made.drag, null);
+  assert.equal(made.moved, false);
+  assert.deepEqual(released, [1]);
+});
