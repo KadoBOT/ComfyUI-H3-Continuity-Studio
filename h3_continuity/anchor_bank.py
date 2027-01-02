@@ -823,6 +823,10 @@ def _trace_manifest_scene_root(folder: str, manifest: dict, entry: dict | None):
     segments = manifest.get("segments") or ()
     by_box = {store.box_of(e): e for e in segments if isinstance(e, dict) and store.box_of(e)}
     by_created = {e.get("created"): e for e in segments if isinstance(e, dict) and e.get("created")}
+    for e in segments:
+        if isinstance(e, dict):
+            for alias in store.video_lineage_ids(e):
+                by_created.setdefault(alias, e)
 
     cur = entry
     visited = set()

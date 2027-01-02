@@ -2205,6 +2205,154 @@ def has_disabled_clips(timeline):
     return any(getattr(timeline, "disabled", ()) or ())
 
 
+def _resolve_take_box_index(timeline, take_id, manifest=None, *, box_id_to_index=None, created_to_index=None):
+    """Map a `source_take` / `freeze.source_take` identifier to a box index in `timeline`, or None."""
+    if not isinstance(take_id, str) or not take_id:
+        return None
+    if created_to_index is not None and take_id in created_to_index:
+        return created_to_index[take_id]
+    if box_id_to_index is not None and take_id in box_id_to_index:
+        return box_id_to_index[take_id]
+    if manifest and created_to_index is None:
+        id_map = box_id_to_index if box_id_to_index is not None else {b.id: i for i, b in enumerate(timeline.boxes)}
+        for entry in (manifest.get("segments") or ()):
+            if not isinstance(entry, dict) or entry.get("created") != take_id:
+                continue
+            box_id = (entry.get("timeline") or {}).get("box") or entry.get("box")
+            if isinstance(box_id, str) and box_id in id_map:
+                return id_map[box_id]
+            elif not box_id:
+                idx = entry.get("index")
+                if isinstance(idx, int) and 1 <= idx <= len(timeline.boxes):
+                    return idx - 1
+    return None
+
+
+def _compute_required_boxes(timeline, *, manifest=None, extra_indices=()):
+    """Compute `(required_indices, disabled_prereq_reasons)` via transitive dependency closure from enabled clips."""
+    count = len(timeline.boxes)
+    if count == 0:
+        return set(), {}
+    extra = {i for i in (extra_indices or ()) if isinstance(i, int) and 0 <= i < count}
+    if not has_disabled_clips(timeline):
+        return set(range(count)), {}
+
+    enabled = [i for i in range(count) if not clip_disabled(timeline, i)]
+    seeds = list(dict.fromkeys([*enabled, *sorted(extra)]))
+    required = set(seeds)
+    prereq_reasons = {}
+    worklist = list(seeds)
+
+    box_id_to_index = {b.id: i for i, b in enumerate(timeline.boxes)}
+    created_to_index = {}
+    if isinstance(manifest, dict):
+        for entry in (manifest.get("segments") or ()):
+            if not isinstance(entry, dict):
+                continue
+            created = entry.get("created")
+            if not isinstance(created, str) or not created or created in created_to_index:
+                continue
+            box_id = (entry.get("timeline") or {}).get("box") or entry.get("box")
+            if isinstance(box_id, str) and box_id in box_id_to_index:
+                created_to_index[created] = box_id_to_index[box_id]
+            elif not box_id:
+                idx = entry.get("index")
+                if isinstance(idx, int) and 1 <= idx <= count:
+                    created_to_index[created] = idx - 1
+
+    first_idx = first_clip_index(timeline)
+    source_takes = getattr(timeline, "source_take", None) or ()
+    audio_source_takes = getattr(timeline, "audio_source_take", None) or ()
+    freezes = getattr(timeline, "freeze", None) or ()
+    timeline_layers = getattr(timeline, "layers", None) or {}
+
+    def _add_dep(dep_idx, reason):
+        if dep_idx is None or not (0 <= dep_idx < count):
+            return
+        if clip_disabled(timeline, dep_idx) and dep_idx not in extra and dep_idx not in prereq_reasons:
+            prereq_reasons[dep_idx] = reason
+        if dep_idx not in required:
+            required.add(dep_idx)
+            worklist.append(dep_idx)
+
+    while worklist:
+        idx = worklist.pop(0)
+        clip_num = idx + 1
+
+        # 1. `cut: false` continuation dependency
+        if not is_fresh(timeline, idx):
+            prev_idx = previous_index(timeline, idx)
+            if prev_idx is not None and prev_idx != idx:
+                _add_dep(prev_idx, f"Required as continuation prerequisite for Clip {clip_num}.")
+
+        # 2. Visual memory dependencies (box and any layers on an enabled clip)
+        try:
+            mem_sources = memory_sources(timeline, idx)
+        except ValueError:
+            mem_sources = []
+        for src_idx, _, _ in mem_sources:
+            if src_idx != idx:
+                _add_dep(src_idx, f"Required as visual memory source for Clip {clip_num}.")
+
+        if not clip_disabled(timeline, idx):
+            box_id = timeline.boxes[idx].id
+            for layer_item in timeline_layers.get(box_id, ()):
+                if isinstance(layer_item, dict) and layer_item.get("memory", "off") != "off":
+                    try:
+                        layer_mem = memory_sources(layers.view(timeline, idx, layer_item), idx)
+                    except (ValueError, Exception):
+                        layer_mem = []
+                    for src_idx, _, _ in layer_mem:
+                        if src_idx != idx:
+                            _add_dep(src_idx, f"Required as visual memory source for Clip {clip_num}.")
+
+        # 3. `loop_to_start` first-clip closure
+        if first_idx is not None and first_idx != idx and is_loop_closing(timeline, idx):
+            _add_dep(first_idx, f"Required for loop-to-start closure of Clip {clip_num}.")
+
+        # 4. `source_take`, `audio_source_take`, and `freeze` base resolution
+        freeze_spec = freezes[idx] if idx < len(freezes) else None
+        if isinstance(freeze_spec, dict):
+            base_idx = _resolve_take_box_index(
+                timeline, freeze_spec.get("source_take"), manifest,
+                box_id_to_index=box_id_to_index, created_to_index=created_to_index,
+            )
+            if base_idx is not None and base_idx != idx:
+                _add_dep(base_idx, f"Required as freeze base for Clip {clip_num}.")
+
+        src_take = source_takes[idx] if idx < len(source_takes) else None
+        if src_take is not None:
+            base_idx = _resolve_take_box_index(
+                timeline, src_take, manifest,
+                box_id_to_index=box_id_to_index, created_to_index=created_to_index,
+            )
+            if base_idx is not None and base_idx != idx:
+                _add_dep(base_idx, f"Required as source_take base for Clip {clip_num}.")
+
+        audio_src_take = audio_source_takes[idx] if idx < len(audio_source_takes) else None
+        if audio_src_take is not None:
+            base_idx = _resolve_take_box_index(
+                timeline, audio_src_take, manifest,
+                box_id_to_index=box_id_to_index, created_to_index=created_to_index,
+            )
+            if base_idx is not None and base_idx != idx:
+                _add_dep(base_idx, f"Required as audio_source_take base for Clip {clip_num}.")
+
+    return required, prereq_reasons
+
+
+def disabled_prerequisite_reasons(timeline, *, manifest=None, extra_indices=()):
+    """Map `{box_index: reason}` for disabled clips transitively required by enabled clips."""
+    _, reasons = _compute_required_boxes(timeline, manifest=manifest, extra_indices=extra_indices)
+    return reasons
+
+
+def required_box_indices(timeline, *, manifest=None, extra_indices=()):
+    """Set of box indices required for rendering: all enabled clips plus transitive disabled prerequisites."""
+    required, _ = _compute_required_boxes(timeline, manifest=manifest, extra_indices=extra_indices)
+    return required
+
+
 def retimed_frames(trimmed_frames, speed):
     """Output frame count for `trimmed_frames` played at constant `speed` (half-up rounding matching JS Math.floor(x + 0.5))."""
     if trimmed_frames <= 0:
@@ -3144,7 +3292,7 @@ def next_box(count, segments_by_index, is_done, order=None):
 
 
 def status_payload(name, timeline, segments, next_index, thumb, full_video, movie_seconds, done_indices=None,
-                   kept_indices=(), missing_indices=()):
+                   kept_indices=(), missing_indices=(), prerequisite_reasons=None):
     """What the editor shows; `thumb(entry)` returns a /view file dict or None. `segments` are numbered by box
     (store.align). A box in `kept_indices` has a saved take that is outdated: it keeps its picture and plays until it
     is regenerated. A box in `missing_indices` is an imported clip whose media file is missing on disk."""
@@ -3152,11 +3300,26 @@ def status_payload(name, timeline, segments, next_index, thumb, full_video, movi
     by_index = {entry["index"]: entry for entry in segments}
     done_indices = set(range(count if next_index is None else next_index)) if done_indices is None else done_indices
     missing_set = set(missing_indices or ())
+    if prerequisite_reasons is None:
+        prereq_reasons = disabled_prerequisite_reasons(timeline) if has_disabled_clips(timeline) else {}
+    else:
+        prereq_reasons = dict(prerequisite_reasons)
+    required_set = {i for i in range(count) if not clip_disabled(timeline, i)} | set(prereq_reasons)
     done = len(done_indices)
     boxes = []
     for index, box in enumerate(timeline.boxes):
         entry = by_index.get(index + 1)
-        if index in done_indices or index in kept_indices:
+        is_disabled = clip_disabled(timeline, index)
+        prereq_reason = prereq_reasons.get(index)
+        if is_disabled and not prereq_reason:
+            item = {"id": box.id, "status": "disabled"}
+            if index in done_indices:
+                item["rendered"] = True
+            if index in done_indices or index in kept_indices:
+                picture = thumb(entry)
+                if picture:
+                    item["thumb"] = picture
+        elif index in done_indices or index in kept_indices:
             item = {"id": box.id, "status": "done" if index in done_indices else "outdated"}
             picture = thumb(entry)
             if picture:
@@ -3167,10 +3330,24 @@ def status_payload(name, timeline, segments, next_index, thumb, full_video, movi
             item = {"id": box.id, "status": "next" if index == next_index else "pending"}
             if entry is not None:
                 item["replaces"] = True
+        entry_tl = entry.get("timeline") if isinstance(entry, dict) else None
+        ge_done = (
+            entry_tl.get("generative_extend_done")
+            if isinstance(entry_tl, dict) and entry_tl.get("box") == box.id
+            else None
+        )
+        if isinstance(ge_done, str) and ge_done:
+            item["generative_extend_done"] = ge_done
+        if is_disabled and prereq_reason:
+            item["disabled_prerequisite"] = True
+            item["prerequisite_reason"] = prereq_reason
         boxes.append(item)
     trailing = [entry["index"] for entry in segments if entry["index"] > count]
-    outdated = len([index for index in kept_indices if index not in done_indices])
-    missing = len([index for index in missing_set if index not in done_indices and index not in kept_indices])
+    outdated = len([index for index in kept_indices if index not in done_indices and index in required_set])
+    missing = len([
+        index for index in missing_set
+        if index not in done_indices and index not in kept_indices and index in required_set
+    ])
     if not count:
         message = "Draw a box to start."
     elif next_index is not None:
