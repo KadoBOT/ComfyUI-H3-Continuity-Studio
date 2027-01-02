@@ -32,11 +32,26 @@ def _retimed_window_span(delivered, speed):
     return rules.retimed_window_span(delivered, speed)
 
 
-def _map_retimed_moment(frame, trim_in, trim_end, base_frames, speed, reverse, label, *, is_selected=False):
+def _map_retimed_moment(
+    frame,
+    trim_in,
+    trim_end,
+    base_frames,
+    speed,
+    reverse,
+    label,
+    *,
+    is_selected=False,
+    is_tail=None,
+):
     """Map a visible-playback moment offset into trimmed source coordinates `[trim_in, max(trim_in, trim_end - span)]`."""
-    is_tail = _is_tail_memory_moment(frame, base_frames, label, is_selected=is_selected)
+    tail_moment = (
+        bool(is_tail)
+        if is_tail is not None
+        else _is_tail_memory_moment(frame, base_frames, label, is_selected=is_selected)
+    )
     return rules.map_retimed_playback_frame(
-        frame, trim_in, trim_end, speed, reverse, delivered=5, closing=is_tail
+        frame, trim_in, trim_end, speed, reverse, delivered=5, closing=tail_moment
     )
 
 
@@ -134,7 +149,7 @@ def _record_clip_window(entry_dir, entry, record):
     return win_start_clip, win_start_clip + delivered, delivered, tokens
 
 
-def _resolve_source_edit_frame(timeline, source, frame, label, *, is_selected=False):
+def _resolve_source_edit_frame(timeline, source, frame, label, *, is_selected=False, is_tail=None):
     """Resolve clip trim/speed/reverse bounds and map `frame` into trimmed clip-local coordinates."""
     from . import stacks
 
@@ -144,7 +159,15 @@ def _resolve_source_edit_frame(timeline, source, frame, label, *, is_selected=Fa
     is_retimed = (speed != rules.DEFAULT_CLIP_SPEED or reverse)
     if is_retimed:
         clamped_frame = _map_retimed_moment(
-            frame, trim_in, trim_end, base_frames, speed, reverse, label, is_selected=is_selected
+            frame,
+            trim_in,
+            trim_end,
+            base_frames,
+            speed,
+            reverse,
+            label,
+            is_selected=is_selected,
+            is_tail=is_tail,
         )
     else:
         clamped_frame = frame
