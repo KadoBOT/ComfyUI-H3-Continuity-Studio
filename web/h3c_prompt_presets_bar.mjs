@@ -611,14 +611,14 @@ export class PromptPresetsBar {
   }
 
   editPreset(preset) {
-    if (this._destroyed || !preset || preset.builtin || this._isReadOnly() || this._bulk) return;
+    if (this._destroyed || !preset || preset.builtin || this._isReadOnly() || this._bulk || this._deletingIds.has(preset.id)) return;
     this.open('edit', {preset});
   }
 
   open(mode = 'browse', {preset = null} = {}) {
     if (this._destroyed) return;
     if ((mode === 'save' || mode === 'edit') && (this._isReadOnly() || this._bulk)) return;
-    if (mode === 'edit' && (!preset || preset.builtin)) return;
+    if (mode === 'edit' && (!preset || preset.builtin || this._deletingIds.has(preset.id))) return;
     if (this._focusManager.isActive()) {
       this._focusManager.deactivate({restoreFocus: false});
     }
@@ -1073,9 +1073,13 @@ export class PromptPresetsBar {
       return this._applyPresetWithMedia(preset, {shotIndex, restoreFocus, targetBoxes, fetchImpl, applyGen});
     }
 
+    const wasApplying = this._applying;
+    this._applying = false;
     const ok = this._applyFieldsAndLorasToTargets(preset, {shotIndex, targetBoxes});
     if (ok) {
       this._finalizeApply(preset, {restoreFocus});
+    } else if (wasApplying && this._open) {
+      this._renderPopover();
     }
     return ok;
   }
@@ -1092,6 +1096,31 @@ export class PromptPresetsBar {
     const wasReadOnly = this._isReadOnly();
     const draftsWereReady = this.editor?.promptDraftsReady?.() !== false;
 
+    const getCancelReason = () => {
+      if (this._isReadOnly() || wasReadOnly) {
+        return 'Moodboard apply cancelled because the timeline became read-only.';
+      }
+      if ((this.editor?.state ?? null) !== stateRef) {
+        return 'Moodboard apply cancelled because the timeline changed.';
+      }
+      if (!isBulkApply && (!draftsWereReady || this.editor?.promptDraftsReady?.() === false)) {
+        return 'Moodboard apply cancelled because unsaved prompt drafts are open.';
+      }
+      if (!isBulkApply && (this.editor?.video?.()?.id ?? null) !== targetVideoId) {
+        return 'Moodboard apply cancelled because the active clip changed.';
+      }
+      if (this._bulk && this._selectedIdsKey() !== selectedIdsKey) {
+        return 'Moodboard apply cancelled because the clip selection changed.';
+      }
+      if (explicitTargetIds && Array.isArray(this.editor?.state?.boxes)) {
+        const liveIds = new Set(this.editor.state.boxes.map(b => b?.id));
+        if (explicitTargetIds.some(id => !liveIds.has(id))) {
+          return 'Moodboard apply cancelled because the target clips changed.';
+        }
+      }
+      return '';
+    };
+
     this._applying = true;
     this._error = '';
     this._errorKind = null;
@@ -1103,23 +1132,7 @@ export class PromptPresetsBar {
       });
       if (this._destroyed || this._applyGen !== gen) return false;
 
-      let cancelReason = '';
-      if (this._isReadOnly() || wasReadOnly) {
-        cancelReason = 'Moodboard apply cancelled because the timeline became read-only.';
-      } else if ((this.editor?.state ?? null) !== stateRef) {
-        cancelReason = 'Moodboard apply cancelled because the timeline changed.';
-      } else if (!isBulkApply && (!draftsWereReady || this.editor?.promptDraftsReady?.() === false)) {
-        cancelReason = 'Moodboard apply cancelled because unsaved prompt drafts are open.';
-      } else if (!isBulkApply && (this.editor?.video?.()?.id ?? null) !== targetVideoId) {
-        cancelReason = 'Moodboard apply cancelled because the active clip changed.';
-      } else if (this._bulk && this._selectedIdsKey() !== selectedIdsKey) {
-        cancelReason = 'Moodboard apply cancelled because the clip selection changed.';
-      } else if (explicitTargetIds && Array.isArray(this.editor?.state?.boxes)) {
-        const liveIds = new Set(this.editor.state.boxes.map(b => b?.id));
-        if (explicitTargetIds.some(id => !liveIds.has(id))) {
-          cancelReason = 'Moodboard apply cancelled because the target clips changed.';
-        }
-      }
+      const cancelReason = getCancelReason();
       if (cancelReason) {
         this._setWarning(cancelReason);
         return false;
@@ -1144,7 +1157,7 @@ export class PromptPresetsBar {
       }
       return ok;
     } catch (err) {
-      if (this._destroyed || this._applyGen !== gen) return false;
+      if (this._destroyed || this._applyGen !== gen || getCancelReason()) return false;
       this._error = formatUserError(err, 'Could not apply moodboard.');
       this._errorKind = 'apply';
       this._renderPopover();

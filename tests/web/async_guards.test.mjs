@@ -1610,6 +1610,79 @@ test('PromptPresetsBar._applyPresetWithMedia aborts stale media commits on clip 
     assert.equal(h.clip1.lora_overrides[0].name, 'daylight.safetensors');
     h.bar.destroy();
   }
+
+  // 7. Synchronous text-only applyPreset superseding an in-flight media apply resets _applying (both ok=true and ok=false)
+  {
+    const textOnlyPreset = {
+      id: 'mb_text',
+      title: 'Text Only Look',
+      category: 'look',
+      builtin: false,
+      fields: {style: 'Clean monochrome ink'},
+    };
+    const h = makeHarness();
+    h.bar._presets = [presetA, textOnlyPreset];
+    h.bar.open('browse');
+    const pMedia = h.bar.applyPreset(presetA);
+    assert.equal(h.bar._applying, true);
+
+    const syncOk = h.bar.applyPreset(textOnlyPreset);
+    assert.equal(syncOk, true);
+    assert.equal(h.bar._applying, false, 'synchronous apply must clear _applying');
+
+    h.resolveApply(0, presetA, 'image17');
+    assert.equal(await pMedia, false);
+    assert.equal(h.bar._applying, false);
+    h.bar.open('browse');
+    const applyBtns = findAll(h.bar.els.listEl, (n) => n.tagName === 'BUTTON' && /^Apply/.test(n.textContent));
+    assert.ok(applyBtns.length >= 2);
+    assert.ok(applyBtns.every(btn => !btn.disabled), 'Apply buttons must be re-enabled after synchronous supersede');
+
+    // Also when synchronous apply returns ok=false while popover stays open
+    h.editor.applyPrompt = () => false;
+    const pMedia2 = h.bar.applyPreset(presetA);
+    assert.equal(h.bar._applying, true);
+    const applyBtnsBusy = findAll(h.bar.els.listEl, (n) => n.tagName === 'BUTTON' && /^Apply/.test(n.textContent));
+    assert.ok(applyBtnsBusy.every(btn => btn.disabled), 'Apply buttons should disable while media apply is in flight');
+
+    const syncFail = h.bar.applyPreset(textOnlyPreset);
+    assert.equal(syncFail, false);
+    assert.equal(h.bar._applying, false, 'failed synchronous supersede must still clear _applying');
+    const applyBtnsRecovered = findAll(h.bar.els.listEl, (n) => n.tagName === 'BUTTON' && /^Apply/.test(n.textContent));
+    assert.ok(applyBtnsRecovered.every(btn => !btn.disabled), 'Apply buttons must re-enable immediately when open');
+
+    h.resolveApply(1, presetA, 'image17');
+    assert.equal(await pMedia2, false);
+    h.bar.destroy();
+  }
+
+  // 8. Stale rejection after clip switch is ignored without showing an error in the popover
+  {
+    const h = makeHarness();
+    h.bar._presets = [presetA];
+    h.bar.open('browse');
+    const p = h.bar.applyPreset(presetA);
+    h.setActiveClip(h.clip2);
+    h.pendingApplies[0].gate.reject(new Error('500 Internal Server Error'));
+    assert.equal(await p, false);
+    assert.equal(h.bar._error, '');
+    assert.equal(h.bar._errorKind, null);
+    h.bar.destroy();
+  }
+
+  // 9. editPreset() and open('edit') refuse presets currently being deleted
+  {
+    const h = makeHarness();
+    h.bar._presets = [presetA];
+    h.bar._deletingIds.add(presetA.id);
+    h.bar.editPreset(presetA);
+    assert.equal(h.bar._open, false);
+    assert.equal(h.bar._editingPresetId, null);
+    h.bar.open('edit', {preset: presetA});
+    assert.equal(h.bar._open, false);
+    assert.equal(h.bar._editingPresetId, null);
+    h.bar.destroy();
+  }
 });
 
 const {createAsyncLock} = await import('../../web/h3c_async.mjs');
