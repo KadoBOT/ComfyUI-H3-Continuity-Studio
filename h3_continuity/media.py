@@ -1786,7 +1786,8 @@ def compute_crop_window(src_w: int, src_h: int, dst_w: int, dst_h: int, crop_x: 
     sh = max(1, int(src_h))
     dw = max(1, int(dst_w))
     dh = max(1, int(dst_h))
-    pan = max(-1.0, min(1.0, float(crop_x or 0.0)))
+    raw_pan = 0.0 if crop_x is None or isinstance(crop_x, bool) else float(crop_x)
+    pan = max(-1.0, min(1.0, raw_pan)) if math.isfinite(raw_pan) else 0.0
     src_aspect = sw / sh
     dst_aspect = dw / dh
     if src_aspect > dst_aspect:

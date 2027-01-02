@@ -818,7 +818,15 @@ def attach_reframing_digest(spec: dict[str, Any] | None, timeline: Any = None) -
     boxes = getattr(timeline, "boxes", None) or ()
     entries = []
     for idx, box in enumerate(boxes):
-        val = float(crop_values[idx]) if idx < len(crop_values) and crop_values[idx] is not None else 0.0
+        raw_val = crop_values[idx] if idx < len(crop_values) else None
+        if raw_val is None or isinstance(raw_val, bool):
+            val = 0.0
+        else:
+            try:
+                val = float(raw_val)
+            except (TypeError, ValueError):
+                val = 0.0
+            val = max(-1.0, min(1.0, val)) if math.isfinite(val) else 0.0
         if abs(val) > 1e-6:
             entries.append((getattr(box, "id", str(idx)), round(val, 4)))
     if not entries:

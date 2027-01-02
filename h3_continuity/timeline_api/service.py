@@ -56,6 +56,7 @@ def _fallback_output_frames(project, rec, parsed):
 def _expected_export_candidates(seq_folder, req, manifest, spec, quality, *, parsed, store, timeline_node, track_output):
     if hasattr(timeline_node, "expected_video_export"):
         return timeline_node.expected_video_export(req, manifest, spec)
+    spec = delivery.attach_reframing_digest(spec, parsed)
     is_default_mp4 = bool(spec.get("is_default_mp4", True))
     effective_crf = spec["crf"] if spec.get("crf") is not None else getattr(timeline_node, "FULL_VIDEO_CRF", 16)
     track_mode = parsed.tracks is not None or rules.has_disabled_clips(parsed)
@@ -730,6 +731,7 @@ class TimelineAPI:
         # kind == "video"
         video_fields = (
             "quality", "profile", "container", "video_codec", "crf", "video_bitrate",
+            "aspect_preset", "framing_mode",
             "audio_format", "audio_bitrate", "audio_routing", "generated_gain_db",
             "soundtrack_gain_db", "audio_clip_protection", "room_tone_matching", "loudness_preset",
             "loudness_target_lufs", "export_stems", "stem_format",

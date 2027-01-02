@@ -1100,13 +1100,22 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             a_src = row['sources'][0]
             for out_f in range(out_count, out_count + next_cut[2]):
                 picks[a_src['id']].append(_source_pick(row, a_src, out_start, out_f))
+    def _identity_crop_x(identity):
+        if identity in box_index:
+            return rules.clip_crop_x(parsed, box_index[identity])
+        if isinstance(identity, str) and identity.startswith('bridge:'):
+            target_id = identity[7:]
+            if target_id in box_index:
+                return rules.clip_crop_x(parsed, box_index[target_id])
+        return 0.0
+
     streams = {
         identity: _track_frames(
             os.path.join(folder, entries[identity]['video']['file']), frames,
             (width, height), sig_by_id[identity][5], target_space,
             check_cancel=check_cancel,
             framing_mode=framing_mode,
-            crop_x=(rules.clip_crop_x(parsed, box_index[identity]) if identity in box_index else 0.0),
+            crop_x=_identity_crop_x(identity),
             reframe=has_social_reframe,
         )
         for identity, frames in picks.items()

@@ -91,7 +91,26 @@ class SocialDeliveryMcpTests(unittest.TestCase):
         self.assertNotIn('crop_x', tl2['boxes'][0])
         self.assertNotIn('clip-edits-1', tl2.get('requires', []))
 
-        # 3. Reject out-of-range crop_x
+        # 3. Omitting crop_x defaults to 0.0 and clears an existing crop_x
+        res_set = self.tools.h3_timeline_edit(
+            target=self.target,
+            expected_revision=self.client.revision,
+            operations=[TimelineOperation(op='reframe_box', box_id='b1', crop_x=0.6)],
+        )
+        self.assertTrue(res_set['ok'])
+        self.assertAlmostEqual(self.client.doc['timeline']['boxes'][0]['crop_x'], 0.6)
+
+        res_clear = self.tools.h3_timeline_edit(
+            target=self.target,
+            expected_revision=self.client.revision,
+            operations=[TimelineOperation(op='reframe_box', box_id='b1')],
+        )
+        self.assertTrue(res_clear['ok'])
+        tl3 = self.client.doc['timeline']
+        self.assertNotIn('crop_x', tl3['boxes'][0])
+        self.assertNotIn('clip-edits-1', tl3.get('requires', []))
+
+        # 4. Reject out-of-range crop_x
         with self.assertRaises(StudioError) as ctx:
             self.tools.h3_timeline_edit(
                 target=self.target,

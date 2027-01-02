@@ -3750,9 +3750,10 @@ def apply_timeline_operations(
         elif op == 'reframe_box':
             if not item.box_id:
                 raise StudioError('reframe_box requires box_id.', code='invalid_arguments')
-            if item.crop_x is None or type(item.crop_x) is bool or not math.isfinite(float(item.crop_x)):
+            raw_cx = 0.0 if item.crop_x is None else item.crop_x
+            if type(raw_cx) is bool or not math.isfinite(float(raw_cx)):
                 raise StudioError('reframe_box requires crop_x as a finite number between -1.0 and 1.0.', code='invalid_arguments')
-            cx = float(item.crop_x)
+            cx = float(raw_cx)
             if cx < -1.0 or cx > 1.0:
                 raise StudioError('crop_x must be between -1.0 and 1.0.', code='invalid_arguments')
             _, box = _find_box(tl, item.box_id)

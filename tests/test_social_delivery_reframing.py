@@ -31,10 +31,12 @@ if "comfy_api" not in sys.modules:
     _caio.ComfyNode = object
     _caio.NodeOutput = object
     _cal.io = _caio
+    _cal.ui = types.ModuleType("comfy_api.latest.ui")
     _ca.latest = _cal
     sys.modules["comfy_api"] = _ca
     sys.modules["comfy_api.latest"] = _cal
     sys.modules["comfy_api.latest.io"] = _caio
+    sys.modules["comfy_api.latest.ui"] = _cal.ui
 
 if "safetensors" not in sys.modules:
     _st = types.ModuleType("safetensors")
@@ -417,6 +419,190 @@ class SocialDeliveryQueueTest(unittest.TestCase):
             asyncio.run(_run())
             self.assertEqual([p.get("aspect_preset") for p in seen_payloads], ["vertical_9_16", "square_1_1"])
             self.assertEqual([p.get("framing_mode") for p in seen_payloads], ["center_crop", "fit_blur_bg"])
+
+
+class SocialDeliveryRegressionTest(unittest.TestCase):
+    def test_nan_and_nonfinite_crop_x_defaults_to_center(self):
+        # NaN/Inf must never pan hard-right; they must fall back to centered 0.0
+        center = media.compute_crop_window(1920, 1080, 1080, 1920, crop_x=0.0)
+        for bad in (float("nan"), float("inf"), float("-inf"), None, True):
+            self.assertEqual(
+                media.compute_crop_window(1920, 1080, 1080, 1920, crop_x=bad),
+                center,
+                f"Expected centered crop window for crop_x={bad!r}",
+            )
+
+        spec = delivery.resolve_delivery_spec({"aspect_preset": "vertical_9_16"}, check_available=False)
+        fake_tl = types.SimpleNamespace(
+            boxes=[types.SimpleNamespace(id="b1")],
+            crop_x=[float("nan")],
+        )
+        attached = delivery.attach_reframing_digest(spec, fake_tl)
+        self.assertNotIn("reframing_digest", attached)
+
+        fake_tl_inf = types.SimpleNamespace(
+            boxes=[types.SimpleNamespace(id="b1")],
+            crop_x=[float("inf")],
+        )
+        attached_inf = delivery.attach_reframing_digest(spec, fake_tl_inf)
+        self.assertNotIn("reframing_digest", attached_inf)
+
+    def test_checkpoint_diff_recompute_requires_includes_clip_edits_for_crop_x(self):
+        from h3_continuity import checkpoint_diff
+
+        tl = {"version": 1, "boxes": [{"id": "b1", "frames": 85, "crop_x": -0.4}]}
+        reqs = checkpoint_diff._recompute_requires(tl, tl["boxes"], [])
+        self.assertIn("clip-edits-1", reqs)
+
+        tl_zero = {"version": 1, "boxes": [{"id": "b1", "frames": 85, "crop_x": 0.0}]}
+        reqs_zero = checkpoint_diff._recompute_requires(tl_zero, tl_zero["boxes"], [])
+        self.assertNotIn("clip-edits-1", reqs_zero)
+
+    def test_managed_export_forwards_social_aspect_and_attaches_reframing_digest(self):
+        import contextlib
+        import pathlib
+        from unittest import mock
+
+        from h3_continuity.timeline_api import service
+
+        # 1. _expected_export_candidates fallback must attach reframing_digest so crop_x changes the fingerprint
+        parsed_center = timeline.parse(json.dumps({
+            "version": 1,
+            "boxes": [{"id": "b1", "prompt": "a", "frames": 85, "seed": 1}],
+        }))
+        parsed_panned = timeline.parse(json.dumps({
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [{"id": "b1", "prompt": "a", "frames": 85, "seed": 1, "crop_x": -0.65}],
+        }))
+        spec = delivery.resolve_delivery_spec(
+            {"aspect_preset": "vertical_9_16", "framing_mode": "center_crop"},
+            check_available=False,
+        )
+        seen_dkeys = []
+
+        class _StubStore:
+            @staticmethod
+            def full_video_fingerprint(seq_folder, manifest, spliced, sources, **kw):
+                seen_dkeys.append(kw.get("delivery_key"))
+                return f"fp-{len(seen_dkeys)}-{json.dumps(kw.get('delivery_key'), sort_keys=True)}"
+
+        stub_tl_node = types.SimpleNamespace(FULL_VIDEO_CRF=16)
+        _, cands_center = service._expected_export_candidates(
+            pathlib.Path("."), {}, {}, spec, "master",
+            parsed=parsed_center, store=_StubStore, timeline_node=stub_tl_node, track_output=None,
+        )
+        _, cands_panned = service._expected_export_candidates(
+            pathlib.Path("."), {}, {}, spec, "master",
+            parsed=parsed_panned, store=_StubStore, timeline_node=stub_tl_node, track_output=None,
+        )
+        self.assertNotEqual(cands_center, cands_panned)
+        self.assertIsNone((seen_dkeys[0] or {}).get("reframing_digest"))
+        self.assertTrue((seen_dkeys[1] or {}).get("reframing_digest"))
+
+        # 2. TimelineService.export_project must forward aspect_preset and framing_mode to timeline_node.request_video_build
+        import h3_continuity
+
+        captured_reqs = []
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = pathlib.Path(tmp) / "seq_managed"
+            seq_dir.mkdir(parents=True, exist_ok=True)
+            out_file = seq_dir / "managed_social.mp4"
+            out_file.write_bytes(b"mp4bytes")
+            project = {
+                "project_id": "proj_social",
+                "revision": 1,
+                "sequence": "seq_managed",
+                "prepared": {
+                    "timeline": {
+                        "version": 1,
+                        "requires": ["clip-edits-1"],
+                        "boxes": [{"id": "b1", "prompt": "a", "frames": 85, "seed": 1, "crop_x": 0.5}],
+                    },
+                    "settings": {"width": 832, "height": 480},
+                },
+            }
+            expected_fp = "fp-managed-social"
+            manifest = {
+                "delivery_video": {
+                    "sources": expected_fp,
+                    "file": "managed_social.mp4",
+                    "output_frames": 85,
+                    "width": 1080,
+                    "height": 1920,
+                    "fps": 24,
+                    "frames": 85,
+                },
+            }
+
+            class _FakeTimelineNode:
+                FULL_VIDEO_CRF = 16
+
+                @staticmethod
+                def request_video_build(req):
+                    captured_reqs.append(dict(req))
+                    return {"ok": True}
+
+                @staticmethod
+                def expected_video_export(req, manifest_, spec_):
+                    return False, [("delivery_video", expected_fp)]
+
+            fake_nodes = types.SimpleNamespace(
+                sequences_root=lambda: pathlib.Path(tmp),
+                wait_full_video=lambda folder, timeout=None: None,
+                sequence_read_lock=lambda folder: contextlib.nullcontext(),
+                full_video_state=lambda folder, mode: {"building": False},
+            )
+            fake_store = types.SimpleNamespace(
+                sequence_dir=lambda root, seq: seq_dir,
+                load_manifest=lambda folder: manifest,
+            )
+            fake_track_output = types.SimpleNamespace()
+            fake_seq_mastering = types.SimpleNamespace(
+                normalize_options=lambda req: {},
+                cache_tag=lambda fp, opts: fp,
+                options_match=lambda a, b: True,
+            )
+
+            svc = object.__new__(service.TimelineAPI)
+            svc.records = types.SimpleNamespace(get_project=lambda pid: project)
+            svc.artifacts = types.SimpleNamespace(
+                snapshot=lambda proj, job, desc, expected_frames=0, kind="video": {
+                    "id": "art_1",
+                    "kind": kind,
+                    "file": desc.get("filename"),
+                }
+            )
+
+            with mock.patch.dict(
+                sys.modules,
+                {
+                    "h3_continuity.nodes": fake_nodes,
+                    "h3_continuity.store": fake_store,
+                    "h3_continuity.timeline_node": _FakeTimelineNode,
+                    "h3_continuity.track_output": fake_track_output,
+                    "h3_continuity.sequence_mastering": fake_seq_mastering,
+                },
+            ), mock.patch.object(h3_continuity, "nodes", fake_nodes, create=True), \
+                mock.patch.object(h3_continuity, "store", fake_store, create=True), \
+                mock.patch.object(h3_continuity, "timeline_node", _FakeTimelineNode, create=True), \
+                mock.patch.object(h3_continuity, "track_output", fake_track_output, create=True), \
+                mock.patch.object(h3_continuity, "sequence_mastering", fake_seq_mastering, create=True):
+                result = svc.export_project(
+                    "proj_social",
+                    {
+                        "expected_revision": 1,
+                        "kind": "video",
+                        "quality": "master",
+                        "aspect_preset": "vertical_9_16",
+                        "framing_mode": "fit_blur_bg",
+                    },
+                )
+
+            self.assertEqual(len(captured_reqs), 1)
+            self.assertEqual(captured_reqs[0].get("aspect_preset"), "vertical_9_16")
+            self.assertEqual(captured_reqs[0].get("framing_mode"), "fit_blur_bg")
+            self.assertEqual(result["kind"], "video")
 
 
 if __name__ == "__main__":

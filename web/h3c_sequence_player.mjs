@@ -3500,6 +3500,7 @@ export class SequencePlayer {
         this._maybePreloadStandby();
       }
     }
+    this.syncViewerLayout();
     if (this._playing) this._scopesDrawer?.notifyPlaybackState(true);
   }
 
@@ -4180,13 +4181,19 @@ export class SequencePlayer {
 
   _activeCropX() {
     if (this._cropXOverride != null) return this._cropXOverride;
+    const seg = this.playlist?.segments?.[this._activeIndex];
+    if (seg) {
+      if (seg.cropX != null) {
+        const segCrop = Number(seg.cropX);
+        if (Number.isFinite(segCrop)) return Math.max(-1, Math.min(1, segCrop));
+      }
+      return 0;
+    }
     if (this._getActiveCropX) {
       const val = Number(this._getActiveCropX());
       if (Number.isFinite(val)) return Math.max(-1, Math.min(1, val));
     }
-    const seg = this.playlist?.segments?.[this._activeIndex];
-    const segCrop = Number(seg?.cropX);
-    return Number.isFinite(segCrop) ? Math.max(-1, Math.min(1, segCrop)) : 0;
+    return 0;
   }
 
   setActiveCropX(cropX) {

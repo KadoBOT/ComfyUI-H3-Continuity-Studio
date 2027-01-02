@@ -17,7 +17,7 @@ import { addPictures } from './h3c_pictures.mjs?v=5040eecb042d';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=a97611be2eed';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=c15f9e49c2cb';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=97870f92cfc3';
 import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=19b6361a6830';
 import {
   ComparePlayer,
@@ -8880,11 +8880,18 @@ export class Studio {
       cropPanWrap,
       'h3cx-export-field-wide',
     );
+    let cropPanGestureActive = false;
+    let cropPanChanged = false;
+    const isCropPanBlocked = () => {
+      if (selectedClipIdx < 0 || !editor?.state || editor.readOnly?.length) return true;
+      const box = editor.state.boxes?.[selectedClipIdx];
+      return Boolean(box && tracks.isBoxOnLockedTrack?.(editor.state, box));
+    };
     const syncFramingState = () => {
       const isNative = (aspectPresetSelect.value || 'native') === 'native';
       framingModeSelect.disabled = isNative;
       framingModeField.classList.toggle('is-disabled', isNative);
-      const cropActive = !isNative && framingModeSelect.value === 'center_crop' && selectedClipIdx >= 0;
+      const cropActive = !isNative && framingModeSelect.value === 'center_crop' && !isCropPanBlocked();
       cropPanInput.disabled = !cropActive;
       cropPanField.classList.toggle('is-disabled', !cropActive);
       cropPanField.hidden = isNative;
@@ -8914,17 +8921,65 @@ export class Studio {
       syncViewerGuideFromAspect();
     });
     framingModeSelect.addEventListener('change', syncFramingState);
+    const guardCropPanEdit = () => {
+      if (selectedClipIdx < 0 || !editor?.state || editor.readOnly?.length) return false;
+      const box = editor.state.boxes?.[selectedClipIdx];
+      if (!box) return false;
+      if (tracks.isBoxOnLockedTrack?.(editor.state, box) || editor.guardTrackLock?.(selectedClipIdx)) {
+        const currentCrop = clipCropX(box);
+        cropPanInput.value = String(currentCrop);
+        setText(cropPanValue, `${Math.round(currentCrop * 100)}%`);
+        return false;
+      }
+      return true;
+    };
+    const flushCropPanCommit = ({clearOverride = false} = {}) => {
+      const shouldCommit = cropPanGestureActive && cropPanChanged;
+      cropPanGestureActive = false;
+      cropPanChanged = false;
+      if (shouldCommit) {
+        editor.commit?.(true);
+        this.host?.undoStep?.();
+      }
+      if (clearOverride) {
+        this.sequencePlayer?.setActiveCropX?.(null);
+        const owner = this._activeViewportOwner?.();
+        if (owner && owner !== this.sequencePlayer) {
+          if (owner.setActiveCropX) owner.setActiveCropX(null);
+          else owner.syncViewerLayout?.();
+        }
+      }
+    };
     cropPanInput.addEventListener('input', () => {
-      if (selectedClipIdx < 0 || !editor?.state) return;
+      if (!guardCropPanEdit()) return;
+      if (!cropPanGestureActive) {
+        this.host?.undoStep?.();
+        cropPanGestureActive = true;
+        cropPanChanged = false;
+      }
       const val = Number(cropPanInput.value) || 0;
       const {changed, crop_x: nextCropX} = setClipCropX(editor.state, selectedClipIdx, val);
+      if (changed) cropPanChanged = true;
       setText(cropPanValue, `${Math.round(nextCropX * 100)}%`);
-      if (changed) {
-        editor.commit?.('Reframe clip');
-      }
       const owner = this._activeViewportOwner?.();
       if (owner?.setActiveCropX) owner.setActiveCropX(nextCropX);
       else owner?.syncViewerLayout?.();
+    });
+    cropPanInput.addEventListener('change', () => {
+      if (!guardCropPanEdit()) {
+        flushCropPanCommit({clearOverride: true});
+        return;
+      }
+      if (!cropPanGestureActive) {
+        this.host?.undoStep?.();
+        cropPanGestureActive = true;
+        cropPanChanged = false;
+      }
+      const val = Number(cropPanInput.value) || 0;
+      const {changed, crop_x: nextCropX} = setClipCropX(editor.state, selectedClipIdx, val);
+      if (changed) cropPanChanged = true;
+      setText(cropPanValue, `${Math.round(nextCropX * 100)}%`);
+      flushCropPanCommit({clearOverride: true});
     });
     syncFramingState();
 
@@ -10355,6 +10410,7 @@ export class Studio {
     this._exportDialogSync = (status) => syncFromStatus(status);
     this._exportDialogCleanup = () => {
       dialogClosed = true;
+      flushCropPanCommit({clearOverride: true});
       unsubscribeQueue();
       for (const state of Object.values(tabState)) {
         const ctrl = state.controller;

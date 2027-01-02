@@ -1403,6 +1403,12 @@ def _recompute_requires(tl: dict, boxes: list[dict], metrics: list[dict]) -> lis
         or (isinstance(b.get("source_take"), str) and bool(b["source_take"].strip()))
         or b.get("freeze") is not None
         or (isinstance(b.get("patches"), list) and len(b["patches"]) > 0)
+        or (
+            isinstance(b.get("crop_x"), (int, float))
+            and not isinstance(b.get("crop_x"), bool)
+            and math.isfinite(float(b["crop_x"]))
+            and abs(float(b["crop_x"])) > 1e-6
+        )
         for b in boxes
     )
     if has_clip_edits:

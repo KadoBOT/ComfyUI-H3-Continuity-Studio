@@ -174,3 +174,39 @@ test('StageViewportController getCropGuideRect tracks dynamic getActiveCropX', (
     globalThis.document = prevDoc;
   }
 });
+
+test('SequencePlayer._activeCropX prioritizes _cropXOverride, then active playing segment cropX, then _getActiveCropX fallback', async () => {
+  const {SequencePlayer} = await import('../../web/h3c_sequence_player.mjs?v=97870f92cfc3');
+  const fakePlayer = {
+    _cropXOverride: null,
+    _getActiveCropX: () => -0.8,
+    _activeIndex: 0,
+    playlist: {
+      segments: [
+        {boxId: 'b1', cropX: 0.45},
+        {boxId: 'b2'}, // cropX omitted => 0
+      ],
+    },
+  };
+  const activeCropX = SequencePlayer.prototype._activeCropX;
+
+  // 1. Playing segment 0 with cropX=0.45 wins over _getActiveCropX()=-0.8
+  assert.equal(activeCropX.call(fakePlayer), 0.45);
+
+  // 2. Playing segment 1 with omitted cropX returns 0 (does NOT leak selected clip's -0.8)
+  fakePlayer._activeIndex = 1;
+  assert.equal(activeCropX.call(fakePlayer), 0);
+
+  // 3. When no segment is active (_activeIndex = -1), falls back to _getActiveCropX()
+  fakePlayer._activeIndex = -1;
+  assert.equal(activeCropX.call(fakePlayer), -0.8);
+
+  // 4. Live _cropXOverride wins over both segment and callback
+  fakePlayer._activeIndex = 0;
+  fakePlayer._cropXOverride = -0.25;
+  assert.equal(activeCropX.call(fakePlayer), -0.25);
+
+  // 5. Clearing override restores active segment cropX
+  fakePlayer._cropXOverride = null;
+  assert.equal(activeCropX.call(fakePlayer), 0.45);
+});
