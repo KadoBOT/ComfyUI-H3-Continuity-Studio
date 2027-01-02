@@ -251,9 +251,9 @@ test('Studio workspace tabs omit aria-pressed, preserve storyQuickButton aria-pr
   assert.equal(studio.storyQuickButton.getAttribute('aria-pressed'), 'true');
   assert.equal(document.activeElement, studio.pageButtons.story);
 
-  // Splitters
+  // Splitters (library, media pool, story, bottom)
   const splitters = findAll(studio.root, (n) => n.getAttribute?.('role') === 'separator');
-  assert.equal(splitters.length, 3);
+  assert.equal(splitters.length, 4);
   for (const sp of splitters) {
     const min = Number(sp.getAttribute('aria-valuemin'));
     const max = Number(sp.getAttribute('aria-valuemax'));

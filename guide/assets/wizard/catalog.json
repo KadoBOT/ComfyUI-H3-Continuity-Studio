@@ -5659,6 +5659,71 @@
         "asset_id"
       ],
       "description": "Fetch an image from ComfyUI /view, RefMod thumbnail, or managed asset/artifact and return MCP ImageContent + metadata."
+    },
+    {
+      "name": "h3_media_pool_list",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "GET /h3c/projects/{id}/media-pool"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "bin_id",
+        "kind",
+        "query",
+        "unused_only",
+        "sync"
+      ],
+      "description": "List project Media Pool bins and indexed assets (videos, audio, stills, Cast) with live timeline usage counts."
+    },
+    {
+      "name": "h3_media_pool_bins",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "POST /h3c/projects/{id}/media-pool/bins"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "action",
+        "bin_id",
+        "name",
+        "parent_id"
+      ],
+      "description": "Create, rename, nest, or delete project Media Pool bins (deleting moves assets to Master without deleting disk files)."
+    },
+    {
+      "name": "h3_media_pool_assets",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "POST /h3c/projects/{id}/media-pool/assets",
+        "POST /h3c/projects/{id}/media-pool/assets/move",
+        "DELETE /h3c/projects/{id}/media-pool/assets/{asset_id}"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "action",
+        "bin_id",
+        "assets",
+        "asset_ids",
+        "asset_id",
+        "sync"
+      ],
+      "description": "Stage/index, move between bins, or unlink project Media Pool assets without deleting files on disk."
     }
   ],
   "coverage": {
@@ -6204,6 +6269,18 @@
         ],
         "source": "docs/MCP.md"
       },
+      "project_media_pool": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-editing"
+        ],
+        "tools": [
+          "h3_media_pool_list",
+          "h3_media_pool_bins",
+          "h3_media_pool_assets"
+        ],
+        "source": "docs/MCP.md"
+      },
       "layout_playback": {
         "exposure": "browser",
         "skills": [
@@ -6229,7 +6306,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 144
+    "route_count": 149
   },
   "guided": {
     "goals": [

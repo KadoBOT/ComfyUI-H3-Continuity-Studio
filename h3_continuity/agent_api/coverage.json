@@ -60,6 +60,12 @@
         "h3_checkpoints"
       ]
     },
+    "DELETE /h3c/projects/{id}/media-pool/assets/{asset_id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_media_pool_assets"
+      ]
+    },
     "DELETE /h3c/prompt-presets/{id}": {
       "status": "mcp_covered",
       "tools": [
@@ -217,6 +223,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_project_export_archive"
+      ]
+    },
+    "GET /h3c/projects/{id}/media-pool": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_media_pool_list"
       ]
     },
     "GET /h3c/refmods": {
@@ -516,6 +528,24 @@
       "status": "mcp_covered",
       "tools": [
         "h3_export_dataset"
+      ]
+    },
+    "POST /h3c/projects/{id}/media-pool/assets": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_media_pool_assets"
+      ]
+    },
+    "POST /h3c/projects/{id}/media-pool/assets/move": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_media_pool_assets"
+      ]
+    },
+    "POST /h3c/projects/{id}/media-pool/bins": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_media_pool_bins"
       ]
     },
     "POST /h3c/projects/{id}/save": {
@@ -1448,6 +1478,18 @@
         "h3_save_cast_asset",
         "h3_delete_cast_asset",
         "h3_import_cast_assets"
+      ],
+      "source": "docs/MCP.md"
+    },
+    "project_media_pool": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-editing"
+      ],
+      "tools": [
+        "h3_media_pool_list",
+        "h3_media_pool_bins",
+        "h3_media_pool_assets"
       ],
       "source": "docs/MCP.md"
     },

@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (82 tools)
+## Tool catalog (88 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -177,6 +177,24 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `action` (`create` | `rename` | `delete`), `name`, `new_name` (default `""`), `move_to` (default `""`; destination folder when `action="delete"`, defaults to `"General"`)
 - **Routes**: `POST /h3c/library/folders`
 - **Behavior**: Creates, renames, or deletes a Library Manager folder. The default `"General"` folder is protected and cannot be renamed or deleted; deleting a custom folder moves its projects to `move_to` (or `"General"` when omitted) and returns updated folder counts.
+
+#### `h3_media_pool_list`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `project_id`, `q` (default `""`), `kind` (`all` | `video` | `audio` | `still` | `cast` | `unused`, default `all`), `bin_id` (default `""`), `unused_only` (default `false`), `sync` (default `true`)
+- **Routes**: `GET /h3c/projects/{id}/media-pool`
+- **Behavior**: Lists a project's dockable Media Pool bins (auto-migrating existing projects into the default `"Master"` bin on first load) and unified assets (imported video, audio clips, stills/plates/guides/candidates, and linked workspace Cast assets) with search, type/bin filters, and live timeline usage counts.
+
+#### `h3_media_pool_bins`
+- **Safety**: `DESTRUCTIVE`
+- **Parameters**: `project_id`, `action` (`create` | `rename` | `nest` | `delete`), `bin_id` (default `""`), `name` (default `""`), `new_name` (default `""`), `parent_id?`
+- **Routes**: `POST /h3c/projects/{id}/media-pool/bins`
+- **Behavior**: Creates, renames, nests (with cycle rejection), or deletes custom project Media Pool bins. The `"Master"` bin is protected; deleting a custom bin moves its child assets to `"Master"` without deleting media files on disk.
+
+#### `h3_media_pool_assets`
+- **Safety**: `DESTRUCTIVE`
+- **Parameters**: `project_id`, `action` (`index` | `sync` | `move` | `remove`), `bin_id` (default `""`), `asset_ids?`, `asset_id` (default `""`), `assets?`
+- **Routes**: `POST /h3c/projects/{id}/media-pool/assets`, `POST /h3c/projects/{id}/media-pool/assets/move`, `DELETE /h3c/projects/{id}/media-pool/assets/{asset_id}`
+- **Behavior**: Indexes staged uploads into a target bin (`index`), refreshes the pool from timeline and linked Cast media (`sync`), moves one or more assets between bins (`move`), or removes an index entry (`remove`) without deleting files on disk.
 
 ### Timeline & render tools
 

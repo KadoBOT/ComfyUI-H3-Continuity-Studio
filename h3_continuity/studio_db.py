@@ -25,6 +25,9 @@ SCHEMA_VERSION = 1
 VALID_KV_KINDS = ("workflow", "job", "library", "deleted", "names")
 MAX_FOLDER_NAME = 80
 DEFAULT_FOLDER = "General"
+MASTER_BIN_NAME = "Master"
+MAX_BIN_NAME = 80
+VALID_MEDIA_POOL_KINDS = ("video", "audio", "still", "cast")
 _HEX64_RE = re.compile(r"^[a-f0-9]{64}$")
 _FTS_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _UNSET = object()
@@ -320,6 +323,36 @@ CREATE TABLE IF NOT EXISTS cast_assets (
 CREATE INDEX IF NOT EXISTS idx_cast_assets_updated ON cast_assets(updated DESC, name ASC);
 CREATE INDEX IF NOT EXISTS idx_cast_assets_kind ON cast_assets(kind, updated DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cast_assets_id_lower ON cast_assets(LOWER(id));
+
+CREATE TABLE IF NOT EXISTS project_bins (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    parent_id TEXT REFERENCES project_bins(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    is_master INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_bins_project ON project_bins(project_id, is_master DESC, sort_order ASC, name ASC);
+CREATE INDEX IF NOT EXISTS idx_project_bins_parent ON project_bins(project_id, parent_id);
+
+CREATE TABLE IF NOT EXISTS project_media_assets (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    bin_id TEXT REFERENCES project_bins(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    filename TEXT NOT NULL DEFAULT '',
+    source_key TEXT NOT NULL DEFAULT '',
+    file_json TEXT NOT NULL DEFAULT '{}',
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_media_assets_project ON project_media_assets(project_id, bin_id, updated DESC);
+CREATE INDEX IF NOT EXISTS idx_project_media_assets_kind ON project_media_assets(project_id, kind);
+CREATE INDEX IF NOT EXISTS idx_project_media_assets_source ON project_media_assets(project_id, source_key);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS projects_fts USING fts5(
     project_key UNINDEXED,
@@ -2298,6 +2331,583 @@ def cast_asset_delete(asset_id: str, *, path: str | None = None) -> bool:
     with transaction(path) as db:
         cursor = db.execute("DELETE FROM cast_assets WHERE id = ?", (asset_id,))
         return cursor.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Project Media Pool (project_bins & project_media_assets)
+# ---------------------------------------------------------------------------
+
+def _validate_bin_name(raw_name: Any) -> str:
+    if not isinstance(raw_name, str):
+        raise ValueError("Bin name must be a string.")
+    cleaned = " ".join(raw_name.strip().split())
+    if not cleaned:
+        raise ValueError("Bin name cannot be empty.")
+    if len(cleaned) > MAX_BIN_NAME:
+        raise ValueError(f"Bin name must be {MAX_BIN_NAME} characters or fewer.")
+    return cleaned
+
+
+def _validate_media_kind(raw_kind: Any) -> str:
+    kind = str(raw_kind or "").strip().lower()
+    if kind not in VALID_MEDIA_POOL_KINDS:
+        raise ValueError(f"Unsupported media kind: {raw_kind!r}")
+    return kind
+
+
+def _new_pool_id(prefix: str) -> str:
+    return f"{prefix}_{os.urandom(8).hex()}"
+
+
+def _bin_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "project_id": row["project_id"],
+        "parent_id": row["parent_id"],
+        "name": row["name"],
+        "is_master": bool(row["is_master"]),
+        "sort_order": int(row["sort_order"] or 0),
+        "created": float(row["created"]),
+        "updated": float(row["updated"]),
+    }
+
+
+def _media_asset_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        file_obj = json.loads(row["file_json"]) if row["file_json"] else {}
+        if not isinstance(file_obj, dict):
+            file_obj = {}
+    except (ValueError, TypeError):
+        file_obj = {}
+    try:
+        meta_obj = json.loads(row["meta_json"]) if row["meta_json"] else {}
+        if not isinstance(meta_obj, dict):
+            meta_obj = {}
+    except (ValueError, TypeError):
+        meta_obj = {}
+    return {
+        "id": row["id"],
+        "project_id": row["project_id"],
+        "bin_id": row["bin_id"],
+        "kind": row["kind"],
+        "label": row["label"],
+        "filename": row["filename"] or "",
+        "source_key": row["source_key"] or "",
+        "file": file_obj,
+        "meta": meta_obj,
+        "created": float(row["created"]),
+        "updated": float(row["updated"]),
+    }
+
+
+def _require_project_row(db: sqlite3.Connection, project_id: str) -> sqlite3.Row:
+    pid = str(project_id or "").strip()
+    if not pid:
+        raise ValueError("project_id is required.")
+    row = db.execute("SELECT id FROM projects WHERE id = ?", (pid,)).fetchone()
+    if row is None:
+        raise LookupError(f"Project {pid!r} not found.")
+    return row
+
+
+def _ensure_master_bin_in_tx(db: sqlite3.Connection, project_id: str) -> dict[str, Any]:
+    row = db.execute(
+        """
+        SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+        FROM project_bins
+        WHERE project_id = ? AND is_master = 1
+        ORDER BY created ASC, id ASC
+        LIMIT 1
+        """,
+        (project_id,),
+    ).fetchone()
+    if row is not None:
+        return _bin_row_to_dict(row)
+    now = time.time()
+    bin_id = _new_pool_id("bin")
+    db.execute(
+        """
+        INSERT INTO project_bins (id, project_id, parent_id, name, is_master, sort_order, created, updated)
+        VALUES (?, ?, NULL, ?, 1, 0, ?, ?)
+        """,
+        (bin_id, project_id, MASTER_BIN_NAME, now, now),
+    )
+    return {
+        "id": bin_id,
+        "project_id": project_id,
+        "parent_id": None,
+        "name": MASTER_BIN_NAME,
+        "is_master": True,
+        "sort_order": 0,
+        "created": now,
+        "updated": now,
+    }
+
+
+def media_pool_has_bins(project_id: str, *, path: str | None = None) -> bool:
+    with connect(path) as db:
+        row = db.execute(
+            "SELECT 1 FROM project_bins WHERE project_id = ? LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        return row is not None
+
+
+def media_pool_ensure_master_bin(project_id: str, *, path: str | None = None) -> dict[str, Any]:
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        return _ensure_master_bin_in_tx(db, project_id)
+
+
+def media_pool_list(project_id: str, *, path: str | None = None) -> dict[str, Any]:
+    with connect(path) as db:
+        _require_project_row(db, project_id)
+        bin_rows = db.execute(
+            """
+            SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+            FROM project_bins
+            WHERE project_id = ?
+            ORDER BY is_master DESC, sort_order ASC, LOWER(name) ASC, created ASC
+            """,
+            (project_id,),
+        ).fetchall()
+        asset_rows = db.execute(
+            """
+            SELECT id, project_id, bin_id, kind, label, filename, source_key,
+                   file_json, meta_json, created, updated
+            FROM project_media_assets
+            WHERE project_id = ?
+            ORDER BY updated DESC, LOWER(label) ASC, id ASC
+            """,
+            (project_id,),
+        ).fetchall()
+    return {
+        "bins": [_bin_row_to_dict(r) for r in bin_rows],
+        "assets": [_media_asset_row_to_dict(r) for r in asset_rows],
+    }
+
+
+def media_pool_create_bin(
+    project_id: str,
+    name: str,
+    *,
+    parent_id: str | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    cleaned = _validate_bin_name(name)
+    if cleaned.lower() == MASTER_BIN_NAME.lower():
+        raise ValueError(f"'{MASTER_BIN_NAME}' is reserved for the root project bin.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        master = _ensure_master_bin_in_tx(db, project_id)
+        resolved_parent = str(parent_id or "").strip() or master["id"]
+        parent_row = db.execute(
+            "SELECT id FROM project_bins WHERE id = ? AND project_id = ?",
+            (resolved_parent, project_id),
+        ).fetchone()
+        if parent_row is None:
+            raise LookupError(f"Parent bin {resolved_parent!r} not found.")
+        dup = db.execute(
+            """
+            SELECT id FROM project_bins
+            WHERE project_id = ? AND COALESCE(parent_id, '') = COALESCE(?, '') AND LOWER(name) = LOWER(?)
+            LIMIT 1
+            """,
+            (project_id, resolved_parent, cleaned),
+        ).fetchone()
+        if dup is not None:
+            raise ValueError(f"A bin named '{cleaned}' already exists in this parent bin.")
+        max_order_row = db.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) AS m FROM project_bins WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        sort_order = int(max_order_row["m"] or 0) + 1
+        now = time.time()
+        bin_id = _new_pool_id("bin")
+        db.execute(
+            """
+            INSERT INTO project_bins (id, project_id, parent_id, name, is_master, sort_order, created, updated)
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+            """,
+            (bin_id, project_id, resolved_parent, cleaned, sort_order, now, now),
+        )
+    return {
+        "id": bin_id,
+        "project_id": project_id,
+        "parent_id": resolved_parent,
+        "name": cleaned,
+        "is_master": False,
+        "sort_order": sort_order,
+        "created": now,
+        "updated": now,
+    }
+
+
+def media_pool_rename_bin(
+    project_id: str,
+    bin_id: str,
+    new_name: str,
+    *,
+    path: str | None = None,
+) -> dict[str, Any]:
+    cleaned = _validate_bin_name(new_name)
+    if cleaned.lower() == MASTER_BIN_NAME.lower():
+        raise ValueError(f"'{MASTER_BIN_NAME}' is reserved for the root project bin.")
+    bid = str(bin_id or "").strip()
+    if not bid:
+        raise ValueError("bin_id is required.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        row = db.execute(
+            """
+            SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+            FROM project_bins
+            WHERE id = ? AND project_id = ?
+            """,
+            (bid, project_id),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Bin {bid!r} not found.")
+        if bool(row["is_master"]):
+            raise ValueError(f"The '{MASTER_BIN_NAME}' bin cannot be renamed.")
+        dup = db.execute(
+            """
+            SELECT id FROM project_bins
+            WHERE project_id = ? AND COALESCE(parent_id, '') = COALESCE(?, '')
+              AND LOWER(name) = LOWER(?) AND id != ?
+            LIMIT 1
+            """,
+            (project_id, row["parent_id"], cleaned, bid),
+        ).fetchone()
+        if dup is not None:
+            raise ValueError(f"A bin named '{cleaned}' already exists in this parent bin.")
+        now = time.time()
+        db.execute(
+            "UPDATE project_bins SET name = ?, updated = ? WHERE id = ? AND project_id = ?",
+            (cleaned, now, bid, project_id),
+        )
+        updated_row = db.execute(
+            """
+            SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+            FROM project_bins
+            WHERE id = ? AND project_id = ?
+            """,
+            (bid, project_id),
+        ).fetchone()
+    return _bin_row_to_dict(updated_row)
+
+
+def media_pool_nest_bin(
+    project_id: str,
+    bin_id: str,
+    parent_id: str | None = None,
+    *,
+    path: str | None = None,
+) -> dict[str, Any]:
+    bid = str(bin_id or "").strip()
+    if not bid:
+        raise ValueError("bin_id is required.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        master = _ensure_master_bin_in_tx(db, project_id)
+        row = db.execute(
+            """
+            SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+            FROM project_bins
+            WHERE id = ? AND project_id = ?
+            """,
+            (bid, project_id),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Bin {bid!r} not found.")
+        if bool(row["is_master"]):
+            raise ValueError(f"The '{MASTER_BIN_NAME}' bin cannot be nested under another bin.")
+        resolved_parent = str(parent_id or "").strip() or master["id"]
+        if resolved_parent == bid:
+            raise ValueError("A bin cannot be nested inside itself.")
+        all_rows = db.execute(
+            "SELECT id, parent_id FROM project_bins WHERE project_id = ?",
+            (project_id,),
+        ).fetchall()
+        parent_map = {r["id"]: r["parent_id"] for r in all_rows}
+        if resolved_parent not in parent_map:
+            raise LookupError(f"Target parent bin {resolved_parent!r} not found.")
+        cursor_id: str | None = resolved_parent
+        seen: set[str] = set()
+        while cursor_id:
+            if cursor_id == bid:
+                raise ValueError("Cannot nest a bin inside one of its own descendants.")
+            if cursor_id in seen:
+                break
+            seen.add(cursor_id)
+            cursor_id = parent_map.get(cursor_id)
+        dup = db.execute(
+            """
+            SELECT id FROM project_bins
+            WHERE project_id = ? AND COALESCE(parent_id, '') = COALESCE(?, '')
+              AND LOWER(name) = LOWER(?) AND id != ?
+            LIMIT 1
+            """,
+            (project_id, resolved_parent, row["name"], bid),
+        ).fetchone()
+        if dup is not None:
+            raise ValueError(f"A bin named '{row['name']}' already exists in the target parent bin.")
+        now = time.time()
+        db.execute(
+            "UPDATE project_bins SET parent_id = ?, updated = ? WHERE id = ? AND project_id = ?",
+            (resolved_parent, now, bid, project_id),
+        )
+        updated_row = db.execute(
+            """
+            SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+            FROM project_bins
+            WHERE id = ? AND project_id = ?
+            """,
+            (bid, project_id),
+        ).fetchone()
+    return _bin_row_to_dict(updated_row)
+
+
+def media_pool_delete_bin(
+    project_id: str,
+    bin_id: str,
+    *,
+    path: str | None = None,
+) -> dict[str, Any]:
+    bid = str(bin_id or "").strip()
+    if not bid:
+        raise ValueError("bin_id is required.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        master = _ensure_master_bin_in_tx(db, project_id)
+        row = db.execute(
+            "SELECT id, parent_id, is_master FROM project_bins WHERE id = ? AND project_id = ?",
+            (bid, project_id),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Bin {bid!r} not found.")
+        if bool(row["is_master"]):
+            raise ValueError(f"The '{MASTER_BIN_NAME}' bin cannot be deleted.")
+        now = time.time()
+        moved_cur = db.execute(
+            "UPDATE project_media_assets SET bin_id = ?, updated = ? WHERE project_id = ? AND bin_id = ?",
+            (master["id"], now, project_id, bid),
+        )
+        moved_assets = int(moved_cur.rowcount or 0)
+        reparent_target = row["parent_id"] or master["id"]
+        if reparent_target == bid:
+            reparent_target = master["id"]
+        db.execute(
+            "UPDATE project_bins SET parent_id = ?, updated = ? WHERE project_id = ? AND parent_id = ?",
+            (reparent_target, now, project_id, bid),
+        )
+        db.execute(
+            "DELETE FROM project_bins WHERE id = ? AND project_id = ?",
+            (bid, project_id),
+        )
+    return {
+        "deleted_bin_id": bid,
+        "moved_to_bin_id": master["id"],
+        "moved_assets": moved_assets,
+    }
+
+
+def media_pool_upsert_assets(
+    project_id: str,
+    assets: list[dict[str, Any]],
+    *,
+    bin_id: str | None = None,
+    overwrite_bin: bool = False,
+    path: str | None = None,
+) -> list[dict[str, Any]]:
+    if not isinstance(assets, list):
+        raise ValueError("assets must be a list.")
+    results: list[dict[str, Any]] = []
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        master = _ensure_master_bin_in_tx(db, project_id)
+        default_bin_id = str(bin_id or "").strip() or master["id"]
+        if default_bin_id != master["id"]:
+            check = db.execute(
+                "SELECT id FROM project_bins WHERE id = ? AND project_id = ?",
+                (default_bin_id, project_id),
+            ).fetchone()
+            if check is None:
+                raise LookupError(f"Bin {default_bin_id!r} not found.")
+        now = time.time()
+        for raw in assets:
+            if not isinstance(raw, dict):
+                continue
+            kind = _validate_media_kind(raw.get("kind"))
+            filename = str(raw.get("filename") or "").strip()
+            label = str(raw.get("label") or filename or "Untitled asset").strip()
+            source_key = str(raw.get("source_key") or "").strip()
+            file_obj = raw.get("file") if isinstance(raw.get("file"), dict) else {}
+            meta_obj = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
+            req_bin_id = str(raw.get("bin_id") or "").strip() or default_bin_id
+            if req_bin_id not in (master["id"], default_bin_id):
+                check_bin = db.execute(
+                    "SELECT id FROM project_bins WHERE id = ? AND project_id = ?",
+                    (req_bin_id, project_id),
+                ).fetchone()
+                if check_bin is None:
+                    req_bin_id = default_bin_id
+            file_json = _encode_json(file_obj)
+            meta_json = _encode_json(meta_obj)
+
+            existing = None
+            raw_id = str(raw.get("id") or "").strip()
+            if raw_id:
+                existing = db.execute(
+                    """
+                    SELECT id, project_id, bin_id, kind, label, filename, source_key,
+                           file_json, meta_json, created, updated
+                    FROM project_media_assets
+                    WHERE id = ? AND project_id = ?
+                    """,
+                    (raw_id, project_id),
+                ).fetchone()
+            if existing is None and source_key:
+                existing = db.execute(
+                    """
+                    SELECT id, project_id, bin_id, kind, label, filename, source_key,
+                           file_json, meta_json, created, updated
+                    FROM project_media_assets
+                    WHERE project_id = ? AND source_key = ?
+                    LIMIT 1
+                    """,
+                    (project_id, source_key),
+                ).fetchone()
+
+            if existing is not None:
+                target_bin = req_bin_id if overwrite_bin else (existing["bin_id"] or req_bin_id)
+                db.execute(
+                    """
+                    UPDATE project_media_assets
+                    SET bin_id = ?, kind = ?, label = ?, filename = ?, source_key = ?,
+                        file_json = ?, meta_json = ?, updated = ?
+                    WHERE id = ? AND project_id = ?
+                    """,
+                    (
+                        target_bin,
+                        kind,
+                        label,
+                        filename,
+                        source_key,
+                        file_json,
+                        meta_json,
+                        now,
+                        existing["id"],
+                        project_id,
+                    ),
+                )
+                results.append(
+                    {
+                        "id": existing["id"],
+                        "project_id": project_id,
+                        "bin_id": target_bin,
+                        "kind": kind,
+                        "label": label,
+                        "filename": filename,
+                        "source_key": source_key,
+                        "file": file_obj,
+                        "meta": meta_obj,
+                        "created": float(existing["created"]),
+                        "updated": now,
+                    }
+                )
+            else:
+                asset_id = raw_id or _new_pool_id("mpa")
+                db.execute(
+                    """
+                    INSERT INTO project_media_assets
+                        (id, project_id, bin_id, kind, label, filename, source_key,
+                         file_json, meta_json, created, updated)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        asset_id,
+                        project_id,
+                        req_bin_id,
+                        kind,
+                        label,
+                        filename,
+                        source_key,
+                        file_json,
+                        meta_json,
+                        now,
+                        now,
+                    ),
+                )
+                results.append(
+                    {
+                        "id": asset_id,
+                        "project_id": project_id,
+                        "bin_id": req_bin_id,
+                        "kind": kind,
+                        "label": label,
+                        "filename": filename,
+                        "source_key": source_key,
+                        "file": file_obj,
+                        "meta": meta_obj,
+                        "created": now,
+                        "updated": now,
+                    }
+                )
+    return results
+
+
+def media_pool_move_assets(
+    project_id: str,
+    asset_ids: list[str],
+    bin_id: str,
+    *,
+    path: str | None = None,
+) -> dict[str, Any]:
+    cleaned_ids = [str(aid).strip() for aid in (asset_ids or []) if isinstance(aid, str) and aid.strip()]
+    if not cleaned_ids:
+        raise ValueError("Provide at least one asset_id to move.")
+    target_bin = str(bin_id or "").strip()
+    if not target_bin:
+        raise ValueError("Target bin_id is required.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        bin_row = db.execute(
+            "SELECT id FROM project_bins WHERE id = ? AND project_id = ?",
+            (target_bin, project_id),
+        ).fetchone()
+        if bin_row is None:
+            raise LookupError(f"Bin {target_bin!r} not found.")
+        now = time.time()
+        placeholders = ",".join("?" for _ in cleaned_ids)
+        cur = db.execute(
+            f"""
+            UPDATE project_media_assets
+            SET bin_id = ?, updated = ?
+            WHERE project_id = ? AND id IN ({placeholders})
+            """,
+            (target_bin, now, project_id, *cleaned_ids),
+        )
+        moved_count = int(cur.rowcount or 0)
+    return {"moved_count": moved_count, "bin_id": target_bin, "asset_ids": cleaned_ids}
+
+
+def media_pool_delete_asset(
+    project_id: str,
+    asset_id: str,
+    *,
+    path: str | None = None,
+) -> bool:
+    aid = str(asset_id or "").strip()
+    if not aid:
+        raise ValueError("asset_id is required.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        cur = db.execute(
+            "DELETE FROM project_media_assets WHERE id = ? AND project_id = ?",
+            (aid, project_id),
+        )
+        return cur.rowcount > 0
 
 
 # ---------------------------------------------------------------------------

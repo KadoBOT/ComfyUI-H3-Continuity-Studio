@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import json
 import os
 import threading
 import time
@@ -928,3 +929,630 @@ def manage_folder(
         dest = studio_db.folder_delete(name, move_to=move_to)
         return {"ok": True, "moved_to": dest, "folders": _folders_summary()}
     raise ValueError(f"Unknown folder action: {action}")
+
+
+# ---------------------------------------------------------------------------
+# Project Media Pool service (per-project bins, unified asset indexing, usage)
+# ---------------------------------------------------------------------------
+
+VALID_MEDIA_POOL_BIN_ACTIONS = ("create", "rename", "nest", "delete")
+VALID_MEDIA_POOL_FILTERS = ("all", "video", "audio", "still", "cast", "unused")
+
+
+def _file_ref_key(file_obj: Any) -> str:
+    if not isinstance(file_obj, dict):
+        return ""
+    filename = str(file_obj.get("filename") or "").strip()
+    if not filename:
+        return ""
+    ftype = str(file_obj.get("type") or "input").strip().lower()
+    subfolder = str(file_obj.get("subfolder") or "").strip().strip("/\\")
+    return f"{ftype}/{subfolder}/{filename}"
+
+
+def _clean_file_ref(file_obj: Any) -> dict[str, str]:
+    if not isinstance(file_obj, dict):
+        return {}
+    filename = str(file_obj.get("filename") or "").strip()
+    if not filename:
+        return {}
+    out: dict[str, str] = {"filename": filename}
+    subfolder = str(file_obj.get("subfolder") or "").strip()
+    if subfolder:
+        out["subfolder"] = subfolder
+    ftype = str(file_obj.get("type") or "").strip()
+    if ftype:
+        out["type"] = ftype
+    return out
+
+
+def _ref_slot_media_kind(slot: str) -> str:
+    s = str(slot or "").strip().lower()
+    if s.startswith("audio") or s.startswith("voice") or s.startswith("video_audio"):
+        return "audio"
+    if s.startswith("video"):
+        return "video"
+    return "still"
+
+
+def _load_project_timeline_and_cast(project_id: str, *, db_path: str | None = None) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    pid = str(project_id or "").strip()
+    if not pid:
+        raise ValueError("project_id is required.")
+    with studio_db.connect(db_path) as db:
+        row = db.execute(
+            "SELECT id, timeline_json, story_settings_json FROM projects WHERE id = ?",
+            (pid,),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Project {pid!r} not found.")
+        cast_rows = db.execute(
+            """
+            SELECT id, name, kind, description, voice, tags_json, pictures_json,
+                   voice_clip_json, source_project_id, source_entity_id, created, updated
+            FROM cast_assets
+            ORDER BY updated DESC, name ASC
+            """
+        ).fetchall()
+    try:
+        timeline = json.loads(row["timeline_json"]) if row["timeline_json"] else {}
+        if not isinstance(timeline, dict):
+            timeline = {}
+    except (ValueError, TypeError):
+        timeline = {}
+    try:
+        story_settings = json.loads(row["story_settings_json"]) if row["story_settings_json"] else {}
+        if not isinstance(story_settings, dict):
+            story_settings = {}
+    except (ValueError, TypeError):
+        story_settings = {}
+    cast_assets = [studio_db._cast_asset_row(r) for r in cast_rows]
+    return timeline, story_settings, cast_assets
+
+
+def _extract_project_media_assets(
+    project_id: str,
+    timeline: dict[str, Any],
+    story_settings: dict[str, Any],
+    cast_assets: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    extracted: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+
+    def _add(item: dict[str, Any]) -> None:
+        sk = str(item.get("source_key") or "").strip()
+        if sk and sk in seen_keys:
+            return
+        if sk:
+            seen_keys.add(sk)
+        extracted.append(item)
+
+    # 1. Imported videos on the timeline
+    for box in timeline.get("boxes") or []:
+        if not isinstance(box, dict):
+            continue
+        is_imported = bool(box.get("imported")) or bool(str(box.get("import_name") or "").strip())
+        if is_imported:
+            box_id = str(box.get("id") or "").strip()
+            import_name = str(box.get("import_name") or "").strip()
+            label = import_name or str(box.get("label") or box_id or "Imported video").strip()
+            source_key = f"video:{import_name.lower()}" if import_name else f"video_id:{box_id}"
+            meta: dict[str, Any] = {
+                "box_id": box_id,
+                "frames": int(box.get("frames") or 0),
+                "imported": True,
+            }
+            if import_name:
+                meta["source_name"] = import_name
+            _add(
+                {
+                    "kind": "video",
+                    "label": label,
+                    "filename": import_name or label,
+                    "source_key": source_key,
+                    "file": {},
+                    "meta": meta,
+                }
+            )
+        # Guides and candidate previews attached to boxes
+        for preview in box.get("previews") or []:
+            if not isinstance(preview, dict):
+                continue
+            guide = _clean_file_ref(preview.get("guide"))
+            if guide:
+                fkey = _file_ref_key(guide)
+                _add(
+                    {
+                        "kind": "still",
+                        "label": guide["filename"],
+                        "filename": guide["filename"],
+                        "source_key": f"file:{fkey}",
+                        "file": guide,
+                        "meta": {"role": "guide", "box_id": str(box.get("id") or "")},
+                    }
+                )
+            for img in preview.get("images") or []:
+                fref = _clean_file_ref(img.get("file") if isinstance(img, dict) else None)
+                if fref:
+                    fkey = _file_ref_key(fref)
+                    _add(
+                        {
+                            "kind": "still",
+                            "label": fref["filename"],
+                            "filename": fref["filename"],
+                            "source_key": f"file:{fkey}",
+                            "file": fref,
+                            "meta": {"role": "candidate", "box_id": str(box.get("id") or "")},
+                        }
+                    )
+
+    # 2. Audio clips & voice clips
+    for clip in timeline.get("audio_clips") or []:
+        if not isinstance(clip, dict):
+            continue
+        fref = _clean_file_ref(clip.get("file"))
+        if not fref:
+            continue
+        fkey = _file_ref_key(fref)
+        meta = {"role": "audio_clip", "slot": str(clip.get("slot") or "")}
+        if clip.get("duration") is not None:
+            meta["duration"] = clip.get("duration")
+        _add(
+            {
+                "kind": "audio",
+                "label": str(clip.get("title") or clip.get("label") or fref["filename"]).strip(),
+                "filename": fref["filename"],
+                "source_key": f"file:{fkey}",
+                "file": fref,
+                "meta": meta,
+            }
+        )
+
+    for clip in timeline.get("voice_clips") or []:
+        if not isinstance(clip, dict):
+            continue
+        fref = _clean_file_ref(clip.get("file"))
+        if not fref:
+            continue
+        fkey = _file_ref_key(fref)
+        _add(
+            {
+                "kind": "audio",
+                "label": str(clip.get("title") or fref["filename"]).strip(),
+                "filename": fref["filename"],
+                "source_key": f"file:{fkey}",
+                "file": fref,
+                "meta": {"role": "voice_clip", "slot": str(clip.get("slot") or "")},
+            }
+        )
+
+    # 3. Reference stills, plates, still requests, reference_preparation candidates, and reference_replacements
+    for pic in timeline.get("pictures") or []:
+        if not isinstance(pic, dict):
+            continue
+        fref = _clean_file_ref(pic.get("file"))
+        if not fref:
+            continue
+        fkey = _file_ref_key(fref)
+        _add(
+            {
+                "kind": "still",
+                "label": str(pic.get("title") or fref["filename"]).strip(),
+                "filename": fref["filename"],
+                "source_key": f"file:{fkey}",
+                "file": fref,
+                "meta": {"role": "picture", "slot": str(pic.get("slot") or "")},
+            }
+        )
+
+    for plate in timeline.get("plates") or []:
+        if not isinstance(plate, dict):
+            continue
+        fref = _clean_file_ref(plate.get("image"))
+        if not fref:
+            continue
+        fkey = _file_ref_key(fref)
+        _add(
+            {
+                "kind": "still",
+                "label": str(plate.get("name") or plate.get("label") or fref["filename"]).strip(),
+                "filename": fref["filename"],
+                "source_key": f"file:{fkey}",
+                "file": fref,
+                "meta": {"role": "plate", "plate_id": str(plate.get("id") or "")},
+            }
+        )
+
+    for req in timeline.get("still_requests") or []:
+        if not isinstance(req, dict):
+            continue
+        for img in req.get("images") or []:
+            fref = _clean_file_ref(img.get("file") if isinstance(img, dict) else None)
+            if not fref:
+                continue
+            fkey = _file_ref_key(fref)
+            _add(
+                {
+                    "kind": "still",
+                    "label": fref["filename"],
+                    "filename": fref["filename"],
+                    "source_key": f"file:{fkey}",
+                    "file": fref,
+                    "meta": {"role": "candidate"},
+                }
+            )
+
+    ref_prep = timeline.get("reference_preparation")
+    if isinstance(ref_prep, dict):
+        for asset in ref_prep.get("assets") or []:
+            if not isinstance(asset, dict):
+                continue
+            for cand in asset.get("candidates") or []:
+                fref = _clean_file_ref(cand.get("file") if isinstance(cand, dict) else None)
+                if not fref:
+                    continue
+                fkey = _file_ref_key(fref)
+                _add(
+                    {
+                        "kind": "still",
+                        "label": fref["filename"],
+                        "filename": fref["filename"],
+                        "source_key": f"file:{fkey}",
+                        "file": fref,
+                        "meta": {"role": "candidate"},
+                    }
+                )
+
+    ref_repl = timeline.get("reference_replacements")
+    if isinstance(ref_repl, dict):
+        for slot, item in ref_repl.items():
+            if not isinstance(item, dict):
+                continue
+            fref = _clean_file_ref(item.get("file"))
+            if not fref:
+                continue
+            fkey = _file_ref_key(fref)
+            kind = _ref_slot_media_kind(slot)
+            _add(
+                {
+                    "kind": kind,
+                    "label": str(item.get("title") or fref["filename"]).strip(),
+                    "filename": fref["filename"],
+                    "source_key": f"file:{fkey}",
+                    "file": fref,
+                    "meta": {"role": "reference_replacement", "slot": str(slot)},
+                }
+            )
+
+    # 4. Linked workspace Cast assets
+    linked_cast_ids: set[str] = set()
+    for cast_entry in timeline.get("cast") or []:
+        if isinstance(cast_entry, dict):
+            for key in ("cast_asset_id", "asset_id", "id"):
+                val = str(cast_entry.get(key) or "").strip()
+                if val:
+                    linked_cast_ids.add(val)
+    for story_cast in story_settings.get("cast") or []:
+        if isinstance(story_cast, dict):
+            for key in ("cast_asset_id", "asset_id", "id"):
+                val = str(story_cast.get(key) or "").strip()
+                if val:
+                    linked_cast_ids.add(val)
+
+    for ca in cast_assets:
+        cid = str(ca.get("id") or "").strip()
+        if not cid:
+            continue
+        is_linked = (
+            str(ca.get("source_project_id") or "").strip() == project_id
+            or cid in linked_cast_ids
+        )
+        if not is_linked:
+            continue
+        pics = ca.get("pictures") if isinstance(ca.get("pictures"), list) else []
+        primary_file: dict[str, str] = {}
+        for p in pics:
+            if isinstance(p, dict):
+                primary_file = _clean_file_ref(p.get("file") or p)
+                if primary_file:
+                    break
+        _add(
+            {
+                "kind": "cast",
+                "label": str(ca.get("name") or cid).strip(),
+                "filename": primary_file.get("filename", "") or str(ca.get("name") or cid),
+                "source_key": f"cast:{cid}",
+                "file": primary_file,
+                "meta": {
+                    "cast_id": cid,
+                    "cast_kind": str(ca.get("kind") or "character"),
+                    "description": str(ca.get("description") or ""),
+                    "picture_count": len(pics),
+                },
+            }
+        )
+
+    return extracted
+
+
+def _compute_timeline_usage_counts(timeline: dict[str, Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+
+    def _bump(key: str) -> None:
+        if not key:
+            return
+        counts[key] = counts.get(key, 0) + 1
+
+    for box in timeline.get("boxes") or []:
+        if not isinstance(box, dict):
+            continue
+        box_id = str(box.get("id") or "").strip()
+        import_name = str(box.get("import_name") or "").strip()
+        if bool(box.get("imported")) or import_name:
+            if import_name:
+                _bump(f"video:{import_name.lower()}")
+            if box_id:
+                _bump(f"video_id:{box_id}")
+        for preview in box.get("previews") or []:
+            if not isinstance(preview, dict):
+                continue
+            gkey = _file_ref_key(preview.get("guide"))
+            if gkey:
+                _bump(f"file:{gkey}")
+
+    for clip in timeline.get("audio_clips") or []:
+        if isinstance(clip, dict):
+            fkey = _file_ref_key(clip.get("file"))
+            if fkey:
+                _bump(f"file:{fkey}")
+
+    for clip in timeline.get("voice_clips") or []:
+        if isinstance(clip, dict):
+            fkey = _file_ref_key(clip.get("file"))
+            if fkey:
+                _bump(f"file:{fkey}")
+
+    for pic in timeline.get("pictures") or []:
+        if isinstance(pic, dict):
+            fkey = _file_ref_key(pic.get("file"))
+            if fkey:
+                _bump(f"file:{fkey}")
+            cid = str(pic.get("cast_asset_id") or "").strip()
+            if cid:
+                _bump(f"cast:{cid}")
+
+    for plate in timeline.get("plates") or []:
+        if isinstance(plate, dict):
+            fkey = _file_ref_key(plate.get("image"))
+            if fkey:
+                _bump(f"file:{fkey}")
+
+    ref_repl = timeline.get("reference_replacements")
+    if isinstance(ref_repl, dict):
+        for item in ref_repl.values():
+            if isinstance(item, dict):
+                fkey = _file_ref_key(item.get("file"))
+                if fkey:
+                    _bump(f"file:{fkey}")
+
+    for cast_entry in timeline.get("cast") or []:
+        if isinstance(cast_entry, dict):
+            for key in ("cast_asset_id", "asset_id", "id"):
+                cid = str(cast_entry.get(key) or "").strip()
+                if cid:
+                    _bump(f"cast:{cid}")
+
+    return counts
+
+
+def _asset_usage_count(asset: dict[str, Any], usage_map: dict[str, int]) -> int:
+    sk = str(asset.get("source_key") or "").strip()
+    best = usage_map.get(sk, 0) if sk else 0
+    fref_key = _file_ref_key(asset.get("file"))
+    if fref_key:
+        best = max(best, usage_map.get(f"file:{fref_key}", 0))
+    meta = asset.get("meta") if isinstance(asset.get("meta"), dict) else {}
+    if asset.get("kind") == "video":
+        box_id = str(meta.get("box_id") or "").strip()
+        if box_id:
+            best = max(best, usage_map.get(f"video_id:{box_id}", 0))
+        src_name = str(meta.get("source_name") or asset.get("filename") or "").strip()
+        if src_name:
+            best = max(best, usage_map.get(f"video:{src_name.lower()}", 0))
+    elif asset.get("kind") == "cast":
+        cid = str(meta.get("cast_id") or "").strip()
+        if cid:
+            best = max(best, usage_map.get(f"cast:{cid}", 0))
+    return int(best)
+
+
+def _descendant_bin_ids(bins: list[dict[str, Any]], root_bin_id: str) -> set[str]:
+    children_by_parent: dict[str, list[str]] = {}
+    for b in bins:
+        pid = b.get("parent_id")
+        if pid:
+            children_by_parent.setdefault(pid, []).append(b["id"])
+    result: set[str] = {root_bin_id}
+    stack = [root_bin_id]
+    while stack:
+        cur = stack.pop()
+        for child in children_by_parent.get(cur, ()):
+            if child not in result:
+                result.add(child)
+                stack.append(child)
+    return result
+
+
+def get_project_media_pool(
+    project_id: str,
+    *,
+    q: str = "",
+    kind: str = "all",
+    bin_id: str = "",
+    unused_only: bool = False,
+    sync: bool = True,
+    db_path: str | None = None,
+) -> dict[str, Any]:
+    timeline, story_settings, cast_assets = _load_project_timeline_and_cast(
+        project_id, db_path=db_path
+    )
+    has_bins = studio_db.media_pool_has_bins(project_id, path=db_path)
+    master = studio_db.media_pool_ensure_master_bin(project_id, path=db_path)
+    if not has_bins or sync:
+        extracted = _extract_project_media_assets(
+            project_id, timeline, story_settings, cast_assets
+        )
+        if extracted:
+            studio_db.media_pool_upsert_assets(
+                project_id,
+                extracted,
+                bin_id=master["id"],
+                overwrite_bin=False,
+                path=db_path,
+            )
+
+    raw_pool = studio_db.media_pool_list(project_id, path=db_path)
+    bins = raw_pool["bins"]
+    all_assets = raw_pool["assets"]
+    usage_map = _compute_timeline_usage_counts(timeline)
+
+    counts = {
+        "all": 0,
+        "video": 0,
+        "audio": 0,
+        "still": 0,
+        "cast": 0,
+        "unused": 0,
+    }
+    bin_counts: dict[str, int] = {b["id"]: 0 for b in bins}
+    annotated: list[dict[str, Any]] = []
+    for asset in all_assets:
+        usage = _asset_usage_count(asset, usage_map)
+        item = {**asset, "usage_count": usage}
+        annotated.append(item)
+        counts["all"] += 1
+        k = item["kind"]
+        if k in counts:
+            counts[k] += 1
+        if usage == 0:
+            counts["unused"] += 1
+        abid = item.get("bin_id") or master["id"]
+        if abid in bin_counts:
+            bin_counts[abid] += 1
+
+    bins_out = [{**b, "asset_count": bin_counts.get(b["id"], 0)} for b in bins]
+
+    # Filter results if query params were specified
+    kind_norm = str(kind or "all").strip().lower()
+    if kind_norm not in VALID_MEDIA_POOL_FILTERS:
+        raise ValueError(f"Unsupported media pool filter: {kind!r}")
+    query_norm = str(q or "").strip().lower()
+    bin_filter = str(bin_id or "").strip()
+    allowed_bins: set[str] | None = None
+    if bin_filter:
+        if not any(b["id"] == bin_filter for b in bins):
+            raise LookupError(f"Bin {bin_filter!r} not found.")
+        allowed_bins = _descendant_bin_ids(bins, bin_filter)
+
+    filtered: list[dict[str, Any]] = []
+    for item in annotated:
+        if allowed_bins is not None and (item.get("bin_id") or master["id"]) not in allowed_bins:
+            continue
+        if kind_norm == "unused":
+            if item["usage_count"] > 0:
+                continue
+        elif kind_norm != "all":
+            if item["kind"] != kind_norm:
+                continue
+        if unused_only and item["usage_count"] > 0:
+            continue
+        if query_norm:
+            hay = f"{item.get('label', '')} {item.get('filename', '')}".lower()
+            if query_norm not in hay:
+                continue
+        filtered.append(item)
+
+    return {
+        "ok": True,
+        "project_id": project_id,
+        "master_bin_id": master["id"],
+        "bins": bins_out,
+        "assets": filtered,
+        "counts": counts,
+    }
+
+
+def manage_project_media_bin(
+    project_id: str,
+    action: str,
+    *,
+    bin_id: str = "",
+    name: str = "",
+    new_name: str = "",
+    parent_id: str | None = None,
+    db_path: str | None = None,
+) -> dict[str, Any]:
+    act = str(action or "").strip().lower()
+    if act not in VALID_MEDIA_POOL_BIN_ACTIONS:
+        raise ValueError(f"Unknown media pool bin action: {action!r}")
+    extra: dict[str, Any] = {}
+    if act == "create":
+        extra["bin"] = studio_db.media_pool_create_bin(
+            project_id, name, parent_id=parent_id, path=db_path
+        )
+    elif act == "rename":
+        extra["bin"] = studio_db.media_pool_rename_bin(
+            project_id, bin_id, new_name, path=db_path
+        )
+    elif act == "nest":
+        extra["bin"] = studio_db.media_pool_nest_bin(
+            project_id, bin_id, parent_id=parent_id, path=db_path
+        )
+    elif act == "delete":
+        extra.update(studio_db.media_pool_delete_bin(project_id, bin_id, path=db_path))
+    pool = get_project_media_pool(project_id, sync=False, db_path=db_path)
+    return {**pool, **extra}
+
+
+def index_project_media_assets(
+    project_id: str,
+    assets: list[dict[str, Any]] | None = None,
+    *,
+    bin_id: str | None = None,
+    sync: bool = False,
+    db_path: str | None = None,
+) -> dict[str, Any]:
+    indexed: list[dict[str, Any]] = []
+    if assets:
+        indexed = studio_db.media_pool_upsert_assets(
+            project_id,
+            assets,
+            bin_id=bin_id,
+            overwrite_bin=bool(bin_id),
+            path=db_path,
+        )
+    pool = get_project_media_pool(project_id, sync=bool(sync), db_path=db_path)
+    return {**pool, "indexed": indexed}
+
+
+def move_project_media_assets(
+    project_id: str,
+    asset_ids: list[str],
+    bin_id: str,
+    *,
+    db_path: str | None = None,
+) -> dict[str, Any]:
+    moved = studio_db.media_pool_move_assets(project_id, asset_ids, bin_id, path=db_path)
+    pool = get_project_media_pool(project_id, sync=False, db_path=db_path)
+    return {**pool, **moved}
+
+
+def delete_project_media_asset(
+    project_id: str,
+    asset_id: str,
+    *,
+    db_path: str | None = None,
+) -> dict[str, Any]:
+    deleted = studio_db.media_pool_delete_asset(project_id, asset_id, path=db_path)
+    pool = get_project_media_pool(project_id, sync=False, db_path=db_path)
+    return {**pool, "deleted": deleted, "asset_id": asset_id}

@@ -12,7 +12,7 @@ import {
 } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=130d46306e48';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=40aca3003912';
 import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=d5adc2a3119b';
 import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=8c63eb7e0297';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';

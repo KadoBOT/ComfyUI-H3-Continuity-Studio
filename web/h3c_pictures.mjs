@@ -167,6 +167,42 @@ export class PicturesPanel {
     this.busy = false;
     this.note = '';
     this.problem = false;
+    this.root.addEventListener('dragover', (event) => {
+      if (this.busy || (this.editor?.readOnly?.length ?? 0) > 0) return;
+      const types = Array.from(event.dataTransfer?.types ?? []);
+      if (!types.includes('application/x-h3c-media-pool-asset')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    });
+    this.root.addEventListener('drop', (event) => {
+      if (this.busy || (this.editor?.readOnly?.length ?? 0) > 0) return;
+      const raw = event.dataTransfer?.getData?.('application/x-h3c-media-pool-asset');
+      if (!raw) return;
+      let asset = null;
+      try { asset = JSON.parse(raw); } catch { asset = null; }
+      if (!asset || (asset.kind !== 'still' && asset.kind !== 'cast')) return;
+      const filename = String(asset.file?.filename ?? '').trim();
+      if (!filename) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const [slot] = addPictures(this.state, [{
+        file: {
+          filename,
+          subfolder: String(asset.file?.subfolder ?? ''),
+          type: String(asset.file?.type ?? 'input'),
+        },
+      }]);
+      if (slot && asset.label) {
+        const pic = this.state.pictures?.find((item) => item.slot === slot);
+        if (pic) pic.title = String(asset.label);
+      }
+      this.note = slot ? `Added to @${slot}.` : '';
+      this.problem = false;
+      this.editor.commit();
+      this.editor.host?.undoStep?.();
+      this.editor.renderRefmods();
+    });
   }
 
   get state() { return this.editor.state; }

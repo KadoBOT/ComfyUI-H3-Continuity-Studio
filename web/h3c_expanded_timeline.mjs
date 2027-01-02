@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8c63eb7e0297';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=bc071e695a65';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=4f84f6b12471';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=a207313306f6';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=650c8b71efd2';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -43,6 +43,7 @@ import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineCont
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=8c63eb7e0297';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=f47d5c069896';
+import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=8926bf01471d';
 import {
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,
@@ -5515,9 +5516,10 @@ export class ExpandedTimeline {
 
         // Track-scoped video drop target
         tRow.addEventListener('dragover', (event) => {
-          if (readOnly || editor.importingVideos || typeof editor.host?.importVideo !== 'function') return;
+          if (readOnly || editor.importingVideos) return;
           if (tracks.isTrackLocked(editor.state, track.id)) return;
-          if (!hasVideoDragFiles(event.dataTransfer)) return;
+          const isPoolDrag = hasMediaPoolDrag(event.dataTransfer);
+          if (!isPoolDrag && (typeof editor.host?.importVideo !== 'function' || !hasVideoDragFiles(event.dataTransfer))) return;
           event.preventDefault();
           event.stopPropagation();
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
@@ -5528,7 +5530,31 @@ export class ExpandedTimeline {
         });
         tRow.addEventListener('drop', (event) => {
           tRow.classList.remove('is-drop-over');
-          if (event._h3cVideoDropHandled || readOnly || editor.importingVideos || typeof editor.host?.importVideo !== 'function') return;
+          if (event._h3cVideoDropHandled || readOnly || editor.importingVideos) return;
+          const poolAsset = parseMediaPoolDrag(event.dataTransfer);
+          if (poolAsset) {
+            event._h3cVideoDropHandled = true;
+            event.preventDefault();
+            event.stopPropagation();
+            if (tracks.isTrackLocked(editor.state, track.id)) {
+              editor.host?.showToast?.(tracks.trackLockedMessage(editor.state, track.id));
+              return;
+            }
+            const res = insertMediaPoolAsset(poolAsset, {
+              editor,
+              state: editor.state,
+              host: editor.host,
+              trackId: track.id,
+              playheadFrame: editor.playheadFrame,
+            });
+            if (!res.ok && res.error) {
+              editor.host?.showToast?.(res.error);
+            } else if (res.mismatch) {
+              editor.host?.showToast?.(`${res.mismatch.name} (${res.mismatch.clipW}×${res.mismatch.clipH}) differs from timeline ${res.mismatch.tlW}×${res.mismatch.tlH}.`);
+            }
+            return;
+          }
+          if (typeof editor.host?.importVideo !== 'function') return;
           const files = Array.from(event.dataTransfer?.files ?? []).filter(isVideoFile);
           if (!files.length) return;
           event._h3cVideoDropHandled = true;
