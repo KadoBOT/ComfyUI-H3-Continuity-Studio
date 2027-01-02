@@ -12501,6 +12501,372 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 ok_flat,
             )
 
+    def test_check_dit_lora_regression_enforces_euler_rules_and_edge_cases(self) -> None:
+        import math
+        from tools.training import gates as gates_mod
+
+        before_full = {
+            "val_post_seam_x0_mse": 0.40,
+            "val_cross_seam_velocity_l1": 0.30,
+            "val_rf_velocity_mse": 0.50,
+            "val_euler_x0_mse": 0.60,
+            "val_euler_cross_seam_velocity_l1": 0.40,
+            "val_euler_hf_grad_ratio": 1.00,
+        }
+        after_full = {
+            "val_post_seam_x0_mse": 0.30,
+            "val_cross_seam_velocity_l1": 0.24,
+            "val_rf_velocity_mse": 0.40,
+            "val_euler_x0_mse": 0.48,
+            "val_euler_cross_seam_velocity_l1": 0.32,
+            "val_euler_hf_grad_ratio": 1.02,
+        }
+        passed, reasons, score = gates_mod._check_dit_lora_regression(before_full, after_full)
+        self.assertTrue(passed, f"Unexpected reasons: {reasons}")
+        self.assertEqual(reasons, [])
+        expected_score = (
+            (0.30 / 0.40)
+            + (0.24 / 0.30)
+            + (0.40 / 0.50)
+            + (0.48 / 0.60)
+            + (0.32 / 0.40)
+            + (1.0 + abs(1.02 - 1.0))
+        ) / 6.0
+        self.assertAlmostEqual(score, expected_score, places=7)
+
+        # Euler lower-is-better regressions fail even when single-step metrics improved
+        for key, bad_val in (
+            ("val_euler_x0_mse", 0.75),
+            ("val_euler_cross_seam_velocity_l1", 0.55),
+        ):
+            with self.subTest(regressed_key=key):
+                bad_after = {**after_full, key: bad_val}
+                p_bad, r_bad, s_bad = gates_mod._check_dit_lora_regression(before_full, bad_after)
+                self.assertFalse(p_bad)
+                self.assertTrue(any(key in r and "regressed" in r for r in r_bad))
+                self.assertTrue(math.isfinite(s_bad))
+
+        # Bounded ratio boundaries [0.85, 1.15] inclusive pass when other metrics improved
+        for edge_val in (0.85, 1.15):
+            with self.subTest(hf_edge=edge_val):
+                p_edge, r_edge, s_edge = gates_mod._check_dit_lora_regression(
+                    before_full,
+                    {**after_full, "val_euler_hf_grad_ratio": edge_val},
+                )
+                self.assertTrue(p_edge, f"Expected boundary {edge_val} to pass, got {r_edge}")
+                self.assertTrue(math.isfinite(s_edge))
+
+        # Outside [0.85, 1.15] moving away from target=1.0 fails
+        for oob_val in (0.849, 1.151):
+            with self.subTest(hf_oob=oob_val):
+                p_oob, r_oob, _ = gates_mod._check_dit_lora_regression(
+                    before_full,
+                    {**after_full, "val_euler_hf_grad_ratio": oob_val},
+                )
+                self.assertFalse(p_oob)
+                self.assertTrue(any("val_euler_hf_grad_ratio regressed" in r for r in r_oob))
+
+        # Out-of-band baseline moving closer to target=1.0 counts as improvement
+        p_oob_imp, r_oob_imp, _ = gates_mod._check_dit_lora_regression(
+            {**before_full, "val_euler_hf_grad_ratio": 1.40},
+            {**before_full, "val_euler_hf_grad_ratio": 1.18},
+        )
+        self.assertTrue(p_oob_imp, f"Expected out-of-band improvement to pass, got {r_oob_imp}")
+
+        # Out-of-band baseline worsening further from target=1.0 fails
+        p_oob_worse, _, _ = gates_mod._check_dit_lora_regression(
+            {**before_full, "val_euler_hf_grad_ratio": 1.40},
+            {**after_full, "val_euler_hf_grad_ratio": 1.45},
+        )
+        self.assertFalse(p_oob_worse)
+
+        # Non-finite / invalid Euler values fail closed with score=inf
+        for bad_val in (float("nan"), float("inf"), float("-inf"), None, True):
+            with self.subTest(non_finite=bad_val):
+                p_nf, r_nf, s_nf = gates_mod._check_dit_lora_regression(
+                    before_full,
+                    {**after_full, "val_euler_x0_mse": bad_val},
+                )
+                self.assertFalse(p_nf)
+                self.assertEqual(s_nf, float("inf"))
+                self.assertTrue(any("val_euler_x0_mse non-finite" in r for r in r_nf))
+
+        # Incomplete Euler pairs fail closed with score=inf
+        for label, b_inc, a_inc in (
+            ("missing_in_after", before_full, {k: v for k, v in after_full.items() if k != "val_euler_x0_mse"}),
+            ("missing_in_before", {k: v for k, v in before_full.items() if k != "val_euler_hf_grad_ratio"}, after_full),
+        ):
+            with self.subTest(incomplete=label):
+                p_inc, r_inc, s_inc = gates_mod._check_dit_lora_regression(b_inc, a_inc)
+                self.assertFalse(p_inc)
+                self.assertEqual(s_inc, float("inf"))
+                self.assertTrue(any("incomplete pair" in r for r in r_inc))
+
+        # Single-step-only payloads (no Euler keys) preserve single-step behavior and 3-metric score
+        before_single = {k: before_full[k] for k in gates_mod.DIT_LORA_REGRESSION_METRICS}
+        after_single = {k: after_full[k] for k in gates_mod.DIT_LORA_REGRESSION_METRICS}
+        p_ss, r_ss, s_ss = gates_mod._check_dit_lora_regression(before_single, after_single)
+        self.assertTrue(p_ss)
+        self.assertEqual(r_ss, [])
+        self.assertAlmostEqual(s_ss, ((0.30 / 0.40) + (0.24 / 0.30) + (0.40 / 0.50)) / 3.0, places=7)
+
+    def test_train_dit_lora_euler_rollout_selection_preserves_passing_best_and_logs_euler(self) -> None:
+        import contextlib
+        import io
+        import yaml
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+
+            raw_cfg = yaml.safe_load((CONFIGS_DIR / "seam_continuity_lora.yaml").read_text(encoding="utf-8"))
+            raw_cfg["training"]["steps"] = 4
+            raw_cfg["training"]["steps_16gb"] = 4
+            raw_cfg["training"]["checkpoint_every"] = 2
+            raw_cfg["evaluation"] = {
+                "eval_sigmas": [0.5],
+                "euler_sigmas": [0.75, 0.35, 0.0],
+                "max_eval_windows": 2,
+                "max_eval_windows_16gb": 2,
+                "eval_every": 2,
+            }
+            cfg_path = tmp_dir / "euler_lora.yaml"
+            cfg_path.write_text(yaml.safe_dump(raw_cfg), encoding="utf-8")
+            target_blocks = [int(b) for b in raw_cfg["model"]["target_blocks"]]
+            out_dir = tmp_dir / "out_euler"
+
+            eval_seq = [
+                # Baseline (enable_lora=False)
+                {
+                    "val_rf_velocity_mse": 0.50,
+                    "val_post_seam_x0_mse": 0.40,
+                    "val_cross_seam_velocity_l1": 0.30,
+                    "val_euler_x0_mse": 0.55,
+                    "val_euler_cross_seam_velocity_l1": 0.35,
+                    "val_euler_hf_grad_ratio": 1.00,
+                },
+                # Step 2: passes all 6 single-step + Euler rules
+                {
+                    "val_rf_velocity_mse": 0.40,
+                    "val_post_seam_x0_mse": 0.32,
+                    "val_cross_seam_velocity_l1": 0.24,
+                    "val_euler_x0_mse": 0.42,
+                    "val_euler_cross_seam_velocity_l1": 0.28,
+                    "val_euler_hf_grad_ratio": 1.03,
+                },
+                # Step 4: improves single-step loss further, but regresses Euler rollout metrics
+                {
+                    "val_rf_velocity_mse": 0.15,
+                    "val_post_seam_x0_mse": 0.12,
+                    "val_cross_seam_velocity_l1": 0.10,
+                    "val_euler_x0_mse": 1.20,
+                    "val_euler_cross_seam_velocity_l1": 0.70,
+                    "val_euler_hf_grad_ratio": 1.40,
+                },
+            ]
+            eval_iter = iter(eval_seq)
+            stderr_buf = io.StringIO()
+
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(stderr_buf),
+                mock.patch.object(train_cfg, "detect_gpu_info", return_value=train_cfg.GPUInfo(cuda_available=False)),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    train_eval,
+                    "evaluate_dit_lora_windows",
+                    side_effect=lambda *a, **kw: dict(next(eval_iter)),
+                ),
+                mock.patch.object(train_pkg, "package_artifact", return_value={"ok": True}) as mock_pkg,
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                rc = training_cli.main(
+                    [
+                        "train",
+                        "--config",
+                        str(cfg_path),
+                        "--dataset",
+                        str(ds_path),
+                        "--output-dir",
+                        str(out_dir),
+                        "--package",
+                    ]
+                )
+
+            self.assertEqual(rc, 0)
+            mock_pkg.assert_called_once()
+            ckpt_dir = out_dir / "checkpoints" / raw_cfg["name"]
+            best_ckpt = ckpt_dir / "best.safetensors"
+            best_step2 = ckpt_dir / "best_step_0002.safetensors"
+            exported_path = out_dir / raw_cfg["artifact"]["filename"]
+            self.assertTrue(best_ckpt.is_file())
+            self.assertTrue(best_step2.is_file())
+            self.assertEqual(best_ckpt.read_bytes(), best_step2.read_bytes())
+            self.assertEqual(exported_path.read_bytes(), best_ckpt.read_bytes())
+
+            res = json.loads((out_dir / "seam_continuity_lora_results.json").read_text(encoding="utf-8"))
+            self.assertEqual(res["selected_best_step"], 2)
+            self.assertEqual(res["checkpoints"]["exported_source"], "best")
+            self.assertTrue(res["regression_gate"]["passed"])
+            self.assertFalse(res["regression_gate"]["blocked_packaging"])
+            self.assertEqual(res["metrics"]["val_euler_x0_mse_after"], 0.42)
+            self.assertEqual(res["metrics"]["val_euler_hf_grad_ratio_after"], 1.03)
+            history = res["checkpoints"]["eval_history"]
+            self.assertEqual(len(history), 2)
+            self.assertTrue(history[0]["passed_regression_gate"])
+            self.assertTrue(history[0]["is_best"])
+            self.assertFalse(history[1]["passed_regression_gate"])
+            self.assertFalse(history[1]["is_best"])
+            self.assertTrue(any("val_euler_x0_mse" in r for r in history[1]["reasons"]))
+
+            logs = stderr_buf.getvalue()
+            self.assertIn("euler_x0_mse=0.42000", logs)
+            self.assertIn("euler_vel_l1=0.28000", logs)
+            self.assertIn("euler_hf_ratio=1.03000", logs)
+            self.assertIn("euler_x0_mse=1.20000", logs)
+
+    def test_resume_revalidates_restored_best_metrics_against_euler_rules_and_rescores(self) -> None:
+        import contextlib
+        import io
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            recipe_2 = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            recipe_2.evaluation["euler_sigmas"] = [0.75, 0.35, 0.0]
+            recipe_4 = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            recipe_4.evaluation["euler_sigmas"] = [0.75, 0.35, 0.0]
+            plan = train_cfg.resolve_runtime_plan(recipe_2, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            target_blocks = [int(b) for b in recipe_2.model["target_blocks"]]
+
+            baseline_metrics = {
+                "val_rf_velocity_mse": 0.50,
+                "val_post_seam_x0_mse": 0.40,
+                "val_cross_seam_velocity_l1": 0.30,
+                "val_euler_x0_mse": 0.55,
+                "val_euler_cross_seam_velocity_l1": 0.35,
+                "val_euler_hf_grad_ratio": 1.00,
+            }
+            step2_passing = {
+                "val_rf_velocity_mse": 0.42,
+                "val_post_seam_x0_mse": 0.34,
+                "val_cross_seam_velocity_l1": 0.25,
+                "val_euler_x0_mse": 0.46,
+                "val_euler_cross_seam_velocity_l1": 0.30,
+                "val_euler_hf_grad_ratio": 1.02,
+            }
+            step4_regressed = {
+                "val_rf_velocity_mse": 0.65,
+                "val_post_seam_x0_mse": 0.55,
+                "val_cross_seam_velocity_l1": 0.45,
+                "val_euler_x0_mse": 0.90,
+                "val_euler_cross_seam_velocity_l1": 0.60,
+                "val_euler_hf_grad_ratio": 1.35,
+            }
+            step4_better = {
+                "val_rf_velocity_mse": 0.30,
+                "val_post_seam_x0_mse": 0.24,
+                "val_cross_seam_velocity_l1": 0.18,
+                "val_euler_x0_mse": 0.35,
+                "val_euler_cross_seam_velocity_l1": 0.22,
+                "val_euler_hf_grad_ratio": 1.01,
+            }
+
+            # Produce a step-2 checkpoint with a valid best.safetensors
+            dir_seed = tmp_dir / "seed_run"
+            seed_evals = iter([baseline_metrics, step2_passing])
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    train_eval,
+                    "evaluate_dit_lora_windows",
+                    side_effect=lambda *a, **kw: dict(next(seed_evals)),
+                ),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe_2, plan, ds_path, dir_seed, checkpoint_every=2, eval_every=2)
+
+            src_ckpt_dir = dir_seed / "checkpoints" / recipe_2.name
+            src_state_path = src_ckpt_dir / "step_0002.state.pt"
+
+            # Case A: Checkpoint state has Euler-regressing best_metrics -> discarded on resume
+            dir_bad = tmp_dir / "resume_bad_best"
+            shutil.copytree(dir_seed, dir_bad)
+            bad_state_path = dir_bad / "checkpoints" / recipe_2.name / "step_0002.state.pt"
+            bad_state = torch.load(str(bad_state_path), map_location="cpu", weights_only=True)
+            bad_state["best_metrics"] = {
+                **step2_passing,
+                "val_euler_x0_mse": 0.99,
+                "val_euler_hf_grad_ratio": 1.50,
+            }
+            torch.save(bad_state, str(bad_state_path))
+
+            bad_evals = iter([baseline_metrics, step4_regressed])
+            stderr_bad = io.StringIO()
+            with (
+                contextlib.redirect_stderr(stderr_bad),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    train_eval,
+                    "evaluate_dit_lora_windows",
+                    side_effect=lambda *a, **kw: dict(next(bad_evals)),
+                ),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, metrics_bad = train_mod.train_dit_lora(
+                    recipe_4, plan, ds_path, dir_bad, checkpoint_every=2, eval_every=2, resume="latest"
+                )
+            self.assertIsNone(metrics_bad["_checkpoint_summary"]["best_step"])
+            self.assertEqual(metrics_bad["_checkpoint_summary"]["exported_source"], "final")
+            self.assertFalse((dir_bad / "checkpoints" / recipe_4.name / "best.safetensors").exists())
+            self.assertIn("discarding restored best checkpoint at step 2", stderr_bad.getvalue())
+
+            # Case B: Checkpoint state has passing best_metrics but stale mismatched best_score -> rescaled on resume
+            dir_rescale = tmp_dir / "resume_rescale"
+            shutil.copytree(dir_seed, dir_rescale)
+            rescale_state_path = dir_rescale / "checkpoints" / recipe_2.name / "step_0002.state.pt"
+            rescale_state = torch.load(str(rescale_state_path), map_location="cpu", weights_only=True)
+            rescale_state["best_score"] = 0.01  # Artificially tiny legacy score
+            torch.save(rescale_state, str(rescale_state_path))
+
+            rescale_evals = iter([baseline_metrics, step4_better])
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    train_eval,
+                    "evaluate_dit_lora_windows",
+                    side_effect=lambda *a, **kw: dict(next(rescale_evals)),
+                ),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, metrics_rescale = train_mod.train_dit_lora(
+                    recipe_4, plan, ds_path, dir_rescale, checkpoint_every=2, eval_every=2, resume="latest"
+                )
+            # Step 4 is genuinely better than step 2, so rescoring step 2 allows step 4 to become new best
+            self.assertEqual(metrics_rescale["_checkpoint_summary"]["best_step"], 4)
+            self.assertEqual(metrics_rescale["_checkpoint_summary"]["exported_source"], "best")
+            self.assertEqual(metrics_rescale["val_euler_x0_mse_after"], 0.35)
+
 
 class SafetensorsDirectSlicingTests(unittest.TestCase):
     @staticmethod
