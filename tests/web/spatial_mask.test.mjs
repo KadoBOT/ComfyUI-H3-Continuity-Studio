@@ -467,8 +467,17 @@ test('PatchInspector resets per-patch mask strokes, dirty flag, base image, and 
     assert.equal(inspector._maskFeatherPx, 36);
     assert.equal(inspector._maskInvert, true);
 
-    // Switch to unmasked Patch B -> all per-patch mask state must reset to defaults
-    inspector.show('b1', 'p_b');
+    // Switching while dirty must prompt via the inline confirmation strip instead of wiping silently
+    const switchedImmediately = inspector.show('b1', 'p_b');
+    assert.equal(switchedImmediately, false);
+    assert.equal(inspector.target.patchId, 'p_a');
+    assert.equal(inspector._maskOpen, true);
+    assert.equal(inspector._maskConfirmEl.hidden, false);
+    assert.equal(inspector._maskStrokes.length, 1);
+
+    // Discarding completes the switch to unmasked Patch B -> all per-patch mask state resets to defaults
+    inspector._confirmMaskDiscardAndClose();
+    assert.equal(inspector.target.patchId, 'p_b');
     assert.equal(inspector._maskOpen, false);
     assert.equal(inspector._maskStrokes.length, 0);
     assert.equal(inspector._maskDirty, false);
@@ -641,7 +650,7 @@ test('PatchInspector loads existing spatial_mask.file as base canvas layer, pres
       }
       get src() { return this._src; }
     };
-    inspector.closeMaskEditor();
+    inspector.closeMaskEditor({ force: true });
     inspector.openMaskEditor();
     assert.equal(pendingImages.length, 1);
     const staleImg = pendingImages[0];
