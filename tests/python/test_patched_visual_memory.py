@@ -758,7 +758,7 @@ class PatchedStillContinuityAndPinsTest(unittest.TestCase):
 
             b1 = box("b1", 22, "Clip 1.", cut=True)
             b1["reverse"] = True
-            b1["patches"] = [{"id": "p_rev_fade", "kind": "ai_chunk", "in_frame": 0, "out_frame": 22, "fade_out": 4, "prompt": "Fade.", "seed": 5}]
+            b1["patches"] = [{"id": "p_rev_fade", "kind": "ai_chunk", "in_frame": 0, "out_frame": 22, "fade_in": 4, "fade_out": 4, "prompt": "Fade.", "seed": 5}]
             b2 = box("b2", 22, "Clip 2.", cut=True, memory="scene_tail")
             tl_str = json.dumps(document([b1, b2]))
             parsed = rules.parse(tl_str)
@@ -775,18 +775,21 @@ class PatchedStillContinuityAndPinsTest(unittest.TestCase):
             parsed_fast = rules.parse(json.dumps(document([b1_fast, b2])))
             self.assertEqual(still_continuity.stack_playback_frame(parsed_fast, 0, 8), 4)
 
-            # Verify extract_frame_image & stills.load_source decode BLUE (stack frame 0) for source frame 21
+            # Verify extract_frame_image & stills.load_source decode RED (stack frame 21 = visible - 1) for closing source frame 0 (trim_in)
             plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder, continuity="auto")
-            src = next(s for s in plan["sources"] if s.get("closing"))
+            src = next(s for s in plan["sources"] if s.get("label") == "moment before this cut")
             self.assertEqual(src["patch_mode"], "stack")
-            self.assertEqual(src["frame"], 21)
-            self.assertEqual(src["video_frame"], 0)
+            self.assertEqual(src["frame"], 0)
+            self.assertEqual(src["video_frame"], 21)
+            self.assertFalse(src["closing"])
+            self.assertEqual(src["pin"]["speed"], 1.0)
+            self.assertTrue(src["pin"]["reverse"])
             with mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry):
                 img = still_continuity.extract_frame_image(src, folder=folder)
             self.assertIsNotNone(img)
             arr = np.array(img)
-            self.assertGreater(float(arr[..., 2].mean()), 180.0)
-            self.assertLess(float(arr[..., 0].mean()), 60.0)
+            self.assertGreater(float(arr[..., 0].mean()), 180.0)
+            self.assertLess(float(arr[..., 2].mean()), 60.0)
 
             seq_name = os.path.basename(folder)
             body = {"name": seq_name, "timeline": tl_str, "box": "b2", "target": {"kind": "first"}}
@@ -794,8 +797,23 @@ class PatchedStillContinuityAndPinsTest(unittest.TestCase):
                     mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry), \
                     mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
                 _, loaded_pix = stills.load_source(body, src["pin"])
-            self.assertGreater(float(loaded_pix[..., 2].mean()), 0.7)
-            self.assertLess(float(loaded_pix[..., 0].mean()), 0.3)
+            self.assertGreater(float(loaded_pix[..., 0].mean()), 0.7)
+            self.assertLess(float(loaded_pix[..., 2].mean()), 0.3)
+
+            # Toggling reverse or changing speed invalidates the pin in both _resolve_explicit_pin and stills.resolve_pin
+            b1_fwd = box("b1", 22, "Clip 1.", cut=True)
+            b1_fwd["patches"] = [{"id": "p_rev_fade", "kind": "ai_chunk", "in_frame": 0, "out_frame": 22, "fade_out": 4, "prompt": "Fade.", "seed": 5}]
+            tl_fwd = json.dumps(document([b1_fwd, b2]))
+            parsed_fwd = rules.parse(tl_fwd)
+            self.assertIsNone(
+                still_continuity._resolve_explicit_pin(
+                    parsed_fwd, src["pin"], {"b1": base}, {}, folder, seq_name, False, manifest=manifest,
+                )
+            )
+            with mock.patch.object(stills, "_sequence", return_value=(parsed_fwd, folder, seq_name)), \
+                    mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                with self.assertRaises(ValueError):
+                    stills.resolve_pin({"name": seq_name, "timeline": tl_fwd, "box": "b2"}, src["pin"])
 
             # 2. _resolve_explicit_pin rejects stale patched pin once the covering patch is bypassed
             b1_byp = box("b1", 22, "Clip 1.", cut=True)
