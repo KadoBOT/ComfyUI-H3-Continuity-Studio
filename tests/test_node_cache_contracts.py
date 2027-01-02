@@ -2209,7 +2209,62 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             self.assertIsNot(w_b_v2._calibrator, w_b._calibrator)
             self.assertEqual(len(load_calls), loads_after_w1 + 2)
 
+            # 6b. Epoch-based invalidation: save_vae_calibrator_bundle and clear_weight_caches()
+            # invalidate wrap_vae_with_calibrator even when file_stat_key stays unchanged
+            frozen_key = lc._weight_cache_key(cal_a)
+            with mock.patch.object(lc.continuity_resolution, "file_stat_key", return_value=frozen_key):
+                w_frozen = lc.wrap_vae_with_calibrator(raw_vae, strength=0.75, abs_offset=0, path=cal_a)
+                self.assertIs(
+                    lc.wrap_vae_with_calibrator(w_frozen, strength=0.75, abs_offset=0, path=cal_a),
+                    w_frozen,
+                )
+                lc.save_vae_calibrator_bundle(_FakeProjector(), _FakeCalibrator(), path=cal_a)
+                w_after_save = lc.wrap_vae_with_calibrator(w_frozen, strength=0.75, abs_offset=0, path=cal_a)
+                self.assertIsNot(w_after_save, w_frozen)
+                self.assertIs(w_after_save._vae, raw_vae)
+                self.assertIsNot(w_after_save._calibrator, w_frozen._calibrator)
+
+                lc.clear_weight_caches()
+                w_after_clear = lc.wrap_vae_with_calibrator(w_after_save, strength=0.75, abs_offset=0, path=cal_a)
+                self.assertIsNot(w_after_clear, w_after_save)
+                self.assertIs(w_after_clear._vae, raw_vae)
+                self.assertIsNot(w_after_clear._calibrator, w_after_save._calibrator)
+
+            # 6c. Caller-supplied calibrator with weight_path is NOT stamped with on-disk stat key
+            # and is NOT falsely reused by wrap_vae_with_calibrator
+            custom_cal = _FakeCalibrator()
+            w_custom = lc.CalibratedVAEWrapper(raw_vae, custom_cal, strength=0.75, abs_offset=0, weight_path=cal_a)
+            self.assertIsNone(w_custom.weight_stat_key)
+            self.assertIsNone(w_custom.weight_cache_epoch)
+            w_from_disk = lc.wrap_vae_with_calibrator(w_custom, strength=0.75, abs_offset=0, path=cal_a)
+            self.assertIsNot(w_from_disk, w_custom)
+            self.assertIs(w_from_disk._vae, raw_vae)
+            self.assertIsNot(w_from_disk._calibrator, custom_cal)
+
+            # 6d. Deleting weight file causes wrap_vae_with_calibrator to raise FileNotFoundError
+            # (including when wrapper holds the missing-file fallback stat tuple)
+            cal_del = weights_dir / "custom_cal_del.safetensors"
+            cal_del.write_bytes(b"cal-del-v1")
+            w_del = lc.wrap_vae_with_calibrator(raw_vae, strength=0.75, abs_offset=0, path=cal_del)
+            cal_del.unlink()
+            with self.assertRaises(FileNotFoundError):
+                lc.wrap_vae_with_calibrator(w_del, strength=0.75, abs_offset=0, path=cal_del)
+            w_del.weight_stat_key = lc._weight_cache_key(cal_del)
+            self.assertIsNone(w_del.weight_stat_key[1])
+            with self.assertRaises(FileNotFoundError):
+                lc.wrap_vae_with_calibrator(w_del, strength=0.75, abs_offset=0, path=cal_del)
+
+            # 6e. _lru_evict_realpath normalizes path case via os.path.normcase (Windows NTFS)
+            with mock.patch.object(lc.os.path, "normcase", side_effect=str.lower):
+                case_cache = lc.OrderedDict()
+                case_key = ("C:\\Weights\\Custom_Cal.safetensors", 1, 1, 10, 100)
+                case_cache[case_key] = object()
+                lc._lru_evict_realpath(case_cache, "c:\\weights\\custom_cal.safetensors")
+                self.assertEqual(len(case_cache), 0)
+
             # 7. H3C_LearnedContinuity.execute passes vae directly and reuses matching CalibratedVAEWrapper
+            # Re-wrap cal_b after clear_weight_caches() above so w_b_fresh matches the current cache epoch
+            w_b_fresh = lc.wrap_vae_with_calibrator(raw_vae, strength=0.75, abs_offset=0, path=cal_b)
             class _DummyModel:
                 def clone(self):
                     return self
@@ -2217,14 +2272,14 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             with mock.patch.object(lc, "_resolve_weight_file", return_value=(cal_b, cal_b.name)):
                 out_exec_1 = lc.H3C_LearnedContinuity.execute(
                     _DummyModel(),
-                    vae=w_b_v2,
+                    vae=w_b_fresh,
                     enable_vae_calibrator=True,
                     calibrator_weights=cal_b.name,
                     calibrator_blend=0.75,
                     enable_seam_lora=False,
                 )
                 out_exec_vae = (getattr(out_exec_1, "result", None) or out_exec_1.args)[1]
-                self.assertIs(out_exec_vae, w_b_v2)
+                self.assertIs(out_exec_vae, w_b_fresh)
 
             # 8. Bounded LRU eviction caps cache at _WEIGHT_CACHE_MAX and preserves MRU entry
             lc.clear_weight_caches()

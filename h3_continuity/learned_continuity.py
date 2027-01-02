@@ -27,6 +27,7 @@ import logging
 import math
 import os
 import sys
+import tempfile
 import threading
 import weakref
 from pathlib import Path
@@ -944,9 +945,16 @@ class CalibratedVAEWrapper:
         weight_path: str | Path | None = None,
         weight_name: str | None = None,
         weight_stat_key: tuple[str, int | None, int | None, int | None, int | None] | None = None,
+        weight_cache_epoch: int | None = None,
     ):
         self._vae = vae
-        self._calibrator = calibrator if calibrator is not None else load_vae_roundtrip_calibrator()[1]
+        loaded_epoch: int | None = None
+        if calibrator is not None:
+            self._calibrator = calibrator
+        else:
+            with _CACHE_LOCK:
+                loaded_epoch = _CALIBRATOR_CACHE_EPOCH
+            self._calibrator = load_vae_roundtrip_calibrator()[1]
         self.strength = float(strength)
         self.abs_offset = int(abs_offset)
         resolved_path = Path(weight_path) if weight_path is not None else None
@@ -955,10 +963,16 @@ class CalibratedVAEWrapper:
         self.weight_path: Path | None = resolved_path
         if weight_stat_key is not None:
             self.weight_stat_key: tuple[str, int | None, int | None, int | None, int | None] | None = weight_stat_key
-        elif resolved_path is not None:
+        elif resolved_path is not None and calibrator is None:
             self.weight_stat_key = _weight_cache_key(resolved_path)
         else:
             self.weight_stat_key = None
+        if weight_cache_epoch is not None:
+            self.weight_cache_epoch: int | None = int(weight_cache_epoch)
+        elif resolved_path is not None and calibrator is None:
+            self.weight_cache_epoch = loaded_epoch
+        else:
+            self.weight_cache_epoch = None
         if weight_name is not None:
             self.weight_name: str | None = str(weight_name)
         elif resolved_path is not None:
@@ -1170,6 +1184,7 @@ class H3SeamTransitionAdapter(nn.Module):
 _WeightCacheKey = tuple[str, int | None, int | None, int | None, int | None]
 _CACHE_LOCK = threading.Lock()
 _WEIGHT_CACHE_MAX = 8
+_CALIBRATOR_CACHE_EPOCH = 0
 _CALIBRATOR_CACHE: OrderedDict[_WeightCacheKey, tuple[PhasePhotometricProjector, H3LatentRoundtripCalibrator]] = OrderedDict()
 _SEAM_ADAPTER_CACHE: OrderedDict[_WeightCacheKey, H3SeamTransitionAdapter] = OrderedDict()
 _SEAM_LORA_CACHE: OrderedDict[_WeightCacheKey, dict[str, torch.Tensor]] = OrderedDict()
@@ -1198,7 +1213,8 @@ def _lru_cache_get(cache: OrderedDict[_WeightCacheKey, Any], key: _WeightCacheKe
 
 def _lru_evict_realpath(cache: OrderedDict[_WeightCacheKey, Any], real_path: str, *, keep_key: _WeightCacheKey | None = None) -> None:
     """Evict all entries in ``cache`` matching ``real_path`` except ``keep_key`` (caller must hold ``_CACHE_LOCK``)."""
-    stale_keys = [k for k in cache if k[0] == real_path and k != keep_key]
+    norm_target = os.path.normcase(real_path)
+    stale_keys = [k for k in cache if os.path.normcase(k[0]) == norm_target and k != keep_key]
     for stale in stale_keys:
         cache.pop(stale, None)
 
@@ -1224,10 +1240,12 @@ def _lru_cache_put(cache: OrderedDict[_WeightCacheKey, Any], key: _WeightCacheKe
 
 def clear_weight_caches() -> None:
     """Clear all in-memory weight LRU caches, default compatibility slots, and device replicas in a thread-safe manner."""
+    global _CALIBRATOR_CACHE_EPOCH
     global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_KEY
     global _CACHED_SEAM_ADAPTER, _CACHED_SEAM_ADAPTER_KEY
     global _CACHED_SEAM_LORA, _CACHED_SEAM_LORA_KEY
     with _CACHE_LOCK:
+        _CALIBRATOR_CACHE_EPOCH += 1
         _CALIBRATOR_CACHE.clear()
         _SEAM_ADAPTER_CACHE.clear()
         _SEAM_LORA_CACHE.clear()
@@ -1238,6 +1256,21 @@ def clear_weight_caches() -> None:
         _CACHED_SEAM_LORA = None
         _CACHED_SEAM_LORA_KEY = None
     clear_device_caches()
+
+
+def _save_safetensors_atomic(tensors: dict[str, torch.Tensor], dst: Path, *, metadata: dict[str, str]) -> None:
+    """Write ``tensors`` via a sibling temp file and ``os.replace`` so overwrites are atomic and change ``st_ino``."""
+    fd, tmp_name = tempfile.mkstemp(dir=str(dst.parent), prefix=f".{dst.name}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        save_file(tensors, tmp_name, metadata=metadata)
+        os.replace(tmp_name, str(dst))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _strip_prefix(sd: dict[str, torch.Tensor], prefix: str) -> dict[str, torch.Tensor]:
@@ -1274,12 +1307,13 @@ def save_vae_calibrator_bundle(
         tensors[f"calibrator.{k}"] = v.detach().float().cpu().contiguous()
     save_meta = dict(metadata) if metadata else {}
     save_meta["ridge_lambda"] = str(_validate_ridge_lambda(getattr(projector, "ridge_lambda", PHOTO_RIDGE_LAMBDA)))
-    save_file(tensors, str(dst), metadata=save_meta)
-    global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_KEY
-    dst_real = os.path.realpath(dst)
+    _save_safetensors_atomic(tensors, dst, metadata=save_meta)
+    global _CALIBRATOR_CACHE_EPOCH, _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_KEY
+    dst_real = os.path.normcase(os.path.realpath(dst))
     with _CACHE_LOCK:
+        _CALIBRATOR_CACHE_EPOCH += 1
         _lru_evict_realpath(_CALIBRATOR_CACHE, dst_real)
-        if path is None or (_CACHED_CALIBRATOR_KEY is not None and _CACHED_CALIBRATOR_KEY[0] == dst_real):
+        if path is None or (_CACHED_CALIBRATOR_KEY is not None and os.path.normcase(_CACHED_CALIBRATOR_KEY[0]) == dst_real):
             _CACHED_CALIBRATOR_PAIR = None
             _CACHED_CALIBRATOR_KEY = None
     return dst
@@ -1378,11 +1412,15 @@ def wrap_vae_with_calibrator(
     else:
         resolved_path = Path(path)
     target_stat_key = _weight_cache_key(resolved_path)
+    with _CACHE_LOCK:
+        current_epoch = _CALIBRATOR_CACHE_EPOCH
     if isinstance(vae, CalibratedVAEWrapper):
         if (
-            vae.strength == req_strength
+            target_stat_key[1] is not None
+            and vae.strength == req_strength
             and vae.abs_offset == req_offset
             and getattr(vae, "weight_stat_key", None) == target_stat_key
+            and getattr(vae, "weight_cache_epoch", None) == current_epoch
         ):
             return vae
         base_vae = unwrap_calibrated_vae(vae)
@@ -1397,6 +1435,7 @@ def wrap_vae_with_calibrator(
         weight_path=resolved_path,
         weight_name=resolved_path.name,
         weight_stat_key=target_stat_key,
+        weight_cache_epoch=current_epoch,
     )
 
 
@@ -1412,12 +1451,12 @@ def save_seam_transition_adapter(
         f"seam_adapter.{k}": v.detach().float().cpu().contiguous()
         for k, v in adapter.state_dict().items()
     }
-    save_file(tensors, str(dst), metadata=metadata or {})
+    _save_safetensors_atomic(tensors, dst, metadata=metadata or {})
     global _CACHED_SEAM_ADAPTER, _CACHED_SEAM_ADAPTER_KEY
-    dst_real = os.path.realpath(dst)
+    dst_real = os.path.normcase(os.path.realpath(dst))
     with _CACHE_LOCK:
         _lru_evict_realpath(_SEAM_ADAPTER_CACHE, dst_real)
-        if path is None or (_CACHED_SEAM_ADAPTER_KEY is not None and _CACHED_SEAM_ADAPTER_KEY[0] == dst_real):
+        if path is None or (_CACHED_SEAM_ADAPTER_KEY is not None and os.path.normcase(_CACHED_SEAM_ADAPTER_KEY[0]) == dst_real):
             _CACHED_SEAM_ADAPTER = None
             _CACHED_SEAM_ADAPTER_KEY = None
     return dst
