@@ -5623,7 +5623,9 @@ class H3C_Timeline(io.ComfyNode):
             )
         else:
             segment.protection_source = base_protection
-        segment.scene_lora_source = scene_lora.source_info(parsed, next_index, by_index, is_done, folder=folder)
+        segment.scene_lora_source = scene_lora.source_info(
+            parsed, next_index, by_index, is_done, folder=folder, manifest=manifest
+        )
         segment.box_order = [item.id for item in parsed.boxes]
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
         segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or rules.has_disabled_clips(parsed) or has_edits else None
@@ -6094,6 +6096,7 @@ class H3C_Timeline(io.ComfyNode):
                 base_entry,
                 base_dir=base_dir,
                 folder=folder,
+                manifest=manifest,
             ),
             audio_vae=audio_vae,
             patch_meta={
@@ -6592,7 +6595,7 @@ class H3C_Timeline(io.ComfyNode):
             audio_context_frames=audio_context_frames, audio_feather=parsed.audio_feather)
         from . import scene_lora
         segment.scene_lora_source = scene_lora.layer_source_info(
-            parsed, index, by_index, is_done, folder=folder, manifest=manifest
+            parsed, index, by_index, is_done, folder=folder, manifest=manifest, take_index=take_index
         )
         segment.preserve_following = True
         segment.box_order = [box.id for box in parsed.boxes]
