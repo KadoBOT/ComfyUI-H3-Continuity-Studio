@@ -51,6 +51,8 @@ Live `extract` flags (`tools/training/dataset.py`):
 | `--split-seed` | Override deterministic train/test split seed (default `42`). |
 | `--max-per-sequence` | Cap extracted samples per sequence (default `16`). |
 
+> **`h3c-dataset-v1` manifest containment:** When loading an `h3c-dataset-v1` bundle, `manifest_file` in `dataset.json` (default `manifest.jsonl`) must be a relative path resolving strictly inside the bundle root directory. Absolute paths, drive or anchor prefixes, `..` traversal, and escaping symlinks are rejected with `ValueError`. See [File paths, security, and limits](../../guide/reference/security-and-limits.md#dataset-bundle-manifest-containment).
+
 ### 2. Inspect Resolved Runtime Plan & Train (Local CUDA or Colab)
 
 ```bash
