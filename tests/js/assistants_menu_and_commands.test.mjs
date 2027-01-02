@@ -166,8 +166,8 @@ async function createStudioHarness({
   checkpoints = [{ id: 'cp1', name: 'Draft 1', boxes: 2 }],
 } = {}) {
   setupDom();
-  const { Studio } = await import('../../web/h3c_studio.mjs?v=a1ee5b596113');
-  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=076a21b26ccc');
+  const { Studio } = await import('../../web/h3c_studio.mjs?v=37f69f6047d7');
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=5f246534825b');
   const shortcutsMod = await import('../../web/h3c_shortcuts_modal.mjs?v=4b09d6c2f3db');
 
   let rawText = typeof timelineJson === 'string'
