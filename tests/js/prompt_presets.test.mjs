@@ -1492,3 +1492,201 @@ test('PromptPresetsBar assigns unique WCAG-compliant aria-label values to Apply 
 
   bar.destroy();
 });
+
+test('Moodboard helpers extract style images and clip LoRAs, remap slots, and detect missing LoRAs', async () => {
+  const mod = await import('../../web/h3c_prompt_presets.mjs');
+  const spec = makeStructuredSpec();
+  spec.shots[0].style = 'Neon film matching @image17';
+  const box = {
+    id: 'b1',
+    prompt_spec: spec,
+    prompt: compilePromptSpec(spec),
+    lora_overrides: [
+      {name: 'styles/neon.safetensors', strength_model: 0.75, enabled: true},
+      {name: 'missing_film.safetensors', strength_model: 0.5, strength_clip: 0.4, enabled: true},
+    ],
+  };
+  const pictures = [
+    {slot: 'image17', file: {filename: 'neon_ref.png', subfolder: '', type: 'input'}, title: 'Neon Ref'},
+    {slot: 'image18', file: {filename: 'unused.png', subfolder: '', type: 'input'}, title: 'Unused'},
+  ];
+
+  const {matched, available} = mod.extractStyleImagesFromClip(box, pictures);
+  assert.equal(available.length, 2);
+  assert.equal(matched.length, 1);
+  assert.equal(matched[0].slot, 'image17');
+
+  const loras = mod.extractClipLorasFromClip(box);
+  assert.equal(loras.length, 2);
+  assert.equal(loras[0].name, 'styles/neon.safetensors');
+
+  const remapped = mod.remapPresetFieldsSlots({style: 'Grade matching @image17'}, {image17: 'image19'});
+  assert.equal(remapped.style, 'Grade matching @image19');
+
+  const missing = mod.findMissingPresetLoras(loras, ['styles\\neon.safetensors']);
+  assert.deepEqual(missing, ['missing_film.safetensors']);
+
+  const badge = presetFieldBadges(
+    {style: 'Neon'},
+    {style_images: [{filename: 'a.png'}], clip_loras: loras},
+  );
+  assert.equal(badge, 'Style + 1 ref + 2 LoRAs');
+});
+
+test('PromptPresetsBar saves moodboard with style images & LoRAs, renders thumbnails/badges, applies to single & multiple clips, and warns on missing LoRAs', async () => {
+  installEditorDom();
+  const savedDb = [];
+  const presetFetch = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    if (method === 'GET' && url.startsWith('/h3c/prompt-presets')) {
+      return {ok: true, json: async () => ({ok: true, presets: [...savedDb, ...BUILTIN_PROMPT_PRESETS]})};
+    }
+    if (method === 'POST' && url === '/h3c/prompt-presets') {
+      const body = JSON.parse(init.body);
+      const pid = `preset_mb_${savedDb.length + 1}`;
+      const styleImages = (body.style_images ?? []).map((img, i) => ({
+        filename: `img_0${i + 1}_${img.file.filename}`,
+        original_filename: img.file.filename,
+        title: img.title || img.file.filename,
+        slot_hint: img.slot_hint,
+        media_url: `/h3c/prompt-presets/${pid}/media/img_0${i + 1}_${img.file.filename}`,
+      }));
+      const created = {
+        id: pid,
+        builtin: false,
+        title: body.title,
+        category: body.category || 'look',
+        description: body.description || '',
+        fields: body.fields || {},
+        style_images: styleImages,
+        clip_loras: body.clip_loras || [],
+      };
+      savedDb.unshift(created);
+      return {ok: true, json: async () => ({ok: true, preset: created})};
+    }
+    if (method === 'POST' && url === '/h3c/prompt-presets/apply') {
+      const body = JSON.parse(init.body);
+      const found = savedDb.find(p => p.id === body.preset_id);
+      const existingPics = Array.isArray(body.timeline?.pictures) ? [...body.timeline.pictures] : [];
+      const usedSlots = new Set(existingPics.map(p => p.slot));
+      let nextNum = 17;
+      const slotRemap = {};
+      const importedPictures = [];
+      for (const img of found.style_images ?? []) {
+        while (usedSlots.has(`image${nextNum}`)) nextNum++;
+        const slot = `image${nextNum++}`;
+        usedSlots.add(slot);
+        const entry = {
+          slot,
+          title: img.title,
+          file: {filename: `look_${img.filename}`, subfolder: 'h3c_preset_imports', type: 'input'},
+        };
+        existingPics.push(entry);
+        importedPictures.push(entry);
+        if (img.slot_hint) slotRemap[img.slot_hint] = slot;
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          preset: found,
+          pictures: existingPics,
+          imported_pictures: importedPictures,
+          assigned_slots: importedPictures.map(p => p.slot),
+          slot_remap: slotRemap,
+          clip_loras: found.clip_loras ?? [],
+          missing_loras: ['missing_grade.safetensors'],
+        }),
+      };
+    }
+    return {ok: false, json: async () => ({ok: false, error: 'Not found'})};
+  };
+
+  const spec1 = makeStructuredSpec();
+  spec1.shots[0].style = 'Neon film matching @image17';
+  const spec2 = createEmptyPromptSpec();
+  spec2.shots[0].subject_state.summary = 'Kael in the workshop';
+  spec2.shots[0].action_chain.primary_action = 'Kael solders a circuit board.';
+  spec2.shots[0].dialogue = [{speakers: ['S2'], identity: 'Kael', language: 'English', text: 'Almost done.', delivery: 'focused'}];
+  const spec3 = createEmptyPromptSpec();
+  spec3.shots[0].subject_state.summary = 'Nora at the doorway';
+  spec3.shots[0].action_chain.primary_action = 'Nora knocks twice.';
+
+  const host = makeTimelineHost({
+    version: 1,
+    pictures: [{slot: 'image17', file: {filename: 'neon_ref.png', subfolder: '', type: 'input'}, title: 'Neon Ref'}],
+    boxes: [
+      {
+        id: 'b1',
+        frames: 39,
+        prompt_spec: spec1,
+        prompt: compilePromptSpec(spec1),
+        lora_overrides: [{name: 'missing_grade.safetensors', strength_model: 0.7, enabled: true}],
+      },
+      {id: 'b2', frames: 39, prompt_spec: spec2, prompt: compilePromptSpec(spec2)},
+      {id: 'b3', frames: 39, prompt_spec: spec3, prompt: compilePromptSpec(spec3)},
+    ],
+  }, {presetFetch});
+
+  const editor = new TimelineEditor(host);
+  editor.loraChoices = ['installed_only.safetensors'];
+
+  // 1. Save Look from Clip 1
+  editor.promptPresetsBar.open('save');
+  assert.equal(editor.promptPresetsBar.els.mediaSection.hidden, false);
+  assert.equal(editor.promptPresetsBar.els.loraSection.hidden, false);
+  assert.equal(editor.promptPresetsBar.els.loraCheck.checked, true);
+  editor.promptPresetsBar.els.titleInput.value = 'Neon Workshop Look';
+  const savedOk = await editor.promptPresetsBar.savePreset();
+  assert.equal(savedOk, true);
+  assert.equal(savedDb.length, 1);
+  assert.equal(savedDb[0].style_images.length, 1);
+  assert.equal(savedDb[0].clip_loras.length, 1);
+
+  // Verify thumbnail and LoRA badge rendered in browse list
+  const mbRow = editor.promptPresetsBar.els.listEl.childNodes.find(r => r.dataset?.presetId === savedDb[0].id);
+  assert.ok(mbRow, 'Moodboard row should be rendered');
+  const findByClass = (node, cls) => {
+    const out = [];
+    if (String(node?.className ?? '').split(/\s+/).includes(cls)) out.push(node);
+    for (const child of node?.childNodes ?? []) out.push(...findByClass(child, cls));
+    return out;
+  };
+  assert.equal(findByClass(mbRow, 'h3pf-preset-thumb').length, 1, 'Should render style reference thumbnail');
+  const loraPills = findByClass(mbRow, 'h3pf-preset-lora-pill');
+  assert.equal(loraPills.length, 1, 'Should render LoRA badge');
+  assert.ok(loraPills[0].className.includes('is-missing'), 'Missing local LoRA should be marked');
+
+  // 2. Select Clips 2 & 3 (bulk selection) and apply moodboard via BulkInspector.moodboardBar
+  editor.setSelectedIds(['b2', 'b3']);
+  editor.render();
+  assert.equal(editor.bulkInspector.root.hidden, false);
+  assert.equal(editor.bulkInspector.moodboardBar.root.hidden, false);
+
+  const appliedBulk = await editor.bulkInspector.moodboardBar.applyPreset(savedDb[0]);
+  assert.equal(appliedBulk, true);
+
+  // Verify image18 was allocated (since image17 was already used)
+  assert.equal(editor.state.pictures.length, 2);
+  assert.equal(editor.state.pictures[1].slot, 'image18');
+
+  // Verify Clips 2 & 3 got remapped look fields + lora_overrides while preserving narrative fields
+  const b2 = editor.state.boxes[1];
+  const b3 = editor.state.boxes[2];
+  assert.equal(b2.prompt_spec.shots[0].style, 'Neon film matching @image18');
+  assert.equal(b2.prompt_spec.shots[0].subject_state.summary, 'Kael in the workshop');
+  assert.equal(b2.prompt_spec.shots[0].action_chain.primary_action, 'Kael solders a circuit board.');
+  assert.equal(b2.prompt_spec.shots[0].dialogue[0].text, 'Almost done.');
+  assert.equal(b2.lora_overrides[0].name, 'missing_grade.safetensors');
+
+  assert.equal(b3.prompt_spec.shots[0].style, 'Neon film matching @image18');
+  assert.equal(b3.prompt_spec.shots[0].subject_state.summary, 'Nora at the doorway');
+  assert.equal(b3.prompt_spec.shots[0].action_chain.primary_action, 'Nora knocks twice.');
+  assert.equal(b3.lora_overrides[0].name, 'missing_grade.safetensors');
+
+  // Verify missing LoRA warning is displayed
+  assert.equal(editor.bulkInspector.moodboardBar.els.warningEl.hidden, false);
+  assert.match(editor.bulkInspector.moodboardBar.els.warningEl.textContent, /missing_grade\.safetensors/);
+
+  editor.destroy();
+});

@@ -1,22 +1,28 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
-import * as videoLayers from './h3c_layers.mjs?v=6f800b646033';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import * as videoLayers from './h3c_layers.mjs?v=a8d94bf08c82';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { bindLabeledControl } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=d89bc6b31170';
-import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
+import { CLIP_RETIME_COPY, FLF_REFMODS_COPY } from './h3c_copy.mjs?v=9c6375399648';
+import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import {
   buildLoraChoiceSet,
+  createContinuityWeightCatalog,
   createLoraRouterBanner,
+  findMatchingLoraChoice,
   formatMissingLorasMessage,
+  hasLoraOverride,
   pickNextLoraName,
   resolveLoraOptions,
   syncLoraSelectOptions,
-} from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
+} from './h3c_lora_controls.mjs?v=a14c7870aa13';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=5d33dc3d70f5';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=74751a8609f1';
+import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=0a6cf643124e';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -24,10 +30,12 @@ let pasteDialogSeq = 0;
 
 export const ATTRIBUTE_GROUPS = [
   { id: 'length', label: 'Frame length & exact length' },
+  { id: 'retime', label: 'Speed & reverse' },
   { id: 'join', label: 'Cut / join mode' },
   { id: 'seed_mode', label: 'Seed mode' },
   { id: 'memory', label: 'Visual memory' },
   { id: 'flf_refmods', label: FLF_REFMODS_COPY.label },
+  { id: 'color', label: 'Color label' },
   { id: 'lora_overrides', label: 'Clip LoRAs' },
 ];
 
@@ -54,6 +62,22 @@ const CSS = `
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   padding-bottom: 8px; border-bottom: 1px solid #2c313c;
 }
+.h3ct-bulk-title-row {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.h3ct-bulk-close {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; border-radius: 4px;
+  border: 1px solid transparent; background: transparent; color: #9aa4b4;
+  font-size: 16px; line-height: 1; cursor: pointer;
+}
+.h3ct-bulk-close:hover { background: #262c38; color: #e8ecf2; border-color: #3a4254; }
+.h3ct-bulk-close:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
+.h3ct-bulk-panel.is-drawer { flex: 1 1 auto; min-height: 0; gap: 8px; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-head { flex-direction: column; align-items: stretch; gap: 8px; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-title-row { display: flex; width: 100%; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-actions { gap: 5px; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-grid { overflow-y: auto; flex: 1 1 auto; min-height: 0; padding-right: 2px; }
 .h3ct-bulk-title {
   font-size: 13px; font-weight: 600; color: #e8ecf2;
   display: inline-flex; align-items: center; gap: 6px;
@@ -96,6 +120,20 @@ const CSS = `
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   font-size: 12px; color: #f0c47a;
 }
+.h3ct-bulk-color-swatches { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3ct-bulk-color-swatch {
+  width: 24px; height: 24px; padding: 0; border: 2px solid transparent; border-radius: 999px;
+  background: transparent; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+}
+.h3ct-bulk-color-swatch::before {
+  content: ''; width: 14px; height: 14px; border-radius: 999px; background: var(--swatch-color, #4EA1F3);
+  border: 1px solid rgba(0, 0, 0, 0.45); forced-color-adjust: none;
+}
+.h3ct-bulk-color-swatch[aria-pressed="true"] { border-color: #ffffff; background: rgba(255, 255, 255, 0.12); }
+.h3ct-bulk-color-swatch:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 1px; }
+.h3ct-bulk-color-swatch:disabled { opacity: 0.45; cursor: default; }
+.h3ct-bulk-color-status { font-size: 11px; color: #9aa4b4; }
+.h3ct-bulk-color-status.is-mixed { color: #f0c47a; }
 
 .h3cb-paste-dialog[open] {
   width: min(480px, calc(100vw - 32px));
@@ -215,6 +253,9 @@ export function extractClipAttributes(state, index) {
     imported,
     frames: model.renderedFrames(state, index),
     exact: Boolean(box.exact),
+    speed: model.clipSpeed(box),
+    reverse: model.clipReverse(box),
+    audio_pitch_preserve: model.clipAudioPitchPreserve(box),
     joinKind,
     joinNote: box.join?.note ?? '',
     cut: Boolean(box.cut),
@@ -222,6 +263,7 @@ export function extractClipAttributes(state, index) {
     seed_mode: box.seed_mode === 'randomize' ? 'randomize' : 'fixed',
     memory: box.memory ?? 'off',
     flf_refmods: Boolean(box.flf_refmods),
+    color: model.clipColor(box),
     lora_overrides: structuredClone(loras),
   };
 }
@@ -298,14 +340,20 @@ export function summarizeBulkSelection(state, indices) {
     return !model.isImported(state, idx) && !b.freeze;
   });
   const loraIneligibleCount = valid.length - loraEligible.length;
+  const retimeEligible = valid.filter((idx) => !state.boxes[idx]?.freeze);
+  const retimeFreezeCount = valid.length - retimeEligible.length;
 
   const framesSummary = commonOrMixed(framesEligible.map((idx) => model.visibleFrames(state, idx, trackIndex)));
   const exactSummary = commonOrMixed(exactEligible.map((idx) => Boolean(state.boxes[idx].exact)));
+  const speedSummary = commonOrMixed(retimeEligible.map((idx) => model.clipSpeed(state.boxes[idx])));
+  const reverseSummary = commonOrMixed(retimeEligible.map((idx) => model.clipReverse(state.boxes[idx])));
+  const pitchSummary = commonOrMixed(retimeEligible.map((idx) => model.clipAudioPitchPreserve(state.boxes[idx])));
   const joinSummary = commonOrMixed(joinEligible.map((idx) => model.joinKind(state.boxes[idx])));
   const seedModeSummary = commonOrMixed(valid.map((idx) => (state.boxes[idx].seed_mode === 'randomize' ? 'randomize' : 'fixed')));
   const memorySummary = commonOrMixed(valid.map((idx) => state.boxes[idx].memory ?? 'off'));
   const flfSummary = commonOrMixed(valid.map((idx) => Boolean(state.boxes[idx].flf_refmods)));
   const disabledSummary = commonOrMixed(valid.map((idx) => model.clipDisabled(state.boxes[idx])));
+  const colorSummary = commonOrMixed(valid.map((idx) => model.clipColor(state.boxes[idx])));
   const loraSigSummary = commonOrMixed(loraEligible.map((idx) => loraSignature(state.boxes[idx].lora_overrides)));
   const commonLoras = !loraSigSummary.mixed && loraEligible.length
     ? normalizeLoras(state.boxes[loraEligible[0]].lora_overrides)
@@ -328,13 +376,19 @@ export function summarizeBulkSelection(state, indices) {
     includesFirstClip,
     loraEligible,
     loraIneligibleCount,
+    retimeEligible,
+    retimeFreezeCount,
     frames: framesSummary,
     exact: exactSummary,
+    speed: speedSummary,
+    reverse: reverseSummary,
+    audio_pitch_preserve: pitchSummary,
     joinKind: joinSummary,
     seed_mode: seedModeSummary,
     memory: memorySummary,
     flf_refmods: flfSummary,
     disabled: disabledSummary,
+    color: colorSummary,
     lora_overrides: {
       mixed: loraSigSummary.mixed,
       value: commonLoras,
@@ -358,12 +412,72 @@ export function applyBulkDisabled(state, indices, disabled) {
   return model.setClipDisabled(state, indices, disabled);
 }
 
+export function applyBulkColor(state, indices, color) {
+  return model.setClipColor(state, indices, color);
+}
+
+export function applyBulkRetime(state, indices, patch = {}) {
+  const { reset = false } = patch ?? {};
+  let cleanPatch;
+  if (reset) {
+    cleanPatch = { reset: true };
+  } else {
+    cleanPatch = {};
+    if (patch.speed !== undefined) {
+      const parsed = parseCustomSpeedInput(patch.speed);
+      if (parsed === null) return { changed: false, skippedFreeze: 0 };
+      cleanPatch.speed = parsed;
+    }
+    if (patch.reverse !== undefined) cleanPatch.reverse = Boolean(patch.reverse);
+    if (patch.audio_pitch_preserve !== undefined) cleanPatch.audio_pitch_preserve = Boolean(patch.audio_pitch_preserve);
+    if (!Object.keys(cleanPatch).length) return { changed: false, skippedFreeze: 0 };
+  }
+
+  const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+  const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
+    ? model.snapshotClipPlacements(state)
+    : null;
+  let changed = false;
+  let skippedFreeze = 0;
+
+  model.withSuppressedMarkerReconcile(state, () => {
+    for (const idx of indices ?? []) {
+      const box = state?.boxes?.[idx];
+      if (!box) continue;
+      if (box.freeze) {
+        skippedFreeze += 1;
+        continue;
+      }
+      const prevSpeed = box.speed;
+      const prevReverse = box.reverse;
+      const prevPitch = box.audio_pitch_preserve;
+      const prevVisible = model.visibleFrames(state, idx);
+      const res = model.setClipRetime(state, idx, cleanPatch);
+      if (!res) continue;
+      if (
+        box.speed !== prevSpeed
+        || box.reverse !== prevReverse
+        || box.audio_pitch_preserve !== prevPitch
+        || model.visibleFrames(state, idx) !== prevVisible
+      ) {
+        changed = true;
+      }
+    }
+  });
+  if (changed && canReconcileMarkers) {
+    if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+    else model.clampMarkers(state);
+  }
+  return { changed, skippedFreeze };
+}
+
 export function applyBulkFrames(state, indices, rawFrames, context) {
   const num = Number(rawFrames);
   if (!Number.isFinite(num) || num <= 0) {
     return { changed: false, skippedImported: 0, skippedProtected: 0, updatedFreeze: 0 };
   }
-  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+  const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+  const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
     ? model.snapshotClipPlacements(state)
     : null;
   let changed = false;
@@ -422,15 +536,17 @@ export function applyBulkFrames(state, indices, rawFrames, context) {
       finalizeMultiTrackIfNeeded(state, context);
     }
   });
-  if (changed && beforeMarkers) {
-    model.reconcileMarkers(state, beforeMarkers);
+  if (changed && canReconcileMarkers) {
+    if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+    else model.clampMarkers(state);
   }
   return { changed, skippedImported, skippedProtected, updatedFreeze };
 }
 
 export function applyBulkExact(state, indices, exact, context) {
   const flag = Boolean(exact);
-  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+  const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+  const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
     ? model.snapshotClipPlacements(state)
     : null;
   let changed = false;
@@ -481,8 +597,9 @@ export function applyBulkExact(state, indices, exact, context) {
       finalizeMultiTrackIfNeeded(state, context);
     }
   });
-  if (changed && beforeMarkers) {
-    model.reconcileMarkers(state, beforeMarkers);
+  if (changed && canReconcileMarkers) {
+    if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+    else model.clampMarkers(state);
   }
   return { changed, skippedImported, skippedFreeze, skippedProtected };
 }
@@ -491,7 +608,8 @@ export function applyBulkJoin(state, indices, kind, context, { note } = {}) {
   if (!model.JOINS.includes(kind)) {
     return { changed: false, skippedFirst: false, skippedTrackStartCount: 0, skippedGapCount: 0, blockedStack: [] };
   }
-  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+  const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+  const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
     ? model.snapshotClipPlacements(state)
     : null;
   let changed = false;
@@ -572,7 +690,10 @@ export function applyBulkJoin(state, indices, kind, context, { note } = {}) {
     }
     if (changed) finalizeMultiTrackIfNeeded(state, context);
   });
-  if (changed && beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+  if (changed && canReconcileMarkers) {
+    if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+    else model.clampMarkers(state);
+  }
   return {
     changed,
     skippedFirst: skippedTrackStartCount > 0,
@@ -656,10 +777,40 @@ export function applyBulkLoras(state, indices, overrides) {
   return { changed, skippedIneligible };
 }
 
+export function applyBulkAppendLora(state, indices, name) {
+  const target = typeof name === 'string' ? name.trim() : '';
+  if (!target) {
+    return { changed: false, addedCount: 0, alreadyPresentCount: 0, skippedIneligible: 0 };
+  }
+  let changed = false;
+  let addedCount = 0;
+  let alreadyPresentCount = 0;
+  let skippedIneligible = 0;
+  for (const idx of indices) {
+    const box = state.boxes[idx];
+    if (!box) continue;
+    if (model.isImported(state, idx) || box.freeze) {
+      skippedIneligible += 1;
+      continue;
+    }
+    const existing = normalizeLoras(box.lora_overrides);
+    if (hasLoraOverride(existing, target)) {
+      alreadyPresentCount += 1;
+      continue;
+    }
+    existing.push({ name: target, strength_model: 1.0, enabled: true });
+    box.lora_overrides = existing;
+    changed = true;
+    addedCount += 1;
+  }
+  return { changed, addedCount, alreadyPresentCount, skippedIneligible };
+}
+
 export function applyPasteAttributes(state, indices, clipboard, selectedGroups, context) {
   if (!clipboard || !indices?.length) return { changed: false, notes: [] };
   const groups = new Set(selectedGroups ?? []);
-  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+  const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+  const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
     ? model.snapshotClipPlacements(state)
     : null;
   let changed = false;
@@ -698,9 +849,21 @@ export function applyPasteAttributes(state, indices, clipboard, selectedGroups, 
         kind: 'paste',
       }));
     }
+    if (groups.has('retime')) {
+      const retimeRes = applyBulkRetime(state, indices, {
+        speed: clipboard.speed ?? model.DEFAULT_CLIP_SPEED,
+        reverse: Boolean(clipboard.reverse),
+        audio_pitch_preserve: clipboard.audio_pitch_preserve !== false,
+      });
+      if (retimeRes.changed) changed = true;
+      if (retimeRes.skippedFreeze > 0) {
+        notes.push(`Skipped ${retimeRes.skippedFreeze} freeze-frame clip${retimeRes.skippedFreeze === 1 ? '' : 's'} for speed & reverse.`);
+      }
+    }
   });
-  if (changed && beforeMarkers) {
-    model.reconcileMarkers(state, beforeMarkers);
+  if (changed && canReconcileMarkers) {
+    if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+    else model.clampMarkers(state);
   }
   if (groups.has('seed_mode')) {
     const seedRes = applyBulkSeedMode(state, indices, clipboard.seed_mode);
@@ -714,6 +877,10 @@ export function applyPasteAttributes(state, indices, clipboard, selectedGroups, 
     const flfRes = applyBulkFlfRefmods(state, indices, clipboard.flf_refmods);
     if (flfRes.changed) changed = true;
   }
+  if (groups.has('color')) {
+    const colorRes = applyBulkColor(state, indices, clipboard.color ?? '');
+    if (colorRes.changed) changed = true;
+  }
   if (groups.has('lora_overrides')) {
     const loraRes = applyBulkLoras(state, indices, clipboard.lora_overrides);
     if (loraRes.changed) changed = true;
@@ -725,10 +892,24 @@ export function applyPasteAttributes(state, indices, clipboard, selectedGroups, 
   return { changed, notes };
 }
 
-function describeAttributePreview(groupId, clipboard) {
+export function describeAttributePreview(groupId, clipboard) {
   if (!clipboard) return '';
   if (groupId === 'length') {
     return `${clipboard.frames} frames (${clipboard.exact ? 'exact' : 'H3 grid'})`;
+  }
+  if (groupId === 'retime') {
+    const speed = typeof clipboard.speed === 'number' && Number.isFinite(clipboard.speed)
+      ? clipboard.speed
+      : model.DEFAULT_CLIP_SPEED;
+    const reverse = Boolean(clipboard.reverse);
+    const pitchPreserve = clipboard.audio_pitch_preserve !== false;
+    if (speed === model.DEFAULT_CLIP_SPEED && !reverse) return '1× (normal)';
+    const parts = [];
+    if (speed !== model.DEFAULT_CLIP_SPEED) parts.push(`${formatClipSpeedInputValue(speed)}×`);
+    else parts.push('1×');
+    if (reverse) parts.push('Reverse');
+    if (speed !== model.DEFAULT_CLIP_SPEED) parts.push(pitchPreserve ? 'Preserve pitch' : 'Varispeed');
+    return parts.join(' · ');
   }
   if (groupId === 'join') {
     const label = JOIN_LABELS[clipboard.joinKind] ?? clipboard.joinKind;
@@ -742,6 +923,10 @@ function describeAttributePreview(groupId, clipboard) {
   }
   if (groupId === 'flf_refmods') {
     return clipboard.flf_refmods ? 'Enabled' : 'Off';
+  }
+  if (groupId === 'color') {
+    const norm = model.normalizeClipColor(clipboard.color);
+    return norm ? model.clipColorName(norm) : 'None (clear color)';
   }
   if (groupId === 'lora_overrides') {
     const count = clipboard.lora_overrides?.length ?? 0;
@@ -893,6 +1078,8 @@ export function openPasteAttributesDialog({
   });
 }
 
+let nextBulkInspectorId = 0;
+
 export class BulkInspector {
   constructor(editor) {
     ensureStyle();
@@ -902,15 +1089,34 @@ export class BulkInspector {
     this._loraRowPool = [];
     this._loraOverrideDraft = false;
 
+    this.panelId = `h3ct-bulk-inspector-${++nextBulkInspectorId}`;
     this.root = el('div', 'h3ct-bulk-panel');
+    this.root.id = this.panelId;
     this.root.dataset.role = 'bulk-inspector';
+    this.root.setAttribute('role', 'region');
+    this.root.setAttribute('aria-label', 'Bulk Inspector');
     this.root.hidden = true;
+    this.compactHost = null;
+    this._hostEl = null;
+    this.onClose = null;
 
     const head = el('div', 'h3ct-bulk-head');
+    const titleRow = el('div', 'h3ct-bulk-title-row');
     this.titleEl = el('div', 'h3ct-bulk-title');
     this.countBadge = el('span', 'h3ct-bulk-badge');
     this.titleLabel = el('span');
     this.titleEl.append(this.countBadge, this.titleLabel);
+    this.closeBtn = el('button', 'h3ct-bulk-close', '×');
+    this.closeBtn.type = 'button';
+    this.closeBtn.dataset.action = 'bulk-close';
+    this.closeBtn.setAttribute('aria-label', 'Close bulk inspector');
+    this.closeBtn.title = 'Close bulk inspector drawer';
+    this.closeBtn.hidden = true;
+    this.closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onClose?.();
+    });
+    titleRow.append(this.titleEl, this.closeBtn);
 
     this.copyBtn = btn('Copy Attributes', 'Copy attributes from the primary selected clip (Ctrl/Cmd+Shift+C)', () => {
       this.editor.copyAttributes();
@@ -935,7 +1141,7 @@ export class BulkInspector {
 
     const actions = el('div', 'h3ct-bulk-actions');
     actions.append(this.copyBtn, this.pasteBtn, this.duplicateBtn, this.renderBtn, this.clearBtn);
-    head.append(this.titleEl, actions);
+    head.append(titleRow, actions);
 
     this.noticeEl = el('p', 'h3ct-bulk-notice');
     this.noticeEl.setAttribute('role', 'status');
@@ -994,6 +1200,104 @@ export class BulkInspector {
     this.importedHint = el('p', 'h3ct-bulk-hint');
     this.importedHint.hidden = true;
     lengthSec.append(lengthRow, this.importedHint);
+
+    // 1b. Speed & reverse
+    const retimeSec = el('section', 'h3ct-bulk-section');
+    retimeSec.dataset.bulkRetimeSection = '1';
+    retimeSec.append(el('div', 'h3ct-bulk-section-title', 'Speed & reverse'));
+    const retimeRow = el('div', 'h3ct-bulk-row');
+    this.retimeSpeedSelect = el('select', 'h3ct-select');
+    this.retimeSpeedSelect.setAttribute('aria-label', 'Bulk clip speed preset');
+    this.retimeSpeedMixedOpt = opt(MIXED_SENTINEL, 'Mixed');
+    this.retimeSpeedSelect.append(this.retimeSpeedMixedOpt);
+    for (const preset of model.CLIP_SPEED_PRESETS) {
+      this.retimeSpeedSelect.append(opt(String(preset), `${preset}×`));
+    }
+    this.retimeSpeedSelect.append(opt('custom', 'Custom'));
+    this.retimeSpeedSelect.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      if (this.retimeSpeedSelect.value === MIXED_SENTINEL) return;
+      if (this.retimeSpeedSelect.value === 'custom') {
+        this.retimeSpeedInput.focus?.();
+        return;
+      }
+      this._applyRetime({ speed: Number(this.retimeSpeedSelect.value) });
+    });
+
+    this.retimeSpeedInput = el('input', 'h3ct-number');
+    this.retimeSpeedInput.type = 'number';
+    this.retimeSpeedInput.min = String(model.MIN_CLIP_SPEED);
+    this.retimeSpeedInput.max = String(model.MAX_CLIP_SPEED);
+    this.retimeSpeedInput.step = '0.05';
+    this.retimeSpeedInput.setAttribute('aria-label', 'Bulk clip speed multiplier');
+    this.retimeSpeedInput.title = 'Constant clip speed (0.25× to 4×) applied to eligible selected clips.';
+    const commitBulkCustomSpeed = () => {
+      if (this._isBlocked()) {
+        this._syncBulkRetimeSpeedInput();
+        return;
+      }
+      const currentKey = this._selectionKey();
+      const committedKey = this.retimeSpeedInput.dataset?.h3cCommittedSelectionIds;
+      if (committedKey !== undefined && committedKey !== currentKey) {
+        this._syncBulkRetimeSpeedInput();
+        return;
+      }
+      const val = parseCustomSpeedInput(this.retimeSpeedInput.value);
+      if (val === null) {
+        this._syncBulkRetimeSpeedInput();
+        return;
+      }
+      this._applyRetime({ speed: val });
+      this._syncBulkRetimeSpeedInput();
+    };
+    this.retimeSpeedInput.addEventListener('change', commitBulkCustomSpeed);
+    this.retimeSpeedInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        commitBulkCustomSpeed();
+      }
+    });
+    const retimeSpeedField = el('label', 'h3ct-bulk-field');
+    retimeSpeedField.append(el('span', 'h3ct-label', 'Speed'), this.retimeSpeedSelect, this.retimeSpeedInput);
+
+    this.retimeReverseInput = el('input');
+    this.retimeReverseInput.type = 'checkbox';
+    this.retimeReverseInput.setAttribute('aria-label', 'Bulk reverse clip playback');
+    this.retimeReverseInput.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      this._applyRetime({ reverse: this.retimeReverseInput.checked });
+    });
+    const retimeReverseField = el('label', 'h3ct-bulk-field');
+    retimeReverseField.title = CLIP_RETIME_COPY.bulkReverseTooltip;
+    retimeReverseField.append(this.retimeReverseInput, el('span', null, 'Reverse'));
+
+    this.retimePitchInput = el('input');
+    this.retimePitchInput.type = 'checkbox';
+    this.retimePitchInput.checked = true;
+    this.retimePitchInput.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      this._applyRetime({ audio_pitch_preserve: this.retimePitchInput.checked });
+    });
+    const retimePitchField = el('label', 'h3ct-bulk-field');
+    retimePitchField.title = CLIP_RETIME_COPY.preservePitchTooltip;
+    retimePitchField.append(this.retimePitchInput, el('span', null, 'Preserve pitch'));
+    bindLabeledControl({
+      label: retimePitchField,
+      control: this.retimePitchInput,
+      description: retimePitchField.title,
+    });
+
+    this.retimeResetBtn = btn('Reset retime', 'Reset speed and reverse to 1× normal on eligible selected clips', () => {
+      if (this._isBlocked()) return;
+      this._applyRetime({ reset: true });
+    });
+    this.retimeResetBtn.dataset.action = 'bulk-reset-retime';
+
+    retimeRow.append(retimeSpeedField, retimeReverseField, retimePitchField, this.retimeResetBtn);
+    this.retimeHint = el('p', 'h3ct-bulk-hint');
+    this.retimeHint.hidden = true;
+    retimeSec.append(retimeRow, this.retimeHint);
 
     // 2. Cut / Join mode
     const joinSec = el('section', 'h3ct-bulk-section');
@@ -1140,6 +1444,46 @@ export class BulkInspector {
     contRow.append(memoryField, flfField, enabledField);
     contSec.append(contRow);
 
+    // 4b. Color label
+    const colorSec = el('section', 'h3ct-bulk-section');
+    colorSec.dataset.bulkSection = 'color';
+    colorSec.append(el('div', 'h3ct-bulk-section-title', 'Color label'));
+    const colorRow = el('div', 'h3ct-bulk-row');
+    this.colorSwatchesEl = el('div', 'h3ct-bulk-color-swatches');
+    this.colorSwatchesEl.setAttribute('role', 'group');
+    this.colorSwatchesEl.setAttribute('aria-label', 'Bulk clip color label');
+    this.colorSwatches = [];
+    for (const preset of model.MARKER_COLORS) {
+      const swatch = el('button', 'h3ct-bulk-color-swatch');
+      swatch.type = 'button';
+      swatch.dataset.bulkColor = preset.color;
+      swatch.title = preset.name;
+      swatch.setAttribute('aria-label', preset.name);
+      swatch.setAttribute('aria-pressed', 'false');
+      if (typeof swatch.style?.setProperty === 'function') swatch.style.setProperty('--swatch-color', preset.color);
+      else swatch.style['--swatch-color'] = preset.color;
+      swatch.addEventListener('click', () => {
+        if (this._isBlocked()) return;
+        this.editor.applyBulkMutation((indices) => {
+          this.clearNotice();
+          return applyBulkColor(this.editor.state, indices, preset.color).changed;
+        });
+      });
+      this.colorSwatches.push(swatch);
+      this.colorSwatchesEl.append(swatch);
+    }
+    this.colorClearBtn = btn('Clear', 'Clear color label on all selected clips', () => {
+      if (this._isBlocked()) return;
+      this.editor.applyBulkMutation((indices) => {
+        this.clearNotice();
+        return applyBulkColor(this.editor.state, indices, '').changed;
+      });
+    });
+    this.colorClearBtn.dataset.action = 'bulk-clear-color';
+    this.colorStatusEl = el('span', 'h3ct-bulk-color-status', '');
+    colorRow.append(this.colorSwatchesEl, this.colorClearBtn, this.colorStatusEl);
+    colorSec.append(colorRow);
+
     // 5. Clip LoRAs
     this._loraAddPending = false;
     const loraSec = el('section', 'h3ct-bulk-section');
@@ -1176,6 +1520,11 @@ export class BulkInspector {
     });
     this.loraClearBtn.dataset.action = 'bulk-clear-loras';
     this.loraActionsRow.append(this.loraAddBtn, this.loraClearBtn);
+    this._loraCatalog = createContinuityWeightCatalog({
+      addButtonLabel: 'Add to selected clips',
+      onQuickAdd: (summary) => this._addSharedLora(summary.installedName || summary.filename),
+    });
+    this.loraCatalogEl = this._loraCatalog.root;
     this.loraHint = el('p', 'h3ct-bulk-hint');
     this.loraHint.hidden = true;
     this.loraRouterWrap = el('div', 'h3ct-lora-body');
@@ -1189,16 +1538,57 @@ export class BulkInspector {
       this.loraListEl,
       this.loraMissingEl,
       this.loraActionsRow,
+      this.loraCatalogEl,
       this.loraHint,
       this.loraRouterWrap,
     );
 
-    grid.append(lengthSec, joinSec, seedSec, contSec, loraSec);
+    // 7. Visual Look / Moodboards
+    const moodboardSec = el('section', 'h3ct-bulk-section');
+    moodboardSec.append(el('div', 'h3ct-bulk-section-title', 'Visual look / Moodboards'));
+    this.moodboardBar = new PromptPresetsBar(this.editor, { bulk: true });
+    moodboardSec.append(
+      this.moodboardBar.root,
+      el('p', 'h3ct-bulk-hint', 'Applies style, lighting, framing, camera, reference images, and clip LoRAs without overwriting subject state, actions, or dialogue.'),
+    );
+
+    grid.append(lengthSec, retimeSec, joinSec, seedSec, contSec, colorSec, loraSec, moodboardSec);
 
     this.excludedNote = el('p', 'h3ct-bulk-hint',
       'Prompt text, story beats, and First/Last frame uploads are edited per clip to prevent accidental overwrites.');
 
     this.root.append(head, this.noticeEl, grid, this.excludedNote);
+  }
+
+  destroy() {
+    this._loraCatalog?.destroy?.();
+  }
+
+  mountDrawer(hostEl, { open = false } = {}) {
+    if (!hostEl) return;
+    const isCompact = hostEl === this.compactHost;
+    if (this._hostEl && this._hostEl !== hostEl && this._hostEl !== this.compactHost) {
+      this._hostEl.hidden = true;
+    }
+    this._hostEl = hostEl;
+    if (this.root.parentNode !== hostEl) {
+      if (isCompact) {
+        if (typeof hostEl.prepend === 'function') hostEl.prepend(this.root);
+        else hostEl.insertBefore?.(this.root, hostEl.firstChild ?? null);
+      } else {
+        hostEl.append(this.root);
+      }
+    }
+    this.root.classList.toggle('is-drawer', !isCompact);
+    if (this.closeBtn) this.closeBtn.hidden = isCompact;
+    if (isCompact) {
+      const isBulk = Boolean(this.editor?.box?.()) && (this.editor?.selectedIds?.size ?? 0) > 1;
+      this.root.hidden = !isBulk;
+    } else {
+      const visible = Boolean(open);
+      hostEl.hidden = !visible;
+      this.root.hidden = !visible;
+    }
   }
 
   _isBlocked() {
@@ -1225,6 +1615,54 @@ export class BulkInspector {
     setText(this.noticeEl, this.noticeText);
   }
 
+  _applyRetime(patch) {
+    this.editor.applyBulkMutation((indices) => {
+      const res = applyBulkRetime(this.editor.state, indices, patch);
+      if (res.skippedFreeze > 0) {
+        this.setNotice(`Skipped ${res.skippedFreeze} freeze-frame clip${res.skippedFreeze === 1 ? '' : 's'} for speed & reverse.`, true);
+      } else {
+        this.clearNotice();
+      }
+      return res.changed;
+    });
+  }
+
+  _selectionKey(indices = null) {
+    const boxes = this.editor.state?.boxes ?? [];
+    const resolvedIndices = indices ?? selectedBoxIndices(this.editor.state, this.editor.selectedIds);
+    return JSON.stringify(resolvedIndices.map((idx) => boxes[idx]?.id ?? '').sort());
+  }
+
+  _syncBulkRetimeSpeedInput(summary = null, { preserveUncommitted = false, selectionKey = null } = {}) {
+    const indices = summary ? null : selectedBoxIndices(this.editor.state, this.editor.selectedIds);
+    const resolved = summary ?? summarizeBulkSelection(this.editor.state, indices);
+    const currentKey = selectionKey ?? this._selectionKey(indices);
+    const noRetimeEligible = resolved.retimeEligible.length === 0;
+    if (preserveUncommitted) {
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const sameSelection = this.retimeSpeedInput.dataset?.h3cCommittedSelectionIds === currentKey;
+      const uncommitted = this.retimeSpeedInput === activeEl
+        && sameSelection
+        && this.retimeSpeedInput.dataset?.h3cCommittedValue !== undefined
+        && this.retimeSpeedInput.value !== this.retimeSpeedInput.dataset.h3cCommittedValue;
+      if (uncommitted) return;
+    }
+    if (noRetimeEligible) {
+      this.retimeSpeedInput.value = '';
+      this.retimeSpeedInput.placeholder = 'Freeze';
+    } else if (resolved.speed.mixed) {
+      this.retimeSpeedInput.value = '';
+      this.retimeSpeedInput.placeholder = 'Mixed';
+    } else {
+      this.retimeSpeedInput.placeholder = '';
+      this.retimeSpeedInput.value = formatClipSpeedInputValue(resolved.speed.value);
+    }
+    markCommittedNumberInput(this.retimeSpeedInput);
+    if (this.retimeSpeedInput.dataset) {
+      this.retimeSpeedInput.dataset.h3cCommittedSelectionIds = currentKey;
+    }
+  }
+
   _applyLoras(nextList) {
     this.editor.applyBulkMutation((indices) => {
       const res = applyBulkLoras(this.editor.state, indices, nextList);
@@ -1237,7 +1675,28 @@ export class BulkInspector {
     });
   }
 
-  async _addSharedLora() {
+  _appendLoraToSelected(name) {
+    this.editor.applyBulkMutation((indices) => {
+      const res = applyBulkAppendLora(this.editor.state, indices, name);
+      const msgs = [];
+      if (res.addedCount === 0 && res.alreadyPresentCount > 0) {
+        msgs.push(`${name} is already on all eligible selected clips.`);
+      } else if (res.alreadyPresentCount > 0) {
+        msgs.push(`Added ${name} to ${res.addedCount} clip${res.addedCount === 1 ? '' : 's'}; ${res.alreadyPresentCount} already had it.`);
+      }
+      if (res.skippedIneligible > 0) {
+        msgs.push(`Skipped ${res.skippedIneligible} imported/freeze clip${res.skippedIneligible === 1 ? '' : 's'} for LoRA edit.`);
+      }
+      if (msgs.length) {
+        this.setNotice(msgs.join(' '), res.skippedIneligible > 0);
+      } else {
+        this.clearNotice();
+      }
+      return res.changed;
+    });
+  }
+
+  async _addSharedLora(preferredName = null) {
     if (this._isBlocked() || this._loraAddPending) return;
     const initialIds = new Set(this.editor.selectedIds ?? []);
     if (initialIds.size <= 1) return;
@@ -1275,13 +1734,23 @@ export class BulkInspector {
       this.render();
       return;
     }
-    const base = summary.lora_overrides.mixed ? [] : structuredClone(summary.lora_overrides.value);
     if (this.editor.loraChoices === null && this.editor.loraError) {
       this.setNotice(this.editor.loraError, true);
       this.render();
       return;
     }
     const choices = this.editor.loraChoices ?? [];
+    if (preferredName) {
+      const picked = findMatchingLoraChoice(choices, preferredName);
+      if (!picked) {
+        this.setNotice(`LoRA not found in models/loras: ${preferredName}.`, true);
+        this.render();
+        return;
+      }
+      this._appendLoraToSelected(picked);
+      return;
+    }
+    const base = summary.lora_overrides.mixed ? [] : structuredClone(summary.lora_overrides.value);
     const picked = pickNextLoraName(choices, base);
     if (!picked) {
       this.setNotice(
@@ -1449,6 +1918,50 @@ export class BulkInspector {
       this.importedHint.hidden = true;
     }
 
+    // Speed & reverse
+    const noRetimeEligible = summary.retimeEligible.length === 0;
+    const retimeDisabled = blocked || noRetimeEligible;
+    this.retimeSpeedSelect.disabled = retimeDisabled;
+    if (noRetimeEligible) {
+      this.retimeSpeedMixedOpt.hidden = true;
+      this.retimeSpeedMixedOpt.disabled = true;
+      this.retimeSpeedSelect.value = '1';
+    } else if (summary.speed.mixed) {
+      this.retimeSpeedMixedOpt.hidden = false;
+      this.retimeSpeedMixedOpt.disabled = false;
+      this.retimeSpeedSelect.value = MIXED_SENTINEL;
+    } else {
+      this.retimeSpeedMixedOpt.hidden = true;
+      this.retimeSpeedMixedOpt.disabled = true;
+      const matchedPreset = model.CLIP_SPEED_PRESETS.find((p) => Math.abs(p - summary.speed.value) < 1e-6);
+      this.retimeSpeedSelect.value = matchedPreset !== undefined ? String(matchedPreset) : 'custom';
+    }
+    this.retimeSpeedInput.disabled = retimeDisabled;
+    this._syncBulkRetimeSpeedInput(summary, {
+      preserveUncommitted: true,
+      selectionKey: this._selectionKey(indices),
+    });
+    this.retimeReverseInput.disabled = retimeDisabled;
+    this.retimeReverseInput.indeterminate = !noRetimeEligible && summary.reverse.mixed;
+    this.retimeReverseInput.checked = !noRetimeEligible && !summary.reverse.mixed && Boolean(summary.reverse.value);
+    const hasNonDefaultSpeed = !noRetimeEligible && (summary.speed.mixed || summary.speed.value !== model.DEFAULT_CLIP_SPEED);
+    this.retimePitchInput.disabled = retimeDisabled || !hasNonDefaultSpeed;
+    this.retimePitchInput.indeterminate = !noRetimeEligible && hasNonDefaultSpeed && summary.audio_pitch_preserve.mixed;
+    this.retimePitchInput.checked = !noRetimeEligible && (!hasNonDefaultSpeed || (!summary.audio_pitch_preserve.mixed && Boolean(summary.audio_pitch_preserve.value)));
+    const anyRetimed = summary.retimeEligible.some((idx) => model.isClipRetimed(editor.state.boxes[idx]));
+    this.retimeResetBtn.disabled = retimeDisabled || !anyRetimed;
+    if (summary.retimeFreezeCount > 0) {
+      this.retimeHint.hidden = false;
+      setText(
+        this.retimeHint,
+        noRetimeEligible
+          ? 'All selected clips are freeze-frame clips; speed & reverse is unavailable.'
+          : `${summary.retimeFreezeCount} freeze-frame clip${summary.retimeFreezeCount === 1 ? '' : 's'} will be skipped for speed & reverse.`,
+      );
+    } else {
+      this.retimeHint.hidden = true;
+    }
+
     // Cut / Join
     const noJoinEligible = summary.joinEligible.length === 0;
     const showTransition = Boolean(editor.state.bible || (!summary.joinKind.mixed && summary.joinKind.value === 'transition'));
@@ -1504,6 +2017,28 @@ export class BulkInspector {
     this.enabledInput.indeterminate = summary.disabled.mixed;
     this.enabledInput.checked = !summary.disabled.mixed && !summary.disabled.value;
 
+    // Color label
+    const colorMixed = summary.color.mixed;
+    const commonColor = colorMixed ? '' : (summary.color.value || '');
+    const anyHasColor = colorMixed || Boolean(commonColor);
+    for (const swatch of this.colorSwatches ?? []) {
+      const active = !colorMixed && Boolean(commonColor) && swatch.dataset.bulkColor?.toUpperCase() === commonColor;
+      swatch.setAttribute('aria-pressed', String(active));
+      swatch.disabled = blocked;
+    }
+    if (this.colorClearBtn) {
+      this.colorClearBtn.disabled = blocked || !anyHasColor;
+    }
+    if (this.colorStatusEl) {
+      this.colorStatusEl.classList.toggle('is-mixed', colorMixed);
+      setText(
+        this.colorStatusEl,
+        colorMixed
+          ? 'Mixed colors'
+          : (commonColor ? model.clipColorName(commonColor) : 'None'),
+      );
+    }
+
     // Clip LoRAs
     const noLoraEligible = summary.loraEligible.length === 0;
     const commonLoras = summary.lora_overrides.mixed ? [] : summary.lora_overrides.value;
@@ -1524,6 +2059,13 @@ export class BulkInspector {
       this.loraAddBtn.removeAttribute('aria-busy');
       this.loraReplaceBtn.removeAttribute('aria-busy');
     }
+    const choices = editor.loraChoices ?? [];
+    const weights = typeof editor.continuityWeights === 'function'
+      ? editor.continuityWeights()
+      : (typeof editor.host?.continuityWeights === 'function' ? editor.host.continuityWeights() : null);
+    const choicesLoaded = Array.isArray(editor.loraChoices) && !editor.loraLoading;
+    const normalizedChoices = buildLoraChoiceSet(choices);
+
     let hasAnyLoras = false;
     if (summary.lora_overrides.mixed) {
       hasAnyLoras = true;
@@ -1539,12 +2081,6 @@ export class BulkInspector {
       this.loraActionsRow.hidden = false;
       const common = commonLoras;
       hasAnyLoras = common.length > 0;
-      const choices = editor.loraChoices ?? [];
-      const weights = typeof editor.continuityWeights === 'function'
-        ? editor.continuityWeights()
-        : (typeof editor.host?.continuityWeights === 'function' ? editor.host.continuityWeights() : null);
-      const choicesLoaded = Array.isArray(editor.loraChoices) && !editor.loraLoading;
-      const normalizedChoices = buildLoraChoiceSet(choices);
       const missingNames = [];
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       const rows = [];
@@ -1600,6 +2136,12 @@ export class BulkInspector {
       this.loraAddBtn.disabled = blocked || noLoraEligible || loraBusy;
       this.loraClearBtn.disabled = blocked || noLoraEligible || common.length === 0;
     }
+    this._loraCatalog.update({
+      weights,
+      installedLoras: normalizedChoices,
+      choicesLoaded,
+      disabled: blocked || noLoraEligible || loraBusy,
+    });
     if (summary.loraIneligibleCount > 0) {
       this.loraHint.hidden = false;
       setText(this.loraHint, `${summary.loraIneligibleCount} imported/freeze clip${summary.loraIneligibleCount === 1 ? '' : 's'} will be skipped for LoRA edits.`);
@@ -1621,5 +2163,10 @@ export class BulkInspector {
       this.loraRouterWrap.hidden = true;
       syncChildren(this.loraRouterWrap, []);
     }
+    this.moodboardBar?.render?.();
+  }
+
+  destroy() {
+    this.moodboardBar?.destroy?.();
   }
 }

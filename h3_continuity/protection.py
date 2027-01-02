@@ -1677,13 +1677,17 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                         mean_ramp = end_fade
             elif end_stats is not None and end_feather > 0:
                 end_mean = end_stats[phase][0]
-                eff_end_feather = min(int(end_feather), max(1, t - 1))
-                if t <= 1:
-                    alpha_end = torch.full_like(idx_t, 0.5)
+                if same_shot:
+                    eff_end_feather = min(int(end_feather), max(1, t - 1))
+                    if t <= 1:
+                        alpha_end = torch.full_like(idx_t, 0.5)
+                    else:
+                        frac_end = (dist_end / float(eff_end_feather)).clamp(0.0, 1.0)
+                        alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                    target_mean = end_mean + alpha_end * (anc_mean - end_mean)
                 else:
-                    frac_end = (dist_end / float(eff_end_feather)).clamp(0.0, 1.0)
-                    alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
-                target_mean = end_mean + alpha_end * (anc_mean - end_mean)
+                    # Post-cut suffix-pinned run: anchor mean strictly to pinned ending; root owns std/HF only.
+                    target_mean = end_mean
                 mean_ramp = open_ramp
             elif base_mean is not None:
                 target_mean = base_mean
@@ -1767,22 +1771,27 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                         photo_ramp = torch.ones_like(idx_t)
                     else:
                         photo_ramp = end_fade
-            elif end_mid is not None and root_mid is not None and end_feather > 0:
-                if t <= 1:
-                    alpha_end = torch.full((idx_t.numel(),), 0.5, device=z.device, dtype=torch.float32)
+            elif end_mid is not None and end_feather > 0:
+                if same_shot and root_mid is not None:
+                    if t <= 1:
+                        alpha_end = torch.full((idx_t.numel(),), 0.5, device=z.device, dtype=torch.float32)
+                    else:
+                        eff_end_feather = min(int(end_feather), max(1, t - 1))
+                        frac_end = (dist_end.flatten() / float(eff_end_feather)).clamp(0.0, 1.0)
+                        alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                    root_m = root_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
+                    end_m = end_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
+                    t_mid = end_m + alpha_end.unsqueeze(-1) * (root_m - end_m)
+                    if root_y15 is not None and end_y15 is not None:
+                        r_y0 = root_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
+                        e_y0 = end_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
+                        t_y15 = e_y0 + alpha_end * (r_y0 - e_y0)
+                    else:
+                        t_y15 = end_y15 if end_y15 is not None else root_y15
                 else:
-                    eff_end_feather = min(int(end_feather), max(1, t - 1))
-                    frac_end = (dist_end.flatten() / float(eff_end_feather)).clamp(0.0, 1.0)
-                    alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
-                root_m = root_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
-                end_m = end_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
-                t_mid = end_m + alpha_end.unsqueeze(-1) * (root_m - end_m)
-                if root_y15 is not None and end_y15 is not None:
-                    r_y0 = root_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
-                    e_y0 = end_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
-                    t_y15 = e_y0 + alpha_end * (r_y0 - e_y0)
-                else:
-                    t_y15 = end_y15 if end_y15 is not None else root_y15
+                    # Post-cut suffix-pinned run (or absent root photometric stats): anchor strictly to pinned ending.
+                    t_mid = end_mid
+                    t_y15 = end_y15
                 photo_ramp = open_ramp
             elif base_cur is not None and cur_active is not None:
                 if spatial_photo_targets is not None and phase in spatial_photo_targets:

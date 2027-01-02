@@ -409,7 +409,7 @@ test('BridgePanel & SeamInspectorModal end-to-end: 4 modes, pointer wipe, bridge
 
     // Header displays all 4 live metrics + flags suspicious localized pop-in!
     const metricsText = modal.metricsEl.textContent;
-    assert.match(metricsText, /Mean ΔLuma/);
+    assert.match(metricsText, /Mean Brightness Shift/);
     assert.match(metricsText, /RGB Color Shift/);
     assert.match(metricsText, /Corner Vignette Δ/);
     assert.match(metricsText, /Pop risk/);
