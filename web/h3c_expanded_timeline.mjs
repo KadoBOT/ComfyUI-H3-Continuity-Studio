@@ -77,7 +77,7 @@ import {
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=57b975e5d45e';
 import { placeClip } from './h3c_track_editor.mjs?v=22a26f383eaa';
-import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=eb490f946c55';
+import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=3b3385518055';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
