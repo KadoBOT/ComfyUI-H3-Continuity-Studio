@@ -3336,6 +3336,346 @@ class LearnedContinuityTests(unittest.TestCase):
             self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
             self.assertEqual(hooked._sidecar._dev_cache, {})
 
+    def test_apply_seam_continuity_lora_replaces_wrappers_and_clears_on_zero_or_native(self) -> None:
+        import copy
+        import types
+
+        fake_comfy = types.ModuleType("comfy")
+        fake_comfy.__path__ = []  # type: ignore[attr-defined]
+        fake_pe = types.ModuleType("comfy.patcher_extension")
+
+        class _WrappersMP:
+            DIFFUSION_MODEL = "diffusion_model"
+            OUTER_SAMPLE = "outer_sample"
+
+        def _add_wrapper_with_key(w_type: str, key: str, wrapper: Any, options: dict[str, Any], is_model_options: bool = False) -> None:
+            target = options.setdefault("transformer_options", {}) if is_model_options else options
+            wrappers = target.setdefault("wrappers", {}).setdefault(w_type, {})
+            wrappers.setdefault(key, []).append(wrapper)
+
+        fake_pe.WrappersMP = _WrappersMP  # type: ignore[attr-defined]
+        fake_pe.add_wrapper_with_key = _add_wrapper_with_key  # type: ignore[attr-defined]
+        fake_comfy.patcher_extension = fake_pe  # type: ignore[attr-defined]
+
+        native_calls: list[float] = []
+        fake_sd = types.ModuleType("comfy.sd")
+
+        def _fake_load_lora_for_models(model: Any, clip: Any, lora_sd: Any, strength_model: float, strength_clip: float) -> tuple[Any, Any]:
+            native_calls.append(float(strength_model))
+            return model.clone(), clip
+
+        fake_sd.load_lora_for_models = _fake_load_lora_for_models  # type: ignore[attr-defined]
+        fake_comfy.sd = fake_sd  # type: ignore[attr-defined]
+
+        class _StubModelPatcher:
+            def __init__(self, diffusion_model: nn.Module, model_options: dict[str, Any] | None = None):
+                self.model = SimpleNamespace(diffusion_model=diffusion_model)
+                self.model_options: dict[str, Any] = copy.deepcopy(model_options) if model_options is not None else {}
+
+            def clone(self) -> "_StubModelPatcher":
+                return _StubModelPatcher(self.model.diffusion_model, self.model_options)
+
+            def add_patches(self, *_args: Any, **_kwargs: Any) -> list[Any]:
+                return []
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(
+                sys.modules,
+                {"comfy": fake_comfy, "comfy.patcher_extension": fake_pe, "comfy.sd": fake_sd},
+            ),
+        ):
+            dm, lora_path = self._make_mock_16proj_model_and_lora(Path(tmp), seed=512)
+            t_tok, frame_rows = 8, 4
+            seq_len = 2 + t_tok * frame_rows
+            torch.manual_seed(513)
+            x = torch.randn(seq_len, 32, dtype=torch.float32)
+            t_step = torch.tensor([250.0])
+            ctx = torch.randn(1, 2, 32)
+            dmask = torch.ones(1, 1, t_tok, 2, 2, dtype=torch.float32)
+            dmask[:, :, :2] = 0.0
+
+            def _dm_executor(x_in, t_in, c_in, t_opts, minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kw):
+                return dm(x_in, t_in, c_in, transformer_options=t_opts, t_tok=t_tok, frame_rows=frame_rows)
+
+            def _run_chained(model_patcher: _StubModelPatcher) -> torch.Tensor:
+                w_map = model_patcher.model_options.get("transformer_options", {}).get("wrappers", {})
+                dm_list = list(w_map.get(_WrappersMP.DIFFUSION_MODEL, {}).get("h3c_seam_continuity_lora_v1", []))
+                fn = _dm_executor
+                for w in reversed(dm_list):
+                    prev = fn
+                    fn = lambda x_i, t_i, c_i, to_i, _w=w, _p=prev, **kw: _w(_p, x_i, t_i, c_i, to_i, **kw)
+                return fn(x, t_step, ctx, {}, denoise_mask=dmask)
+
+            patcher = _StubModelPatcher(dm)
+            patched_first = lc.apply_seam_continuity_lora(
+                patcher, strength=0.5, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            patched_second = lc.apply_seam_continuity_lora(
+                patched_first, strength=1.25, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            patched_fresh = lc.apply_seam_continuity_lora(
+                patcher, strength=1.25, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+
+            # Repeated sidecar application replaces wrappers rather than stacking
+            w2 = patched_second.model_options["transformer_options"]["wrappers"]
+            self.assertEqual(len(w2[_WrappersMP.DIFFUSION_MODEL]["h3c_seam_continuity_lora_v1"]), 1)
+            self.assertEqual(len(w2[_WrappersMP.OUTER_SAMPLE]["h3c_seam_continuity_lora_v1"]), 1)
+            # Parent models remain untouched
+            self.assertEqual(patcher.model_options, {})
+            w1 = patched_first.model_options["transformer_options"]["wrappers"]
+            self.assertEqual(len(w1[_WrappersMP.DIFFUSION_MODEL]["h3c_seam_continuity_lora_v1"]), 1)
+            self.assertIsNot(
+                w1[_WrappersMP.DIFFUSION_MODEL]["h3c_seam_continuity_lora_v1"][0],
+                w2[_WrappersMP.DIFFUSION_MODEL]["h3c_seam_continuity_lora_v1"][0],
+            )
+            with torch.no_grad():
+                out_second = _run_chained(patched_second)
+                out_fresh = _run_chained(patched_fresh)
+            self.assertTrue(torch.equal(out_second, out_fresh))
+
+            # Zero-strength override clears inherited wrappers and stats without mutating parent
+            cleared = lc.apply_seam_continuity_lora(
+                patched_second, strength=0.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            w_cleared = cleared.model_options["transformer_options"]["wrappers"]
+            self.assertNotIn("h3c_seam_continuity_lora_v1", w_cleared[_WrappersMP.DIFFUSION_MODEL])
+            self.assertNotIn("h3c_seam_continuity_lora_v1", w_cleared[_WrappersMP.OUTER_SAMPLE])
+            self.assertNotIn("h3c_seam_lora_stats", cleared.model_options)
+            self.assertIn("h3c_seam_continuity_lora_v1", w2[_WrappersMP.DIFFUSION_MODEL])
+
+            # Zero-strength on model_options without transformer_options/wrappers is a safe no-op
+            cleared_empty = lc.apply_seam_continuity_lora(patcher, strength=0.0, path=lora_path, seam_scoped=True)
+            self.assertEqual(cleared_empty.model_options, {})
+            self.assertEqual(patcher.model_options, {})
+
+            # Native LoRA path clears inherited sidecar wrappers and stats
+            native = lc.apply_seam_continuity_lora(
+                patched_second, strength=0.75, path=lora_path, seam_scoped=False
+            )
+            self.assertEqual(native_calls, [0.75])
+            w_native = native.model_options["transformer_options"]["wrappers"]
+            self.assertNotIn("h3c_seam_continuity_lora_v1", w_native[_WrappersMP.DIFFUSION_MODEL])
+            self.assertNotIn("h3c_seam_continuity_lora_v1", w_native[_WrappersMP.OUTER_SAMPLE])
+            self.assertNotIn("h3c_seam_lora_stats", native.model_options)
+
+            # Raw nn.Module / _HookedDiffusionModule unwraps instead of stacking and unwraps on zero-strength
+            hooked_1 = lc.apply_seam_continuity_lora(
+                dm, strength=0.5, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            self.assertIsInstance(hooked_1, lc._HookedDiffusionModule)
+            self.assertIs(hooked_1.inner, dm)
+
+            hooked_2 = lc.apply_seam_continuity_lora(
+                hooked_1, strength=1.25, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            hooked_fresh = lc.apply_seam_continuity_lora(
+                dm, strength=1.25, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            self.assertIsInstance(hooked_2, lc._HookedDiffusionModule)
+            self.assertIs(hooked_2.inner, dm)
+            with torch.no_grad():
+                h_out_2 = hooked_2(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows
+                )
+                h_out_fresh = hooked_fresh(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows
+                )
+            self.assertTrue(torch.equal(h_out_2, h_out_fresh))
+
+            unwrapped = lc.apply_seam_continuity_lora(
+                hooked_2, strength=0.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            self.assertIs(unwrapped, dm)
+
+    def test_apply_seam_continuity_lora_nested_outer_sample_depth_and_direct_dm_cleanup(self) -> None:
+        import copy
+        import types
+
+        fake_comfy = types.ModuleType("comfy")
+        fake_comfy.__path__ = []  # type: ignore[attr-defined]
+        fake_pe = types.ModuleType("comfy.patcher_extension")
+
+        class _WrappersMP:
+            DIFFUSION_MODEL = "diffusion_model"
+            OUTER_SAMPLE = "outer_sample"
+
+        def _add_wrapper_with_key(w_type: str, key: str, wrapper: Any, options: dict[str, Any], is_model_options: bool = False) -> None:
+            target = options.setdefault("transformer_options", {}) if is_model_options else options
+            wrappers = target.setdefault("wrappers", {}).setdefault(w_type, {})
+            wrappers.setdefault(key, []).append(wrapper)
+
+        fake_pe.WrappersMP = _WrappersMP  # type: ignore[attr-defined]
+        fake_pe.add_wrapper_with_key = _add_wrapper_with_key  # type: ignore[attr-defined]
+        fake_comfy.patcher_extension = fake_pe  # type: ignore[attr-defined]
+
+        class _StubModelPatcher:
+            def __init__(self, diffusion_model: nn.Module, model_options: dict[str, Any] | None = None):
+                self.model = SimpleNamespace(diffusion_model=diffusion_model)
+                self.model_options: dict[str, Any] = copy.deepcopy(model_options) if model_options is not None else {}
+
+            def clone(self) -> "_StubModelPatcher":
+                return _StubModelPatcher(self.model.diffusion_model, self.model_options)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.patcher_extension": fake_pe}),
+        ):
+            dm, lora_path = self._make_mock_16proj_model_and_lora(Path(tmp), seed=520)
+            t_tok, frame_rows = 8, 4
+            seq_len = 2 + t_tok * frame_rows
+            torch.manual_seed(521)
+            x = torch.randn(seq_len, 32, dtype=torch.float32)
+            t_step = torch.tensor([250.0])
+            ctx = torch.randn(1, 2, 32)
+            dmask = torch.ones(1, 1, t_tok, 2, 2, dtype=torch.float32)
+            dmask[:, :, :2] = 0.0
+
+            patched = lc.apply_seam_continuity_lora(
+                _StubModelPatcher(dm), strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            wrappers = patched.model_options["transformer_options"]["wrappers"]
+            dm_wrapper = wrappers[_WrappersMP.DIFFUSION_MODEL]["h3c_seam_continuity_lora_v1"][0]
+            outer_wrapper = wrappers[_WrappersMP.OUTER_SAMPLE]["h3c_seam_continuity_lora_v1"][0]
+
+            runner = next(
+                r for r in list(lc._SIDECAR_RUNNERS)
+                if any(t[0] is dm.blocks[lc.SEAM_LORA_BLOCKS[0]].attn.qkv_proj for t in r._targets)
+            )
+            tracked_ids = {id(t[2]) for t in runner._targets} | {id(t[3]) for t in runner._targets}
+            orig_to = torch.Tensor.to
+            transfer_count = 0
+
+            def _counting_to(tensor_self: torch.Tensor, *args: Any, **kwargs: Any):
+                nonlocal transfer_count
+                if id(tensor_self) in tracked_ids:
+                    transfer_count += 1
+                return orig_to(tensor_self, *args, **kwargs)
+
+            def _dm_executor(x_in, t_in, c_in, t_opts, minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kw):
+                return dm(x_in, t_in, c_in, transformer_options=t_opts, t_tok=t_tok, frame_rows=frame_rows)
+
+            with torch.no_grad(), mock.patch.object(torch.Tensor, "to", _counting_to):
+                # 1. Nested OUTER_SAMPLE retains _dev_cache across inner exit and clears only on outermost exit
+                def _outer_nested() -> torch.Tensor:
+                    out1 = dm_wrapper(_dm_executor, x, t_step, ctx, {}, denoise_mask=dmask)
+                    self.assertIn("cpu", runner._dev_cache)
+                    self.assertEqual(transfer_count, 32)
+
+                    def _inner() -> torch.Tensor:
+                        out_in = dm_wrapper(_dm_executor, x, t_step, ctx, {}, denoise_mask=dmask)
+                        self.assertIn("cpu", runner._dev_cache)
+                        self.assertEqual(transfer_count, 32)
+                        return out_in
+
+                    out2 = outer_wrapper(_inner)
+                    self.assertTrue(torch.equal(out2, out1))
+                    # Inner exit must NOT clear cache while outer sample is still active
+                    self.assertIn("cpu", runner._dev_cache)
+
+                    out3 = dm_wrapper(_dm_executor, x, t_step, ctx, {}, denoise_mask=dmask)
+                    self.assertTrue(torch.equal(out3, out1))
+                    self.assertEqual(transfer_count, 32)
+                    return out3
+
+                ref_out = outer_wrapper(_outer_nested)
+                self.assertEqual(runner._dev_cache, {})
+
+                # 2. Direct DIFFUSION_MODEL call outside OUTER_SAMPLE clears _dev_cache on normal return
+                direct_out = dm_wrapper(_dm_executor, x, t_step, ctx, {}, denoise_mask=dmask)
+                self.assertTrue(torch.equal(direct_out, ref_out))
+                self.assertEqual(runner._dev_cache, {})
+
+                # 3. Direct DIFFUSION_MODEL call outside OUTER_SAMPLE clears _dev_cache on exception
+                def _failing_dm_executor(*_args: Any, **_kwargs: Any) -> Any:
+                    raise RuntimeError("direct dm failure")
+
+                with self.assertRaisesRegex(RuntimeError, "direct dm failure"):
+                    dm_wrapper(_failing_dm_executor, x, t_step, ctx, {}, denoise_mask=dmask)
+                self.assertEqual(runner._dev_cache, {})
+
+    def test_install_comfy_unload_hook_wraps_free_memory_idempotently(self) -> None:
+        import types
+
+        lc.clear_weight_caches()
+        self.addCleanup(lc.clear_weight_caches)
+
+        projector, _ = lc.load_vae_roundtrip_calibrator()
+        z_meta = torch.empty(1, 24, 10, 4, 4, device="meta")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dm, lora_path = self._make_mock_16proj_model_and_lora(Path(tmp), seed=530)
+            t_tok, frame_rows = 8, 4
+            seq_len = 2 + t_tok * frame_rows
+            x = torch.randn(seq_len, 32, dtype=torch.float32)
+            t_step = torch.tensor([250.0])
+            ctx = torch.randn(1, 2, 32)
+            dmask = torch.ones(1, 1, t_tok, 2, 2, dtype=torch.float32)
+            dmask[:, :, :2] = 0.0
+            hooked = lc.apply_seam_continuity_lora(
+                dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+
+            free_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+            def _fake_unload() -> str:
+                return "unloaded"
+
+            def _fake_free_memory(*args: Any, **kwargs: Any) -> str:
+                free_calls.append((args, kwargs))
+                return "freed"
+
+            fake_mm = types.SimpleNamespace(
+                unload_all_models=_fake_unload,
+                free_memory=_fake_free_memory,
+            )
+            self.assertTrue(lc.install_comfy_unload_hook(fake_mm))
+            wrapped_unload = fake_mm.unload_all_models
+            wrapped_free = fake_mm.free_memory
+            # Idempotent re-installation
+            self.assertTrue(lc.install_comfy_unload_hook(fake_mm))
+            self.assertIs(fake_mm.unload_all_models, wrapped_unload)
+            self.assertIs(fake_mm.free_memory, wrapped_free)
+
+            # free_memory forwards args/return value and evicts both _DEVICE_REPLICAS and sidecar _dev_cache
+            _ = projector.project_rgb(z_meta)
+            with torch.no_grad():
+                _ = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+            self.assertIn(projector, lc._DEVICE_REPLICAS)
+            self.assertIn("cpu", hooked._sidecar._dev_cache)
+
+            res = fake_mm.free_memory(1024, "cpu", keep_loaded=[])
+            self.assertEqual(res, "freed")
+            self.assertEqual(free_calls, [((1024, "cpu"), {"keep_loaded": []})])
+            self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
+            self.assertEqual(hooked._sidecar._dev_cache, {})
+            self.assertIsNotNone(lc._CACHED_CALIBRATOR_PAIR)
+
+            # Raising free_memory still evicts caches in finally
+            def _failing_free(*_args: Any, **_kwargs: Any) -> None:
+                raise RuntimeError("free_memory boom")
+
+            fake_mm_fail = types.SimpleNamespace(
+                unload_all_models=_fake_unload,
+                free_memory=_failing_free,
+            )
+            self.assertTrue(lc.install_comfy_unload_hook(fake_mm_fail))
+            _ = projector.project_rgb(z_meta)
+            with torch.no_grad():
+                _ = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+            self.assertIn(projector, lc._DEVICE_REPLICAS)
+            self.assertIn("cpu", hooked._sidecar._dev_cache)
+            with self.assertRaisesRegex(RuntimeError, "free_memory boom"):
+                fake_mm_fail.free_memory(512, "cpu")
+            self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
+            self.assertEqual(hooked._sidecar._dev_cache, {})
+
+            # Minimal double without free_memory still returns True
+            minimal_mm = types.SimpleNamespace(unload_all_models=_fake_unload)
+            self.assertTrue(lc.install_comfy_unload_hook(minimal_mm))
+            self.assertFalse(hasattr(minimal_mm, "free_memory"))
+
 
 if __name__ == "__main__":
     unittest.main()
