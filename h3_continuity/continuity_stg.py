@@ -120,7 +120,7 @@ def get_stg_state(model) -> _StgRuntimeState | None:
     return state if isinstance(state, _StgRuntimeState) else None
 
 
-def parse_stg_blocks(text: str) -> tuple[int, ...]:
+def parse_stg_blocks(text: str, *, who: str = WHO) -> tuple[int, ...]:
     """Parse comma/semicolon-separated DiT block indices and inclusive ranges (e.g. ``'28'``, ``'27-29, 32'``)."""
     blocks: set[int] = set()
     for part in str(text if text is not None else "").replace(";", ",").split(","):
@@ -129,7 +129,7 @@ def parse_stg_blocks(text: str) -> tuple[int, ...]:
             continue
         if len(ends) > 2 or not all(end.isdigit() for end in ends):
             raise ValueError(
-                f"{WHO}: cannot read stg_blocks {part.strip()!r}; use block numbers or ranges such as '28' or '28, 32'."
+                f"{who}: cannot read stg_blocks {part.strip()!r}; use block numbers or ranges such as '28' or '28, 32'."
             )
         lo, hi = min(map(int, ends)), max(map(int, ends))
         blocks.update(range(lo, hi + 1))
