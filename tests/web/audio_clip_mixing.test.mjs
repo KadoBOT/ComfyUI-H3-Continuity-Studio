@@ -2660,3 +2660,121 @@ test('AudioLanes Shift-drag (mode === source) rebases, prunes, and deletes volum
   assert.equal(Object.hasOwn(clip, 'volume_keyframes'), false, 'deletes volume_keyframes when Shift-drag prunes all keyframes');
 });
 
+test('ExpandedTimeline Shift-drag (mode === source) rebases, prunes, and deletes volume_keyframes via setAudioClipSourceStart', () => {
+  globalThis.window ??= globalThis;
+  const winListeners = new Map();
+  const prevWinAdd = globalThis.window.addEventListener;
+  const prevWinRemove = globalThis.window.removeEventListener;
+  const prevWinDispatch = globalThis.window.dispatchEvent;
+  globalThis.window.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  globalThis.window.removeEventListener = (type, fn) => {
+    winListeners.get(type)?.delete(fn);
+  };
+  globalThis.window.dispatchEvent = (evt) => {
+    for (const fn of [...(winListeners.get(evt.type) ?? [])]) fn(evt);
+    return true;
+  };
+  const state = model.parseState(JSON.stringify({
+    boxes: [{id: 'b1', frames: 192, exact: true}], // 8.0s
+    audio_clips: [
+      {
+        slot: 'audio4',
+        title: 'Expanded Slip',
+        file: {type: 'input', filename: 'slip.wav'},
+        start: 0.0,
+        source_start: 1.0,
+        duration: 6.0,
+        source_duration: 20.0,
+        in_full_video: true,
+        volume_keyframes: [
+          {t_sec: 0.5, gain_db: -6},
+          {t_sec: 3.0, gain_db: -18},
+          {t_sec: 5.5, gain_db: -12},
+        ],
+      },
+    ],
+  }));
+  let commits = 0;
+  const ed = {
+    state,
+    playheadFrame: 0,
+    readOnly: [],
+    selected: 0,
+    status: {ok: true, boxes: []},
+    host: {
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl,
+      context: () => 39,
+      undoStep: () => {},
+      settings: () => ({width: 960, height: 540}),
+    },
+    commit() { commits += 1; exp.render(); },
+    promptDraftsReady: () => true,
+  };
+  const exp = new ExpandedTimeline(ed, {onClose: () => {}});
+  try {
+    exp.active = true;
+    exp.render();
+    const clip = state.audio_clips[0];
+
+    const shiftDragFrames = (deltaFrames) => {
+      const bar = all(exp.audioTrack).find((n) => n.classList?.contains('h3cet-audio-clip') && n.dataset?.audioSlot === 'audio4');
+      assert.ok(bar, 'expanded audio clip bar rendered');
+      const pxPerFrame = Math.max(0.2, exp._layout.contentW / Math.max(1, exp._spans.totalFrames || 1));
+      const deltaPx = Math.round(deltaFrames * pxPerFrame);
+      bar.dispatchEvent({
+        type: 'pointerdown',
+        button: 0,
+        pointerId: 41,
+        pointerType: 'mouse',
+        shiftKey: true,
+        clientX: 10,
+        clientY: 10,
+        target: bar,
+        currentTarget: bar,
+        stopPropagation() {},
+        preventDefault() {},
+      });
+      globalThis.window.dispatchEvent({
+        type: 'pointermove',
+        pointerId: 41,
+        clientX: 10 + deltaPx,
+        clientY: 10,
+        preventDefault() {},
+      });
+      globalThis.window.dispatchEvent({
+        type: 'pointerup',
+        pointerId: 41,
+        clientX: 10 + deltaPx,
+        clientY: 10,
+        preventDefault() {},
+      });
+    };
+
+    // Shift-drag +48 frames (+2.0s -> source_start 1.0 -> 3.0, delta = -2.0):
+    // 0.5 drops, 3.0 -> 1.0, 5.5 -> 3.5
+    shiftDragFrames(48);
+    assert.equal(commits, 1, 'commits ExpandedTimeline Shift-drag');
+    assert.ok(Math.abs(clip.source_start - 3.0) < 1e-6, `expected source_start=3.0, got ${clip.source_start}`);
+    assert.deepEqual(clip.volume_keyframes, [
+      {t_sec: 1, gain_db: -18},
+      {t_sec: 3.5, gain_db: -12},
+    ]);
+
+    // Shift-drag +120 frames (+5.0s -> source_start 3.0 -> 8.0, delta = -5.0):
+    // all remaining keyframes drop -> volume_keyframes deleted
+    shiftDragFrames(120);
+    assert.equal(commits, 2, 'commits second ExpandedTimeline Shift-drag');
+    assert.ok(Math.abs(clip.source_start - 8.0) < 1e-6, `expected source_start=8.0, got ${clip.source_start}`);
+    assert.equal(Object.hasOwn(clip, 'volume_keyframes'), false, 'deletes volume_keyframes when ExpandedTimeline Shift-drag prunes all keyframes');
+  } finally {
+    exp.destroy();
+    globalThis.window.addEventListener = prevWinAdd;
+    globalThis.window.removeEventListener = prevWinRemove;
+    globalThis.window.dispatchEvent = prevWinDispatch;
+  }
+});
+

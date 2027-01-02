@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=a8d94bf08c82';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=0adf0d42ef91';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=79c2a7cb0963';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=3382d9426f33';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=ed804663b6cf';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=1ab01c6c87d1';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -6739,7 +6739,7 @@ export class ExpandedTimeline {
         if (mode === 'source') {
           if (Math.abs(nextSourceStart - (before.source_start ?? 0)) > 1e-6) {
             editor.host?.undoStep?.();
-            liveClip.source_start = nextSourceStart;
+            setAudioClipSourceStart(liveClip, nextSourceStart);
             editor.commit();
             editor.host?.undoStep?.();
           }
@@ -7491,7 +7491,7 @@ export class ExpandedTimeline {
         } else if (isBoxLocked) {
           const boxSpan = spans.boxSpans[w.box];
           const b = state.boxes.find((item) => item.id === w.box);
-          const isRev = b?.reverse === true;
+          const isRev = model.clipReverse(b);
           const trimInSec = (!model.isClipRetimed(b) && Number.isInteger(b?.trim_in) && b.trim_in > 0 ? b.trim_in : 0) / model.FPS;
           const clipStart = boxSpan ? boxSpan.startFrame / model.FPS : shiftAudioStart(w.start);
           const clipEnd = boxSpan ? boxSpan.endFrame / model.FPS : clipStart + w.duration;

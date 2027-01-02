@@ -51,7 +51,7 @@ const SNAP_KEY = 'h3c-snap-to-beats';
 const MAX_CANVAS = 8192;
 const DEFAULT_TRACK_HEAD = 68;
 
-function setAudioClipSourceStart(clip, rawSourceStart) {
+export function setAudioClipSourceStart(clip, rawSourceStart) {
   if (!clip || typeof clip !== 'object') return false;
   const oldSourceStart = Number.isFinite(Number(clip.source_start)) ? Number(clip.source_start) : 0;
   const duration = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0 ? Number(clip.duration) : 0;
