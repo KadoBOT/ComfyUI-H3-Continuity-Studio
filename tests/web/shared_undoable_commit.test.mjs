@@ -188,27 +188,36 @@ test('commitWithUndoToast enforces lifecycle order, dynamic toasts, guards, no-o
   assert.equal(rec.commits, 0);
   assert.equal(rec.toasts.length, 0);
 
-  // 3) Read-only via editor.promptDraftsReady() === false
+  // 3) Read-only via editor.promptDraftsReady() === false (evaluated only once)
   rec.reset();
   rec.editor.readOnly = [];
-  rec.editor.promptDraftsReady = () => false;
-  assert.equal(isEditorReadOnly(rec.editor), true);
+  let promptDraftsChecks = 0;
+  rec.editor.promptDraftsReady = () => {
+    promptDraftsChecks += 1;
+    return false;
+  };
   const ro2 = commitWithUndoToast(rec.editor, () => {
     mutated = true;
     return 1;
   }, {toast: 'Should not fire'});
+  assert.equal(promptDraftsChecks, 1, 'isEditorReadOnly/promptDraftsReady should be invoked exactly once on blocked branch');
   assert.equal(ro2.committed, false);
   assert.equal(ro2.readOnly, true);
+  assert.equal(ro2.noOp, false);
+  assert.equal(ro2.commitFailed, false);
   assert.equal(mutated, false);
   assert.equal(rec.undoSteps, 0);
   assert.equal(rec.commits, 0);
   assert.equal(rec.toasts.length, 0);
+  assert.equal(isEditorReadOnly(rec.editor), true);
   delete rec.editor.promptDraftsReady;
 
   // 4) No-op via UNDO_MUTATION_NOOP and via shouldCommit: () => false
   rec.reset();
   const noop1 = commitWithUndoToast(rec.editor, () => UNDO_MUTATION_NOOP, {toast: 'No-op'});
   assert.equal(noop1.committed, false);
+  assert.equal(noop1.noOp, true);
+  assert.equal(noop1.commitFailed, false);
   assert.equal(rec.undoSteps, 1);
   assert.equal(rec.commits, 0);
   assert.equal(rec.toasts.length, 0);
@@ -219,12 +228,14 @@ test('commitWithUndoToast enforces lifecycle order, dynamic toasts, guards, no-o
     toast: 'No-op',
   });
   assert.equal(noop2.committed, false);
+  assert.equal(noop2.noOp, true);
+  assert.equal(noop2.commitFailed, false);
   assert.deepEqual(noop2.result, {changed: 0});
   assert.equal(rec.undoSteps, 1);
   assert.equal(rec.commits, 0);
   assert.equal(rec.toasts.length, 0);
 
-  // 5) commit() returning false skips afterCommit, trailing undoStep, and toast
+  // 5) commit() returning false skips afterCommit, trailing undoStep, and toast, and flags commitFailed
   rec.reset();
   const origCommit = rec.editor.commit;
   rec.editor.commit = () => false;
@@ -234,6 +245,9 @@ test('commitWithUndoToast enforces lifecycle order, dynamic toasts, guards, no-o
     toast: 'Should not fire',
   });
   assert.equal(aborted.committed, false);
+  assert.equal(aborted.readOnly, false);
+  assert.equal(aborted.noOp, false);
+  assert.equal(aborted.commitFailed, true);
   assert.equal(afterRan, false);
   assert.equal(rec.undoSteps, 1);
   assert.equal(rec.toasts.length, 0);
@@ -665,4 +679,306 @@ test('Panel 8 (Frame Capture): all four direct mutation paths emit 2 host.undoSt
   assert.equal(rec.commits, 1);
   assert.equal(rec.toasts.length, 1);
   assert.match(rec.toasts[0].message, /Keyframe Fix patch on Clip 1/);
+});
+
+test('Regression: UNDO_MUTATION_NOOP works across versioned (?v=) and unversioned ESM instances via TimelineEditor.runUndoableMutation', () => {
+  let savedText = JSON.stringify({
+    version: 1,
+    boxes: [{id: 'c1', frames: 73, cut: true, prompt: 'Shot 1.'}],
+  });
+  let writes = 0;
+  let undoSteps = 0;
+  const toasts = [];
+  const host = {
+    read: () => savedText,
+    write: (text) => { writes += 1; savedText = text; return true; },
+    context: () => 39,
+    connected: () => ({images: [], audios: []}),
+    references: () => [],
+    refFiles: () => [],
+    voices: () => [],
+    images: () => [],
+    loras: () => [],
+    watch: () => ({running: false}),
+    title: () => 'Test',
+    changed: () => {},
+    undoStep: () => { undoSteps += 1; },
+    showUndoToast: (message) => { toasts.push(message); },
+  };
+  const editor = new TimelineEditor(host);
+  editor.load();
+  writes = 0;
+  undoSteps = 0;
+
+  assert.equal(UNDO_MUTATION_NOOP, Symbol.for('h3c.undoMutationNoop'));
+  const outcome = editor.runUndoableMutation(() => UNDO_MUTATION_NOOP, {toast: 'Should not fire'});
+  assert.equal(outcome.committed, false);
+  assert.equal(outcome.noOp, true);
+  assert.equal(outcome.commitFailed, false);
+  assert.equal(writes, 0, 'No-op mutation must not commit/write');
+  assert.equal(undoSteps, 1, 'No-op mutation must skip trailing undoStep');
+  assert.equal(toasts.length, 0, 'No-op mutation must not show undo toast');
+});
+
+test('Regression: commit() === false is surfaced as commit failure (not read-only or success) across panels', async () => {
+  // 1) JoinRepair: executeJoinRepair returns commit_failed with followNote and rolls back state
+  {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'c1', frames: 73, cut: true, prompt: 'Shot 1.'},
+        {id: 'c2', frames: 68, cut: false, prompt: 'Shot 2.'},
+      ],
+    };
+    const rec = makeRecorder(state, {
+      followNote: 'Save rejected: validation error.',
+      commit: () => false,
+    });
+    const before = structuredClone(state);
+    const res = executeJoinRepair(rec.editor, 'mark_new_scene', {boxIndex: 1});
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'commit_failed');
+    assert.equal(res.error, 'Save rejected: validation error.');
+    assert.deepEqual(rec.editor.state, before);
+    assert.equal(rec.toasts.length, 0);
+  }
+
+  // 2) TranscriptPanel: aiEditSelection, audioPatchSelection (create & update), splitAtSelection
+  {
+    const state = {
+      version: 1,
+      boxes: [
+        {
+          id: 'c1',
+          frames: 73,
+          cut: true,
+          prompt: 'Mara speaks.',
+          patches: [],
+        },
+      ],
+      timed_text: [
+        {
+          id: 'tt1',
+          box: 'c1',
+          segments: [{start: 0, end: 3, text: 'Hello world', words: [{word: 'Hello', start: 0.5, end: 1.5}]}],
+        },
+      ],
+    };
+    const rec = makeRecorder(state, {
+      followNote: 'Validation failed on commit.',
+      commit: () => false,
+      isClipRendered: () => true,
+      renderTrack: () => {},
+      inspect: () => {},
+    });
+    const panel = new TranscriptPanel(rec.editor);
+    panel.render();
+    panel.selectedFrameRange = () => ({
+      inFrame: 12,
+      outFrame: 36,
+      words: [{text: 'Hello'}],
+      outputStartSec: 0.5,
+      outputEndSec: 1.5,
+      boxIndex: 0,
+    });
+
+    const errors = [];
+    const notices = [];
+    panel.showError = (msg) => { if (msg) errors.push(msg); };
+    panel.showNotice = (msg) => { if (msg) notices.push(msg); };
+
+    const aiRes = panel.aiEditSelection();
+    assert.equal(aiRes.routed, 'none');
+    assert.equal(aiRes.reason, 'commit_failed');
+    assert.equal(aiRes.error, 'Validation failed on commit.');
+    assert.equal(errors.at(-1), 'Validation failed on commit.');
+    assert.equal(notices.length, 0);
+
+    // audioPatchSelection create fallback
+    rec.editor.state.boxes[0].patches = [];
+    const createRes = panel.audioPatchSelection('mute');
+    assert.equal(createRes.routed, 'none');
+    assert.equal(createRes.reason, 'commit_failed');
+    assert.equal(errors.at(-1), 'Validation failed on commit.');
+    assert.equal(notices.length, 0);
+
+    // audioPatchSelection update existing fallback (previously ignored commit failure!)
+    rec.editor.state.boxes[0].patches = [
+      {id: 'p_exist', kind: 'audio_patch', in_frame: 12, out_frame: 36, audio_mode: 'mute', bypass: false},
+    ];
+    const updateRes = panel.audioPatchSelection('duck', {gainDb: -10});
+    assert.equal(updateRes.routed, 'none');
+    assert.equal(updateRes.reason, 'commit_failed');
+    assert.equal(errors.at(-1), 'Validation failed on commit.');
+    assert.equal(notices.length, 0);
+
+    // splitAtSelection fallback
+    const splitRes = panel.splitAtSelection('start');
+    assert.equal(splitRes, null);
+    assert.equal(errors.at(-1), 'Validation failed on commit.');
+    assert.equal(notices.length, 0);
+  }
+
+  // 3) BeatEditControls: runUndoable returns false on commitFailed, preserves result on noOp
+  {
+    const audioClip = {id: 'a1', slot: 'music1', file: 'music.wav', start: 0, source_start: 0, duration: 8, windows: [{start: 0, source_start: 0, duration: 8}]};
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'c1', frames: 73, cut: true, prompt: 'Shot 1.'},
+        {id: 'c2', frames: 68, cut: true, prompt: 'Shot 2.'},
+      ],
+      audio_clips: [audioClip],
+    };
+    const rec = makeRecorder(state, {
+      selected: 1,
+      commit: () => false,
+      isClipRendered: () => false,
+      statusOf: () => null,
+    });
+    const fakeAudioLanes = {
+      editor: rec.editor,
+      clips: [audioClip],
+      selected: 'music1',
+      findingBeats: false,
+      sourceUrl: () => '/audio/music.wav',
+      beats: new Map(),
+      detectBeats: async () => [],
+    };
+    const panel = new BeatEditControls(fakeAudioLanes);
+    const statuses = [];
+    panel.setStatus = (msg) => { if (msg) statuses.push(msg); };
+
+    // commit() === false => runUndoable returns false, handleAdjacentSplit does NOT report success
+    panel.handleAdjacentSplit('j', 6);
+    assert.equal(statuses.length, 0, 'handleAdjacentSplit must not report success when commit() returns false');
+    assert.equal(rec.toasts.length, 0);
+
+    // Intentional noOp (0 markers to clear) still returns outcome.result so status reports 0 cleared
+    panel.handleClearMarkers();
+    assert.equal(statuses.length, 1);
+    assert.match(statuses[0], /Cleared 0 beat markers/);
+  }
+
+  // 4) FrameCapture: commit() === false throws followNote/fallback (not read-only) and cleans up picture on pinFrameToCastEntity
+  {
+    const sha = 'b'.repeat(64);
+    const fakeFetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        file: {filename: 'captured_f12.png', subfolder: '', type: 'output'},
+        sha256: sha,
+      }),
+    });
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'c1', frames: 73, cut: true, prompt: 'Mara enters.'},
+        {id: 'c2', frames: 68, cut: false, prompt: 'Mara sits.'},
+      ],
+      bible: {
+        entities: [{id: 'e_mara', name: 'Mara', kind: 'character', description: 'Red coat'}],
+      },
+      pictures: [],
+    };
+    const status = {
+      ok: true,
+      boxes: [
+        {id: 'c1', status: 'done', video: {file: 'c1.mp4', frames: 73, fps: 24}},
+        {id: 'c2', status: 'next'},
+      ],
+    };
+    const rec = makeRecorder(state, {
+      status,
+      followNote: 'Disk write failed.',
+      commit: () => false,
+      isClipRendered: (i) => i === 0,
+      statusOf: (box) => status.boxes.find((b) => b.id === box.id) ?? null,
+    });
+    const match = {
+      kind: 'clip',
+      boxId: 'c1',
+      boxIndex: 0,
+      clipNumber: 1,
+      sourceFrame: 12,
+      videoFile: 'c1.mp4',
+    };
+
+    await assert.rejects(
+      () => grabFrameToPictures(rec.editor, match, {fetchImpl: fakeFetch}),
+      /Disk write failed\./,
+    );
+    rec.editor.state.pictures = [];
+    await assert.rejects(
+      () => pinFrameToCastEntity(rec.editor, match, {entityId: 'e_mara', mode: 'portrait', fetchImpl: fakeFetch}),
+      /Disk write failed\./,
+    );
+    assert.equal(rec.editor.state.pictures.length, 0, 'pinFrameToCastEntity must remove added picture slot on commit failure');
+
+    delete rec.editor.followNote;
+    await assert.rejects(
+      () => setFrameAsClipGuide(rec.editor, match, {destination: 'next_first', fetchImpl: fakeFetch}),
+      /Could not commit timeline changes\./,
+    );
+    assert.throws(
+      () => openKeyframeFixPatchAtFrame(rec.editor, match),
+      /Could not commit timeline changes\./,
+    );
+  }
+});
+
+test('Regression: async FrameCapture helpers check promptDraftsReady() before calling backend frame extraction', async () => {
+  let fetchCalls = 0;
+  const spyFetch = async () => {
+    fetchCalls += 1;
+    throw new Error('fetchImpl should never be called when promptDraftsReady() returns false');
+  };
+  const state = {
+    version: 1,
+    boxes: [
+      {id: 'c1', frames: 73, cut: true, prompt: 'Mara enters.'},
+      {id: 'c2', frames: 68, cut: false, prompt: 'Mara sits.'},
+    ],
+    bible: {
+      entities: [{id: 'e_mara', name: 'Mara', kind: 'character', description: 'Red coat'}],
+    },
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      {id: 'c1', status: 'done', video: {file: 'c1.mp4', frames: 73, fps: 24}},
+      {id: 'c2', status: 'next'},
+    ],
+  };
+  const rec = makeRecorder(state, {
+    status,
+    readOnly: [],
+    promptDraftsReady: () => false,
+    isClipRendered: (i) => i === 0,
+    statusOf: (box) => status.boxes.find((b) => b.id === box.id) ?? null,
+  });
+  const match = {
+    kind: 'clip',
+    boxId: 'c1',
+    boxIndex: 0,
+    clipNumber: 1,
+    sourceFrame: 12,
+    videoFile: 'c1.mp4',
+  };
+
+  await assert.rejects(
+    () => grabFrameToPictures(rec.editor, match, {fetchImpl: spyFetch}),
+    /Timeline is currently read-only\./,
+  );
+  await assert.rejects(
+    () => pinFrameToCastEntity(rec.editor, match, {entityId: 'e_mara', mode: 'portrait', fetchImpl: spyFetch}),
+    /Timeline is currently read-only\./,
+  );
+  await assert.rejects(
+    () => setFrameAsClipGuide(rec.editor, match, {destination: 'next_first', fetchImpl: spyFetch}),
+    /Timeline is currently read-only\./,
+  );
+  assert.equal(fetchCalls, 0, 'Backend frame extraction must not run when promptDraftsReady() is false');
 });

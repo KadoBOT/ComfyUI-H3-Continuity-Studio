@@ -11,7 +11,7 @@ import {
   validateTimedText,
 } from './h3c_timed_text.mjs?v=1ab01c6c87d1';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {commitWithUndoToast} from './h3c_history.mjs?v=26664ff47d41';
+import {commitWithUndoToast} from './h3c_history.mjs?v=07305d3671d3';
 import {RANGE_EDIT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 
 const STYLE_ID = 'h3c-transcript-panel-style';
@@ -692,8 +692,13 @@ export class TranscriptPanel {
         toast: () => `Prepared AI chunk patch on Clip ${cls.boxIndex + 1} (f${cls.localIn}–f${cls.localOut})`,
       });
       if (!outcome.committed) {
-        this.showError('Timeline is read-only.');
-        return {routed: 'none', reason: 'readonly'};
+        if (outcome.readOnly) {
+          this.showError('Timeline is read-only.');
+          return {routed: 'none', reason: 'readonly'};
+        }
+        const msg = editor.followNote || 'Could not commit timeline changes.';
+        this.showError(msg);
+        return {routed: 'none', reason: 'commit_failed', error: msg};
       }
       const patchId = outcome.result;
       editor.inspect?.({kind: 'patch', boxId: box.id, patchId});
@@ -741,12 +746,21 @@ export class TranscriptPanel {
         if (typeof editor.updatePatch === 'function') {
           editor.updatePatch(box.id, existing.id, updates);
         } else {
-          commitWithUndoToast(editor, () => {
+          const outcome = commitWithUndoToast(editor, () => {
             model.updatePatch(editor.state, cls.boxIndex, existing.id, updates);
             return existing.id;
           }, {
             toast: () => `${audioMode === 'duck' ? `Ducked (${gainDb} dB)` : 'Muted'} words on Clip ${cls.boxIndex + 1} (f${cls.localIn}–f${cls.localOut})`,
           });
+          if (!outcome.committed) {
+            if (outcome.readOnly) {
+              this.showError('Timeline is read-only.');
+              return {routed: 'none', reason: 'readonly'};
+            }
+            const msg = editor.followNote || 'Could not commit timeline changes.';
+            this.showError(msg);
+            return {routed: 'none', reason: 'commit_failed', error: msg};
+          }
         }
       }
       editor.selected = cls.boxIndex;
@@ -796,8 +810,13 @@ export class TranscriptPanel {
         toast: () => `${audioMode === 'duck' ? `Ducked (${gainDb} dB)` : 'Muted'} words on Clip ${cls.boxIndex + 1} (f${cls.localIn}–f${cls.localOut})`,
       });
       if (!outcome.committed) {
-        this.showError('Timeline is read-only.');
-        return {routed: 'none', reason: 'readonly'};
+        if (outcome.readOnly) {
+          this.showError('Timeline is read-only.');
+          return {routed: 'none', reason: 'readonly'};
+        }
+        const msg = editor.followNote || 'Could not commit timeline changes.';
+        this.showError(msg);
+        return {routed: 'none', reason: 'commit_failed', error: msg};
       }
       const patchId = outcome.result;
       editor.inspect?.({kind: 'patch', boxId: box.id, patchId});
@@ -874,7 +893,11 @@ export class TranscriptPanel {
           toast: () => `Split Clip ${splitTarget.boxIndex + 1} at f${splitTarget.frame}`,
         });
         if (!outcome.committed) {
-          this.showError('Timeline is read-only.');
+          if (outcome.readOnly) {
+            this.showError('Timeline is read-only.');
+          } else {
+            this.showError(editor.followNote || 'Could not commit timeline changes.');
+          }
           return null;
         }
         res = outcome.result;

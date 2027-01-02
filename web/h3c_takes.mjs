@@ -7,7 +7,7 @@ import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908
 import {decorateIcon, icon} from './h3c_icons.mjs?v=614983894ecd';
 import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=2bba31bcee72';
 import {canCompareTakes, pickDefaultPair, resolveSectionCandidates} from './h3c_compare_player.mjs?v=2b0eef216412';
-import {commitWithUndoToast} from './h3c_history.mjs?v=26664ff47d41';
+import {commitWithUndoToast} from './h3c_history.mjs?v=07305d3671d3';
 import {formatUserError} from './h3c_copy.mjs?v=9c6375399648';
 
 export const MAX_TAKES = 6;

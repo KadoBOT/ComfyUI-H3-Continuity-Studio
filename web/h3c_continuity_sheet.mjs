@@ -7,7 +7,7 @@ import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import { promptSections, promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=a8d94bf08c82';
-import { commitWithUndoToast, isEditorReadOnly } from './h3c_history.mjs?v=26664ff47d41';
+import { commitWithUndoToast, isEditorReadOnly } from './h3c_history.mjs?v=07305d3671d3';
 import { CONTINUITY_SHEET_COPY } from './h3c_copy.mjs?v=9c6375399648';
 
 export const STYLE_ID = 'h3c-continuity-sheet-style';

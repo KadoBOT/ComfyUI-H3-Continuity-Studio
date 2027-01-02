@@ -5,10 +5,10 @@ import * as model from '../../web/h3c_timeline_model.mjs?v=a8d94bf08c82';
 import * as tracks from '../../web/h3c_tracks.mjs?v=b260649e5924';
 import {analyse, beatTimes} from '../../web/h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows, sourceOrigin} from '../../web/h3c_audio_windows.mjs?v=79c2a7cb0963';
-import {TimelineHistory} from '../../web/h3c_history.mjs?v=26664ff47d41';
-import {AudioLanes} from '../../web/h3c_audio_lanes.mjs?v=b72084a674db';
-import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=d53e224e669d';
-import {OverlapInspector} from '../../web/h3c_overlap_inspector.mjs?v=02767c9b7d09';
+import {TimelineHistory} from '../../web/h3c_history.mjs?v=07305d3671d3';
+import {AudioLanes} from '../../web/h3c_audio_lanes.mjs?v=ad0448b85a2a';
+import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=1f8b8b670f23';
+import {OverlapInspector} from '../../web/h3c_overlap_inspector.mjs?v=06e3c8bb8564';
 import {
   STYLE_ID,
   BEAT_MARKER_PREFIX,
@@ -27,7 +27,7 @@ import {
   clearSplitEditPatches,
   applyOverlapSplitEdit,
   applyAdjacentSplitEdit,
-} from '../../web/h3c_beat_edit.mjs?v=9f9477e54cb4';
+} from '../../web/h3c_beat_edit.mjs?v=8694e7053b2b';
 
 function setupDom() {
   installDom();

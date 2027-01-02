@@ -10,7 +10,7 @@ import {
   normalizePromptSpec,
 } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {commitWithUndoToast} from './h3c_history.mjs?v=26664ff47d41';
+import {commitWithUndoToast} from './h3c_history.mjs?v=07305d3671d3';
 import {CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 
 const STYLE_ID = 'h3jr-style';
@@ -1693,7 +1693,10 @@ export function executeJoinRepair(editor, recipeId, options = {}) {
     });
     if (!outcome.committed) {
       editor.state = stateBackup;
-      return {ok: false, reason: 'readonly', error: 'Timeline is currently read-only.'};
+      if (outcome.readOnly) {
+        return {ok: false, reason: 'readonly', error: 'Timeline is currently read-only.'};
+      }
+      return {ok: false, reason: 'commit_failed', error: editor.followNote || 'Could not commit timeline changes.'};
     }
     const applied = outcome.result;
 

@@ -7,7 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
 import {pruneWindows, resolveWindows} from './h3c_audio_windows.mjs?v=79c2a7cb0963';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {commitWithUndoToast, isEditorReadOnly} from './h3c_history.mjs?v=26664ff47d41';
+import {commitWithUndoToast, isEditorReadOnly} from './h3c_history.mjs?v=07305d3671d3';
 
 export const STYLE_ID = 'h3c-beat-edit-style';
 export const BEAT_MARKER_PREFIX = 'm_beat_';
@@ -1358,7 +1358,7 @@ export class BeatEditControls {
 
   runUndoable(mutator, options = {}) {
     const outcome = commitWithUndoToast(this.editor, (state) => mutator(state), options);
-    if (outcome.readOnly || !this.editor) return false;
+    if (!this.editor || outcome.readOnly || outcome.commitFailed) return false;
     if (outcome.committed) this.render();
     return outcome.result;
   }

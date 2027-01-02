@@ -270,7 +270,7 @@ export function historyShortcut(event) {
   return key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : key === 'y' && !event.shiftKey ? 'redo' : null;
 }
 
-export const UNDO_MUTATION_NOOP = Symbol('h3c.undoMutationNoop');
+export const UNDO_MUTATION_NOOP = Symbol.for('h3c.undoMutationNoop');
 
 export function isEditorReadOnly(editor) {
   return Boolean(editor?.readOnly?.length || editor?.promptDraftsReady?.() === false);
@@ -290,10 +290,12 @@ export function commitWithUndoToast(editor, mutateFn, options = {}) {
     renderPanel,
   } = options ?? {};
 
-  if (!editor || isEditorReadOnly(editor)) {
-    const readOnly = Boolean(editor && isEditorReadOnly(editor));
-    if (readOnly) onReadOnly?.(editor);
-    return {committed: false, readOnly, result: undefined, toastMessage: ''};
+  if (!editor) {
+    return {committed: false, readOnly: false, noOp: false, commitFailed: false, result: undefined, toastMessage: ''};
+  }
+  if (isEditorReadOnly(editor)) {
+    onReadOnly?.(editor);
+    return {committed: false, readOnly: true, noOp: false, commitFailed: false, result: undefined, toastMessage: ''};
   }
 
   editor.host?.undoStep?.();
@@ -305,6 +307,8 @@ export function commitWithUndoToast(editor, mutateFn, options = {}) {
     return {
       committed: false,
       readOnly: false,
+      noOp: true,
+      commitFailed: false,
       result: result === UNDO_MUTATION_NOOP ? undefined : result,
       toastMessage: '',
     };
@@ -312,7 +316,7 @@ export function commitWithUndoToast(editor, mutateFn, options = {}) {
 
   const commitResult = renderPanel === undefined ? editor.commit?.() : editor.commit?.(renderPanel);
   if (commitResult === false) {
-    return {committed: false, readOnly: false, result, toastMessage: ''};
+    return {committed: false, readOnly: false, noOp: false, commitFailed: true, result, toastMessage: ''};
   }
 
   afterCommit?.(result, editor);
@@ -328,6 +332,6 @@ export function commitWithUndoToast(editor, mutateFn, options = {}) {
     }
   }
 
-  return {committed: true, readOnly: false, result, toastMessage};
+  return {committed: true, readOnly: false, noOp: false, commitFailed: false, result, toastMessage};
 }
 
