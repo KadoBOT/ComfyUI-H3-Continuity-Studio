@@ -1,7 +1,7 @@
 # Takes
 
 Each new render of a box moves the one before it into the sequence folder's `takes/`, and a new render of a bridge
-does the same for the bridge. The Studio's Box tab lists those takes: it plays them beside the take in use, puts one
+does the same for the bridge. The Studio's Takes tab lists those takes: it plays them beside the take in use, puts one
 back in place without rendering, renders several at once and deletes the ones you don't need. A Timeline whose takes
 you never open renders exactly as before.
 

@@ -37,8 +37,8 @@ Timeline, a ticked clip has `"in_full_video": true`.
 With at least one clip ticked, the full video plays only the ticked clips:
 
 - each plays the source window its lane shows, from its video start, at original speed;
-- overlapping clips add up with each clip's `audio-mix-1` `gain_db`, `volume_keyframes` curve, linear
-  `fade_in_sec`/`fade_out_sec` ramps, and lane `muted`/`solo` rules applied before global export bus mixing and
+- overlapping clips add up with each clip's `audio-mix-1` `gain_db` (or `volume_keyframes` curve when non-empty),
+  linear `fade_in_sec`/`fade_out_sec` ramps, and lane `muted`/`solo` rules applied before global export bus mixing and
   soft-knee clipping protection;
 - the video is silent where no ticked audible clip plays, except over an inserted bridge, which plays its own audio; a
   clip that runs past the last frame is cut there;
@@ -66,9 +66,14 @@ entry in `audio_clips[]` sets a non-default mix field (`gain_db != 0`, `fade_in_
 
 - **`gain_db`**: base clip gain in dB, bounded to **`-60.0` to `+24.0` dB** (default `0.0`).
 - **`fade_in_sec`, `fade_out_sec`**: nonnegative linear fade-in and fade-out durations in seconds;
-  `fade_in_sec + fade_out_sec` must not exceed the clip's placed `duration`.
-- **`volume_keyframes`**: optional list of up to **`256`** clip-local piecewise-linear automation points
-  `{"t_sec", "gain_db"}`, sorted by `t_sec` within `[0, duration]`, with each `gain_db` in **`-60.0` to `+24.0` dB**.
+  `fade_in_sec + fade_out_sec` must not exceed the clip's placed `duration`. Edge fades stay anchored to the placed clip
+  span and multiply the active gain (`gain_db` or `volume_keyframes`).
+- **`volume_keyframes`**: optional list of up to **`256`** piecewise-linear automation points `{"t_sec", "gain_db"}`,
+  sorted by `t_sec` within `[0, duration]`, with each `gain_db` in **`-60.0` to `+24.0` dB**. Points are evaluated in
+  **clip-elapsed source time** per output window across inserted bridges and reversed `box_windows`, **override** flat
+  `gain_db` when non-empty while multiplying linear edge fades (which stay anchored to the placed clip span), and
+  auto-rebase/prune (with proportional fade clamping) when `source_start` or `duration` changes without explicit
+  overrides.
 - **`muted`, `solo`**: booleans. When any lane is soloed, non-soloed lanes are silenced while individual `muted` flags
   remain respected.
 
@@ -77,8 +82,8 @@ Two distinct lock flags apply to audio in the Timeline schema:
 - **`tracks[].locked`** (boolean on a track object, validated in `h3_continuity/tracks.py`): persistent **lane lock**
   (padlock) that protects the lane against timing, mix, keyframe, file, or delete edits while keeping selection,
   playback, and `muted`/`solo` auditioning enabled.
-- **`audio_clips[].locked`** (boolean on an audio clip entry): per-clip **sequence-clock lock** that prevents inserted
-  bridges from interrupting the recording's timing across cuts inside it.
+- **`audio_clips[].locked`** (boolean on an uploaded audio clip entry): per-clip **sequence-clock lock** that prevents
+  inserted bridges from interrupting the recording's timing across cuts inside it.
 
 For Studio UI controls covering volume bars, fade handles, playhead keyframe buttons, and lane padlocks, see
 [Audio lanes](../guide/sound/audio.md).
