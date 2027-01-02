@@ -1779,6 +1779,302 @@ class SceneMemoryLoRATests(unittest.TestCase):
         self.assertIs(mm_model._mod_gate, orig_mg)
         self.assertEqual(mm_model.MLP_CHUNK_TOKENS, 4)
 
+    def test_archived_take_same_stem_uses_archived_metadata_for_layer_patch_and_adapt(self):
+        """Archived take sharing a seg_NNNN stem with an active take must resolve and adapt using archived metadata."""
+        import datetime
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = os.path.join(tmp, "archived_same_stem")
+            os.makedirs(seq_dir, exist_ok=True)
+
+            # Archived take: context_frames=22 (7 tokens -> Phase 0 aligned to tok 10), frames=56 (17 tokens), played=34.
+            v_archived = torch.full((1, 24, 17, 4, 4), 3.25, dtype=torch.float32)
+            a_archived = torch.zeros(1, 32, 2, 94, dtype=torch.float32)
+            t_archived = "2026-12-30T01:00:00"
+            e_archived = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": 56,
+                "context_frames": 22,
+                "played": 34,
+                "carried_audio": False,
+                "latent_width": 64,
+                "latent_height": 64,
+                "created": t_archived,
+                "timeline": {"box": "b1", "layout": "layout_archived"},
+            }
+            store.save_segment(seq_dir, e_archived, v_archived, a_archived, None)
+            now = datetime.datetime(2026, 12, 30, 1, 1, 0)
+            rel_archived = store.move_take(seq_dir, store.stem(1), now)
+            archived_dir = os.path.join(seq_dir, rel_archived)
+
+            # Active take on the exact same seg_0001 stem with different context_frames/frames/played.
+            v_active = torch.full((1, 24, 7, 4, 4), -9.5, dtype=torch.float32)
+            a_active = torch.zeros(1, 32, 2, 37, dtype=torch.float32)
+            t_active = "2026-12-30T02:00:00"
+            e_active = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": 22,
+                "context_frames": 0,
+                "played": 22,
+                "carried_audio": False,
+                "latent_width": 64,
+                "latent_height": 64,
+                "created": t_active,
+                "timeline": {"box": "b1", "layout": "layout_active"},
+            }
+            store.save_segment(seq_dir, e_active, v_active, a_active, None)
+            manifest = {
+                "version": 1,
+                "name": "archived_same_stem",
+                "segments": [e_active],
+                "takes": [{"index": 1, "archived": now.isoformat(timespec="seconds"), "folder": rel_archived}],
+            }
+            store.write_manifest(seq_dir, manifest)
+
+            tl_pinned = timeline.parse(json.dumps({
+                "version": 1,
+                "requires": ["clip-edits-1"],
+                "prompt": "",
+                "boxes": [{"id": "b1", "frames": 22, "prompt": "hero", "seed": 1, "cut": True, "source_take": t_archived}],
+            }))
+            layer_info = scene_lora.layer_source_info(
+                tl_pinned, 0, {1: e_active}, folder=seq_dir, manifest=manifest
+            )
+            self.assertEqual(layer_info["status"], "ready")
+            self.assertEqual(os.path.realpath(layer_info["source_dir"]), os.path.realpath(archived_dir))
+            self.assertEqual(layer_info["source"]["created"], t_archived)
+
+            patch_info = scene_lora.patch_source_info(
+                tl_pinned, 0, {1: e_active}, e_archived, base_dir=archived_dir, folder=seq_dir, manifest=manifest
+            )
+            self.assertEqual(patch_info["status"], "ready")
+            self.assertEqual(os.path.realpath(patch_info["source_dir"]), os.path.realpath(archived_dir))
+
+            def _make_seg(folder: str, index: int, src: dict):
+                return nodes.SegmentPlan(
+                    sequence=nodes.SequenceRef(os.path.basename(folder), folder, index, None, None, None),
+                    context_frames=0,
+                    carried_ticks=0,
+                    frames=22,
+                    latent_size=(4, 4),
+                    carried_video=None,
+                    carried_audio=None,
+                    scene_lora_source=src,
+                )
+
+            expected_stamp = store.latent_stamp(archived_dir, e_archived)
+            for info in (layer_info, patch_info):
+                seg = _make_seg(seq_dir, index=1, src=info)
+                cur_entry, cur_stamp, cur_src_dir, cur_root_id = scene_lora._resolve_root_entry(seg)
+                self.assertEqual(os.path.realpath(cur_src_dir), os.path.realpath(archived_dir))
+                self.assertEqual(cur_entry["created"], t_archived)
+                self.assertEqual(cur_entry["context_frames"], 22)
+                self.assertEqual(cur_entry["played"], 34)
+                self.assertEqual(cur_stamp, expected_stamp)
+                self.assertEqual(cur_root_id, "b1")
+
+            # Verify get_or_adapt_scene_lora slices the archived tensor using archived context_frames/played
+            # and writes archived metadata into the cached adapter.
+            patcher = make_mock_patcher()
+            seg_adapt = _make_seg(seq_dir, index=1, src=patch_info)
+            captured = {}
+
+            def _fake_adapt(model_in, x_root, **kwargs):
+                from collections import OrderedDict
+
+                meta = copy.deepcopy(kwargs.get("metadata") or {})
+                captured["x_root"] = x_root.detach().clone()
+                captured["root_meta"] = meta
+                return scene_lora.SceneLoRAAdapter(
+                    layers=OrderedDict(
+                        [("blocks.24.attn.out_proj", (torch.zeros((4, 32)), torch.zeros((32, 4))))]
+                    ),
+                    rank=4,
+                    alpha=4.0,
+                    metadata=meta,
+                )
+
+            with mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=_fake_adapt):
+                adapter, cache_path, was_cached = scene_lora.get_or_adapt_scene_lora(
+                    patcher, seg_adapt, rank=4, steps=1, lr=5e-3, blocks="24-24", spatial_crop=24, max_tokens=5
+                )
+
+            self.assertFalse(was_cached)
+            self.assertTrue(os.path.isfile(cache_path))
+            # context_frames=22 -> anc_start=7 aligned to Phase 0 = 10, end_tok=17 -> 7 tokens from v_archived (3.25)
+            self.assertEqual(tuple(captured["x_root"].shape), (1, 24, 7, 4, 4))
+            self.assertTrue(torch.allclose(captured["x_root"], torch.full_like(captured["x_root"], 3.25)))
+            self.assertEqual(captured["root_meta"]["root_created"], t_archived)
+            self.assertEqual(captured["root_meta"]["source_stamp"], list(expected_stamp))
+            self.assertEqual(adapter.metadata.get("root_created"), t_archived)
+
+    def test_source_info_and_layer_source_info_resolve_pinned_and_frozen_before_active_and_reuse_manifest(self):
+        """source_info, layer_source_info, and patch_source_info must prefer pinned/frozen takes over active entries."""
+        import datetime
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = os.path.join(tmp, "pinned_frozen_seq")
+            os.makedirs(seq_dir, exist_ok=True)
+            v0 = torch.randn(1, 24, 7, 4, 4, dtype=torch.float32)
+            a0 = torch.randn(1, 32, 2, 16, dtype=torch.float32)
+            t_old = "2026-12-30T03:00:00"
+            t_active = "2026-12-30T03:05:00"
+            e_old = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": 22,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": 64,
+                "latent_height": 64,
+                "created": t_old,
+                "timeline": {"box": "b1", "layout": "l_old"},
+            }
+            store.save_segment(seq_dir, e_old, v0, a0, None)
+            now = datetime.datetime(2026, 12, 30, 3, 1, 0)
+            rel_old = store.move_take(seq_dir, store.stem(1), now)
+            archived_dir = os.path.join(seq_dir, rel_old)
+
+            e_active = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": 22,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": 64,
+                "latent_height": 64,
+                "created": t_active,
+                "timeline": {"box": "b1", "layout": "l_active"},
+            }
+            store.save_segment(seq_dir, e_active, v0, a0, None)
+            entries = {1: e_active}
+            manifest = {
+                "version": 1,
+                "name": "pinned_frozen_seq",
+                "segments": [e_active],
+                "takes": [{"index": 1, "archived": now.isoformat(timespec="seconds"), "folder": rel_old}],
+            }
+            store.write_manifest(seq_dir, manifest)
+
+            tl_pinned = timeline.parse(json.dumps({
+                "version": 1,
+                "requires": ["clip-edits-1"],
+                "prompt": "",
+                "boxes": [
+                    {"id": "b1", "frames": 22, "prompt": "hero", "seed": 1, "cut": True, "source_take": t_old},
+                    {"id": "b2", "frames": 17, "prompt": "cont", "seed": 2, "cut": False},
+                ],
+            }))
+            tl_frozen = timeline.parse(json.dumps({
+                "version": 1,
+                "requires": ["clip-edits-1"],
+                "prompt": "",
+                "boxes": [
+                    {
+                        "id": "b1",
+                        "frames": 22,
+                        "prompt": "hero",
+                        "seed": 1,
+                        "cut": True,
+                        "freeze": {"source_take": t_old, "source_frame": 5},
+                    },
+                    {"id": "b2", "frames": 17, "prompt": "cont", "seed": 2, "cut": False},
+                ],
+            }))
+
+            with mock.patch.object(store, "load_manifest", side_effect=AssertionError("should reuse manifest")):
+                pin_src = scene_lora.source_info(
+                    tl_pinned, 1, entries, is_done=lambda i, e: False, folder=seq_dir, manifest=manifest
+                )
+                pin_layer = scene_lora.layer_source_info(
+                    tl_pinned, 0, entries, folder=seq_dir, manifest=manifest
+                )
+                pin_patch = scene_lora.patch_source_info(
+                    tl_pinned, 1, entries, e_active, folder=seq_dir, manifest=manifest
+                )
+                frz_src = scene_lora.source_info(
+                    tl_frozen, 1, entries, is_done=lambda i, e: False, folder=seq_dir, manifest=manifest
+                )
+                frz_layer = scene_lora.layer_source_info(
+                    tl_frozen, 0, entries, folder=seq_dir, manifest=manifest
+                )
+
+            for info in (pin_src, pin_layer, pin_patch, frz_src, frz_layer):
+                self.assertEqual(info["status"], "ready")
+                self.assertEqual(info["source"]["created"], t_old)
+                self.assertEqual(os.path.realpath(info["source_dir"]), os.path.realpath(archived_dir))
+
+    def test_resolve_root_entry_rejects_external_source_dir_resets_fallback_and_errors_on_stale_take(self):
+        """_resolve_root_entry must reject external source_dir, reset src_dir on fallback, and error on stale takes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = os.path.join(tmp, "verify_seq")
+            ext_dir = os.path.join(tmp, "external_evil")
+            os.makedirs(seq_dir, exist_ok=True)
+            os.makedirs(ext_dir, exist_ok=True)
+
+            v0 = torch.randn(1, 24, 7, 4, 4, dtype=torch.float32)
+            a0 = torch.randn(1, 32, 2, 16, dtype=torch.float32)
+            e_active = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": 22,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": 64,
+                "latent_height": 64,
+                "created": "2026-12-30T04:00:00",
+                "timeline": {"box": "b1", "layout": "l_active"},
+            }
+            store.save_segment(seq_dir, e_active, v0, a0, None)
+            store.write_manifest(seq_dir, {"version": 1, "name": "verify_seq", "segments": [e_active], "takes": []})
+
+            def _make_seg(src: dict):
+                return nodes.SegmentPlan(
+                    sequence=nodes.SequenceRef("verify_seq", seq_dir, 2, None, None, None),
+                    context_frames=0,
+                    carried_ticks=0,
+                    frames=22,
+                    latent_size=(4, 4),
+                    carried_video=None,
+                    carried_audio=None,
+                    scene_lora_source=src,
+                )
+
+            # 1. Forged external source_dir outside <folder>/takes must never be read.
+            e_ext = dict(e_active, created="2026-12-30T04:59:00", timeline={"box": "b1", "layout": "l_ext"})
+            store.save_segment(ext_dir, e_ext, v0, a0, None)
+            seg_ext = _make_seg(
+                {"status": "ready", "root_index": 0, "root_box": "b1", "source": e_ext, "source_dir": ext_dir}
+            )
+            with self.assertRaisesRegex(ValueError, "prepare the Timeline again"):
+                scene_lora._resolve_root_entry(seg_ext)
+
+            # 2. Stale take (identity changed between prepare and execute) raises ValueError.
+            e_stale = dict(e_active, context_frames=22, frames=56)
+            seg_stale = _make_seg({"status": "ready", "root_index": 0, "root_box": "b1", "source": e_stale})
+            with self.assertRaisesRegex(ValueError, "prepare the Timeline again"):
+                scene_lora._resolve_root_entry(seg_stale)
+
+            # 3. Stale hinted_dir inside takes/ falls back to matching active manifest entry and resets src_dir to seq_dir.
+            stale_hint = os.path.join(seq_dir, "takes", "seg_0001_moved")
+            os.makedirs(stale_hint, exist_ok=True)
+            seg_fallback = _make_seg(
+                {
+                    "status": "ready",
+                    "root_index": 0,
+                    "root_box": "b1",
+                    "source": copy.deepcopy(e_active),
+                    "source_dir": stale_hint,
+                }
+            )
+            cur_entry, cur_stamp, cur_src_dir, cur_root_id = scene_lora._resolve_root_entry(seg_fallback)
+            self.assertEqual(os.path.realpath(cur_src_dir), os.path.realpath(seq_dir))
+            self.assertEqual(cur_entry["created"], e_active["created"])
+            self.assertEqual(cur_stamp, store.latent_stamp(seq_dir, e_active))
+            self.assertEqual(cur_root_id, "b1")
+
 
 if __name__ == "__main__":
     unittest.main()

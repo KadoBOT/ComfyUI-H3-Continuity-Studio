@@ -622,6 +622,9 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             fill_value=1.0,
             created="2026-12-30T12:00:01",
         )
+        # Exercise dynamic manifest re-resolution (legacy H3C_Continue path); prepared Timeline
+        # segments with scene_lora_source fail closed on unarchived take replacement.
+        seg.scene_lora_source = None
         model = _make_dummy_model()
         model_key = scene_lora.base_model_identity_key(model, blocks="24")
         stamp_a = store.latent_stamp(seq_dir, entry_a)
@@ -775,6 +778,9 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             fill_value=1.0,
             created="2026-12-30T12:00:01",
         )
+        # Exercise dynamic manifest re-resolution (legacy H3C_Continue path); prepared Timeline
+        # segments with scene_lora_source fail closed on unarchived take replacement.
+        seg.scene_lora_source = None
         model = _make_dummy_model()
         model_key = scene_lora.base_model_identity_key(model, blocks="24")
         stamp_a = store.latent_stamp(seq_dir, entry_a)

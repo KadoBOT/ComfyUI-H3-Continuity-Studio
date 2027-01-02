@@ -11,7 +11,7 @@ from typing import NamedTuple
 import torch
 import torch.nn.functional as F
 
-from . import anchor_bank, continuity_resolution, disk_cache, latents, store, timeline, timing, validation
+from . import anchor_bank, continuity_resolution, disk_cache, latents, store, take_resolution, timeline, timing, validation
 
 METHOD = 'h3c-continuity-protection-v1'
 WHO = 'H3 Continuity Protection'
@@ -240,41 +240,14 @@ def _resolve_root(parsed, index, seen=None, *, entries=None):
 
 
 def _entry_is_imported(parsed, box_index, source, *, pinned=False):
-    if source is not None and (
-        source.get('imported')
-        or (source.get('timeline') or {}).get('imported')
-        or source.get('has_latents') is False
-    ):
-        return True
-    return (not pinned) and timeline.is_imported(parsed, box_index)
+    return take_resolution.entry_is_imported(parsed, box_index, source, pinned=pinned)
 
 
 def _resolve_box_source(parsed, box_index, entries, folder, manifest_holder, take_index=None):
     """Resolve `(source, src_dir, is_imported, is_pinned)` for `box_index`."""
-    from . import stacks
-    freeze = stacks._box_freeze(parsed, box_index)
-    if isinstance(freeze, dict):
-        pinned = freeze.get('source_take')
-        is_pinned = True
-    else:
-        pinned = stacks._box_source_take(parsed, box_index)
-        is_pinned = pinned is not None
-    if is_pinned:
-        if not pinned:
-            return None, folder, False, True
-        if manifest_holder[0] is None:
-            manifest_holder[0] = (
-                store.load_manifest(folder)
-                if folder is not None
-                else {'segments': list(entries.values())}
-            )
-        resolved = stacks._find_take_by_created(folder, manifest_holder[0], pinned, take_index=take_index)
-        if resolved is None:
-            return None, folder, False, True
-        src_dir, source = resolved
-        return source, src_dir, _entry_is_imported(parsed, box_index, source, pinned=True), True
-    source = entries.get(box_index + 1)
-    return source, folder, _entry_is_imported(parsed, box_index, source, pinned=False), False
+    return take_resolution.resolve_box_source(
+        parsed, box_index, entries, folder, manifest_holder, take_index=take_index
+    )
 
 
 def _valid_fallback_candidate(parsed, cand, entries, is_done, is_cut, folder, manifest_holder, take_index=None):
@@ -508,8 +481,7 @@ def generative_extend_source_info(parsed, index, prior_entry, direction, base_in
 
 
 def _identity(entry):
-    return {key: entry.get(key) for key in ('index', 'stem', 'created', 'frames', 'context_frames', 'played',
-                                           'latent_width', 'latent_height', 'timeline')}
+    return take_resolution.take_identity(entry)
 
 
 def _json_canonical(value):
@@ -534,17 +506,7 @@ def _json_canonical(value):
 
 def _is_valid_source_dir(folder, candidate):
     """Allow only `folder` itself or a subdirectory strictly inside `<folder>/takes`."""
-    if not isinstance(candidate, str) or not candidate or not folder:
-        return False
-    try:
-        root_real = os.path.realpath(folder)
-        cand_real = os.path.realpath(candidate)
-        if cand_real == root_real:
-            return True
-        takes_real = os.path.realpath(os.path.join(folder, 'takes'))
-        return os.path.commonpath([takes_real, cand_real]) == takes_real and cand_real != takes_real
-    except ValueError:
-        return False
+    return take_resolution.is_valid_source_dir(folder, candidate)
 
 
 def _current_source(segment, descriptor=None):
@@ -552,44 +514,11 @@ def _current_source(segment, descriptor=None):
     if info.get('status') != 'ready':
         raise ValueError(f"{WHO}: source unavailable. {info.get('reason', 'Use a native Timeline segment.')}")
     expected = info['source']
-    expected_id = _identity(expected)
     folder = segment.sequence.folder
-    src_dir = folder
-    current = None
-    hinted_dir = info.get('source_dir')
-    if _is_valid_source_dir(folder, hinted_dir) and os.path.realpath(hinted_dir) != os.path.realpath(folder):
-        if isinstance(expected.get('stem'), str) and expected['stem']:
-            from . import takes
-            hinted_entry = takes.read_entry(store._latent_path(hinted_dir, expected))
-            if hinted_entry is not None and _identity(hinted_entry) == expected_id:
-                src_dir, current = hinted_dir, hinted_entry
-    if current is None:
-        manifest = store.load_manifest(folder)
-        exp_box = store.box_of(expected)
-        if exp_box is not None:
-            candidate = next((e for e in manifest['segments'] if store.box_of(e) == exp_box), None)
-        else:
-            candidate = next((e for e in manifest['segments'] if e.get('index') == expected.get('index')), None)
-        if candidate is not None and _identity(candidate) == expected_id:
-            src_dir, current = folder, candidate
-        elif expected.get('created'):
-            created = expected.get('created')
-            for section in ('segments', 'patches', 'layers'):
-                for entry in manifest.get(section) or []:
-                    if isinstance(entry, dict) and entry.get('created') == created and _identity(entry) == expected_id:
-                        src_dir, current = folder, entry
-                        break
-                if current is not None:
-                    break
-            if current is None:
-                from . import takes
-                for item in takes.saved_takes(folder):
-                    entry = item.get('entry') if isinstance(item, dict) else None
-                    if isinstance(entry, dict) and entry.get('created') == created and _identity(entry) == expected_id:
-                        src_dir, current = os.path.join(folder, item['folder']), entry
-                        break
-    if current is None or _identity(current) != expected_id:
+    resolved = take_resolution.verify_current_take(folder, expected, hinted_dir=info.get('source_dir'))
+    if resolved is None:
         raise ValueError(f'{WHO}: source take changed; prepare the Timeline again.')
+    current, src_dir = resolved
     if (current.get('latent_height'), current.get('latent_width')) != tuple(d * 16 for d in segment.latent_size):
         raise ValueError(f'{WHO}: source resolution differs; render the chain at the same resolution.')
     try:
