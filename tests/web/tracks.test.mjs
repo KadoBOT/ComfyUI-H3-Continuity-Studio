@@ -191,3 +191,53 @@ test('tracks mode loop helpers honor track priority and TrackEditor enforces las
   ed.destroy();
  }
 });
+
+test('visibleSpans includeSound splits spans on overlap switch sound overrides and third-track occlusion', () => {
+ // Fixture: v1 A [0,48), B [48,120); v2 C [24,72). Overlap A/C is [24,48).
+ const screenState = sample();
+ screenState.overlap_switches = [{id: 'sw1', from: 'A', to: 'C', at: 40, fade: 0, sound: 'screen'}];
+ // Default visibleSpans omits soundId and stays unchanged.
+ assert.deepEqual(tracks.visibleSpans(screenState), [
+  {start: 0, end: 40, id: 'A'},
+  {start: 40, end: 72, id: 'C'},
+  {start: 72, end: 120, id: 'B'},
+ ]);
+ assert.deepEqual(tracks.visibleSpans(screenState, null, {includeSound: true}), [
+  {start: 0, end: 40, id: 'A', soundId: 'A'},
+  {start: 40, end: 72, id: 'C', soundId: 'C'},
+  {start: 72, end: 120, id: 'B', soundId: 'B'},
+ ]);
+
+ // sound: sw.from ('A') holds A's audio over C during [40, 48) and splits C at frame 48.
+ const fromState = sample();
+ fromState.overlap_switches = [{id: 'sw1', from: 'A', to: 'C', at: 40, fade: 0, sound: 'A'}];
+ assert.deepEqual(tracks.visibleSpans(fromState, null, {includeSound: true}), [
+  {start: 0, end: 40, id: 'A', soundId: 'A'},
+  {start: 40, end: 48, id: 'C', soundId: 'A'},
+  {start: 48, end: 72, id: 'C', soundId: 'C'},
+  {start: 72, end: 120, id: 'B', soundId: 'B'},
+ ]);
+
+ // sound: sw.to ('C') starts C's audio over A during [24, 40) and splits A at frame 24.
+ const toState = sample();
+ toState.overlap_switches = [{id: 'sw1', from: 'A', to: 'C', at: 40, fade: 0, sound: 'C'}];
+ assert.deepEqual(tracks.visibleSpans(toState, null, {includeSound: true}), [
+  {start: 0, end: 24, id: 'A', soundId: 'A'},
+  {start: 24, end: 40, id: 'A', soundId: 'C'},
+  {start: 40, end: 72, id: 'C', soundId: 'C'},
+  {start: 72, end: 120, id: 'B', soundId: 'B'},
+ ]);
+
+ // Third higher-priority track v3 occludes both A and C during [32, 44): v3 owns both video and sound.
+ const occluded = sample();
+ occluded.tracks.push({id: 'v3', type: 'video', name: 'Video 3'});
+ occluded.boxes.push({id: 'D', track: 'v3', start: 32, frames: 12, exact: true, cut: true, prompt: 'Top', seed: 9});
+ occluded.overlap_switches = [{id: 'sw1', from: 'A', to: 'C', at: 40, fade: 0, sound: 'A'}];
+ assert.deepEqual(tracks.visibleSpans(occluded, null, {includeSound: true}), [
+  {start: 0, end: 32, id: 'A', soundId: 'A'},
+  {start: 32, end: 44, id: 'D', soundId: 'D'},
+  {start: 44, end: 48, id: 'C', soundId: 'A'},
+  {start: 48, end: 72, id: 'C', soundId: 'C'},
+  {start: 72, end: 120, id: 'B', soundId: 'B'},
+ ]);
+});

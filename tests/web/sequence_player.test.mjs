@@ -4008,3 +4008,237 @@ test('buildSequencePlaylist offsets stacked segments by head_handle_frames and s
   assert.equal(plLegacy.segments[1].sourceEndSec, 2);
   assert.equal(plLegacy.cutTransitions.length, 0, 'legacy 0-handle stacks must not schedule invalid handle transitions');
 });
+
+test('buildSequencePlaylist resolves overlap_switches sound overrides, invalidates playlist.key, and flags hasOverlapApprox on fallback', () => {
+  const makeState = ({sound = 'screen', fade = 0, aOverrides = {}, cOverrides = {}, bridges = []} = {}) => ({
+    version: 1,
+    requires: ['tracks-1', 'clip-edits-1'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      {id: 'A', track: 'v1', start: 0, frames: 48, exact: true, cut: true, ...aOverrides},
+      {id: 'C', track: 'v2', start: 24, frames: 48, exact: true, cut: true, ...cOverrides},
+      {id: 'B', track: 'v1', start: 48, frames: 48, exact: true, cut: true},
+    ],
+    overlap_switches: [{id: 'sw1', from: 'A', to: 'C', at: 40, fade, sound}],
+    bridges,
+  });
+  const baseStatus = {
+    ok: true,
+    boxes: [
+      makeStatusBox('A', 'clip_a.mp4', {frames: 48}),
+      makeStatusBox('C', 'clip_c.mp4', {frames: 48}),
+      makeStatusBox('B', 'clip_b.mp4', {frames: 48}),
+    ],
+  };
+
+  // 1) sound: 'screen' produces no audioSource and hasOverlapApprox === false
+  const plScreen = buildSequencePlaylist(makeState({sound: 'screen'}), baseStatus, viewUrl);
+  assert.equal(plScreen.hasOverlapApprox, false);
+  assert.equal(plScreen.segments.some((s) => s.audioSource), false);
+
+  // 2) sound: 'A' attaches audioSource to C's [40, 48) overlap slice with trim, speed, and pitch settings
+  const stateFrom = makeState({
+    sound: 'A',
+    aOverrides: {frames: 120, trim_in: 12, trim_out: 108, speed: 2.0, audio_pitch_preserve: false},
+  });
+  const statusFrom = {
+    ok: true,
+    boxes: [
+      makeStatusBox('A', 'clip_a.mp4', {frames: 120}),
+      makeStatusBox('C', 'clip_c.mp4', {frames: 48}),
+      makeStatusBox('B', 'clip_b.mp4', {frames: 48}),
+    ],
+  };
+  const plFrom = buildSequencePlaylist(stateFrom, statusFrom, viewUrl);
+  assert.equal(plFrom.hasOverlapApprox, false);
+  const segCWithA = plFrom.segments.find((s) => s.boxId === 'C' && s.timelineStartFrame === 40);
+  assert.ok(segCWithA?.audioSource, 'Expected audioSource on C [40, 48) slice');
+  assert.equal(segCWithA.timelineFrames, 8);
+  assert.equal(segCWithA.audioSource.boxId, 'A');
+  assert.equal(segCWithA.audioSource.url, '/view/clip_a.mp4');
+  // A starts at 0, trim_in=12, speed=2.0 -> spanOffset=40 -> scaledOffset=80 -> srcStart=92, scaledDur=16 -> srcEnd=108
+  assert.ok(Math.abs(segCWithA.audioSource.sourceStartSec - 92 / 24) < 1e-6);
+  assert.ok(Math.abs(segCWithA.audioSource.sourceEndSec - 108 / 24) < 1e-6);
+  assert.equal(segCWithA.audioSource.playbackRate, 2.0);
+  assert.equal(segCWithA.audioSource.audioPitchPreserve, false);
+  const segCRest = plFrom.segments.find((s) => s.boxId === 'C' && s.timelineStartFrame === 48);
+  assert.ok(segCRest && !segCRest.audioSource, 'C [48, 72) should use its own audio');
+
+  // 3) sound: 'C' attaches audioSource to A's [24, 40) slice and invalidates playlist.key
+  const plTo = buildSequencePlaylist(makeState({sound: 'C'}), baseStatus, viewUrl);
+  assert.equal(plTo.hasOverlapApprox, false);
+  assert.notEqual(plTo.key, plScreen.key);
+  const segAWithC = plTo.segments.find((s) => s.boxId === 'A' && s.timelineStartFrame === 24);
+  assert.ok(segAWithC?.audioSource, 'Expected audioSource on A [24, 40) slice');
+  assert.equal(segAWithC.audioSource.boxId, 'C');
+  assert.equal(segAWithC.audioSource.url, '/view/clip_c.mp4');
+  assert.ok(Math.abs(segAWithC.audioSource.sourceStartSec - 0) < 1e-6);
+  assert.ok(Math.abs(segAWithC.audioSource.sourceEndSec - 16 / 24) < 1e-6);
+
+  // 4) fade > 0 still flags hasOverlapApprox for video crossfade while keeping audioSource
+  const plFade = buildSequencePlaylist(makeState({sound: 'A', fade: 6}), baseStatus, viewUrl);
+  assert.equal(plFade.hasOverlapApprox, true);
+  assert.equal(plFade.segments.find((s) => s.boxId === 'C' && s.timelineStartFrame === 40)?.audioSource?.boxId, 'A');
+
+  // 5) Unrendered sound-owner clip omits audioSource and sets hasOverlapApprox = true
+  const statusMissingC = {
+    ok: true,
+    boxes: [makeStatusBox('A', 'clip_a.mp4', {frames: 48})],
+  };
+  const plUnrendered = buildSequencePlaylist(makeState({sound: 'C'}), statusMissingC, viewUrl);
+  assert.equal(plUnrendered.hasOverlapApprox, true);
+  assert.equal(plUnrendered.segments.some((s) => s.audioSource), false);
+
+  // 6) Reversed sound-owner clip omits audioSource and sets hasOverlapApprox = true
+  const plReversed = buildSequencePlaylist(makeState({sound: 'A', aOverrides: {reverse: true}}), baseStatus, viewUrl);
+  assert.equal(plReversed.hasOverlapApprox, true);
+  assert.equal(plReversed.segments.some((s) => s.audioSource), false);
+
+  // 7) Sound-owner covered by an edit bridge omits audioSource and sets hasOverlapApprox = true
+  const stateWithBridge = makeState({
+    sound: 'A',
+    bridges: [{before: 'B', mode: 'edit', left: 12, right: 12}],
+  });
+  const statusWithBridge = {
+    ...baseStatus,
+    bridges: [{box: 'B', status: 'done', video: {file: {filename: 'eb_b.mp4'}, frames: 24, fps: 24}}],
+  };
+  const plEditBridge = buildSequencePlaylist(stateWithBridge, statusWithBridge, viewUrl);
+  assert.equal(plEditBridge.hasOverlapApprox, true);
+  assert.equal(plEditBridge.segments.some((s) => s.audioSource), false);
+});
+
+test('SequencePlayer plays, seeks, pauses, drift-corrects, and live-updates overlap switch sound overrides while respecting replacesClipAudio', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const {CutFakeAudioContext} = makeCutAudioContext({withCurve: false});
+  globalThis.AudioContext = CutFakeAudioContext;
+  useFakeClock(1000);
+
+  try {
+    const makeState = (sound = 'A', withSoundtrack = false) => ({
+      version: 1,
+      requires: ['tracks-1'],
+      tracks: [
+        {id: 'v1', type: 'video', name: 'Video 1'},
+        {id: 'v2', type: 'video', name: 'Video 2'},
+        ...(withSoundtrack ? [{id: 'a1', type: 'audio', name: 'Audio 1'}] : []),
+      ],
+      boxes: [
+        {id: 'A', track: 'v1', start: 0, frames: 48, exact: true, cut: true},
+        {id: 'C', track: 'v2', start: 24, frames: 48, exact: true, cut: true},
+        {id: 'B', track: 'v1', start: 48, frames: 48, exact: true, cut: true},
+      ],
+      overlap_switches: [{id: 'sw1', from: 'A', to: 'C', at: 40, fade: 0, sound}],
+      ...(withSoundtrack
+        ? {audio_clips: [{slot: 'audio1', track: 'a1', start: 0, source_start: 0, duration: 4, in_full_video: true}]}
+        : {}),
+    });
+    const proxyUrl = (file) => `/proxy/${file.filename}`;
+    const status = {
+      ok: true,
+      boxes: [
+        makeStatusBox('A', 'clip_a.mp4', {frames: 48}),
+        makeStatusBox('C', 'clip_c.mp4', {frames: 48}),
+        makeStatusBox('B', 'clip_b.mp4', {frames: 48}),
+      ],
+      soundtrack_files: {audio1: {filename: 'score.wav'}},
+    };
+
+    const pl = buildSequencePlaylist(makeState('A'), status, proxyUrl, {fullViewUrl: viewUrl});
+    const player = new SequencePlayer(pl);
+    assert.equal(player.root.querySelectorAll('video').length, 2);
+
+    const slot0 = player._activeSlot();
+    const slot1 = player._standbySlot();
+    slot0.readyState = 4;
+    slot1.readyState = 4;
+
+    // Start playing A [0, 40/24s)
+    player.play();
+    slot0.currentTime = 1.0;
+    stepRaf(16);
+    assert.equal(player._activeSlot(), slot0);
+    assert.equal(player._videoNodes.get(slot0).gainNode.gain.value, 1);
+    assert.equal(player._videoNodes.get(slot1).gainNode.gain.value, 0);
+    assert.equal(slot1.getAttribute('src'), '/proxy/clip_c.mp4', 'Next segment C should preload on standby');
+
+    // Cross visual switch at t = 40/24s into C [40, 48) with audioSource = A:
+    // active swaps to C (gain 0), standby keeps A playing (gain 1) with role 'overlap_audio'!
+    slot0.currentTime = 40 / 24;
+    stepRaf(16);
+    assert.equal(player._activeSlot(), slot1, 'Visual focus swaps to C');
+    assert.equal(player._standbySlot(), slot0, 'Standby holds A for overlap audio');
+    assert.equal(player._standbyMeta?.role, 'overlap_audio');
+    assert.equal(slot0.getAttribute('src'), '/proxy/clip_a.mp4');
+    assert.equal(slot0.paused, false, 'Overlap audio standby must play');
+    assert.equal(player._videoNodes.get(slot1).gainNode.gain.value, 0, 'On-screen C must be muted during override');
+    assert.equal(player._videoNodes.get(slot0).gainNode.gain.value, 1, 'Sound-owner A must play at full gain');
+
+    // Drift correction on standby during overlap audio playback
+    slot1.currentTime = 18 / 24; // 2 frames into C [40, 48) -> outputTime = 42/24, expected A = 42/24
+    slot0.currentTime = 42 / 24 + 0.25; // drifted by 0.25s (> CUT_AUDIO_DRIFT_SEC)
+    stepRaf(16);
+    assert.ok(Math.abs(slot0.currentTime - 42 / 24) < 1e-3, `Expected drift resync to ${42 / 24}, got ${slot0.currentTime}`);
+    assert.equal(player._standbyMeta?.role, 'overlap_audio', 'Preload must not overwrite overlap_audio standby');
+
+    // Pause during override pauses both slots and clears overlap_audio role; play() resumes it
+    player.pause();
+    assert.equal(slot0.paused, true);
+    assert.equal(slot1.paused, true);
+    assert.equal(player._standbyMeta, null);
+    player.play();
+    assert.equal(player._standbyMeta?.role, 'overlap_audio');
+    assert.equal(slot0.paused, false);
+    assert.equal(player._videoNodes.get(slot1).gainNode.gain.value, 0);
+    assert.equal(player._videoNodes.get(slot0).gainNode.gain.value, 1);
+
+    // Standby proxy error during overlap_audio falls back to audioSource.fullUrl
+    slot0.dispatchEvent(new Event('error'));
+    assert.equal(slot0.getAttribute('src'), '/view/clip_a.mp4');
+    assert.equal(slot0.paused, false);
+
+    // Advance past frame 48 into C [48, 72) (no audio override): standby pauses and active C gain restores to 1
+    slot1.currentTime = 24 / 24;
+    stepRaf(16);
+    assert.equal(player._activeIndex, 2);
+    assert.equal(player._videoNodes.get(player._activeSlot()).gainNode.gain.value, 1);
+    assert.equal(player._videoNodes.get(player._standbySlot()).gainNode.gain.value, 0);
+    assert.notEqual(player._standbyMeta?.role, 'overlap_audio');
+
+    // Seek directly into overlap audio span while paused: standby loads A at exact offset and stays paused
+    player.pause();
+    player.seek(44 / 24);
+    const activeAfterSeek = player._activeSlot();
+    const standbyAfterSeek = player._standbySlot();
+    assert.equal(player._standbyMeta?.role, 'overlap_audio');
+    assert.equal(standbyAfterSeek.paused, true);
+    assert.ok(Math.abs(standbyAfterSeek.currentTime - 44 / 24) < 1e-3);
+    assert.equal(player._videoNodes.get(activeAfterSeek).gainNode.gain.value, 0);
+    assert.equal(player._videoNodes.get(standbyAfterSeek).gainNode.gain.value, 1);
+
+    // Live updatePlaylist changing sound from 'A' -> 'screen' restores active slot audio without reloading active clip
+    const plScreen = buildSequencePlaylist(makeState('screen'), status, proxyUrl, {fullViewUrl: viewUrl});
+    player.updatePlaylist(plScreen);
+    assert.notEqual(player._standbyMeta?.role, 'overlap_audio');
+    assert.equal(player._videoNodes.get(player._activeSlot()).gainNode.gain.value, 1);
+    assert.equal(player._videoNodes.get(player._standbySlot()).gainNode.gain.value, 0);
+
+    // replacesClipAudio: true (in_full_video soundtrack) mutes both video slots and ignores seg.audioSource
+    const plReplaced = buildSequencePlaylist(makeState('A', true), status, proxyUrl, {fullViewUrl: viewUrl});
+    assert.equal(plReplaced.replacesClipAudio, true);
+    player.updatePlaylist(plReplaced);
+    player.play();
+    player.seek(44 / 24);
+    assert.notEqual(player._standbyMeta?.role, 'overlap_audio');
+    assert.equal(player._videoNodes.get(player._activeSlot()).gainNode.gain.value, 0);
+    assert.equal(player._videoNodes.get(player._standbySlot()).gainNode.gain.value, 0);
+
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+    restoreClock();
+  }
+});
