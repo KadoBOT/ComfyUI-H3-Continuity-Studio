@@ -1133,15 +1133,23 @@ class ChunkAiRoutesTest(unittest.TestCase):
         async def fake_gen(system, user, images=(), **kwargs):
             return json.dumps({"prompt": "Smooth teal bridge.", "note": "Locked cleanly."})
 
-        with mock.patch.object(nodes, "SEQUENCE_LOCK", tracked), \
+        locked_folders = []
+
+        def tracked_read_lock(folder):
+            locked_folders.append(folder)
+            return tracked
+
+        with mock.patch.object(nodes, "sequence_read_lock", side_effect=tracked_read_lock), \
              mock.patch.object(stacks, "ensure_clip_stack", side_effect=spy_ensure), \
              mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
             res = asyncio.run(
                 story_writer.draft_bridge_prompt(tl, "b1", "b2", backend_ctx={"sequence": self.seq_name})
             )
         self.assertTrue(res["ok"])
-        self.assertEqual(lock_depths_seen, [1], "stacks.ensure_clip_stack must run while holding nodes.SEQUENCE_LOCK")
+        self.assertEqual(lock_depths_seen, [1], "stacks.ensure_clip_stack must run while holding nodes.sequence_read_lock")
         self.assertEqual(tracked.depth, 0)
+        self.assertEqual(len(locked_folders), 1)
+        self.assertTrue(locked_folders[0].endswith(self.seq_name))
 
     def test_routes_reject_traversal_and_non_string_sequence_and_corrupt_video_with_400(self):
         tl = self._base_timeline_with_patch()
