@@ -57,7 +57,7 @@ Open **Project settings** in the Studio's top bar to open the modal settings she
 | **Project & Checkpoints** *(routine actions)* | **Autosave** toggle in the section header, plus **Manage library…** (when not attached to a library project), **Save checkpoint…**, **Duplicate project**, and the saved checkpoints list directly beneath. |
 | **Auto backups & Safety snapshots** | Configure periodic timed checkpoints (**Every** `1`–`120` min, **Keep** `1`–`100`), toggle pre-destructive **Safety snapshots**, and filter or restore **Manual** / **Auto** / **Safety** checkpoints (see [Automatic backups and safety snapshots](#automatic-backups-and-safety-snapshots)). |
 | **Backups & transfers** | **Export archive** paired directly with **Include archived takes**, plus **Import archive**, **Export JSON**, and **Import JSON** (lightweight JSON manifest of metadata, Story settings, Timeline, and Cast bible; media stays as file references). See [Project backups](#project-backups-h3c-archivezip) below. |
-| **Advanced & maintenance** *(collapsed disclosure)* | Expand **Advanced & maintenance** to access **Export dataset**, **Import legacy stories** (read-only import of legacy `h3c_state/*.json` entries), and **Download diagnostics** (downloads a redacted troubleshooting bundle; also available from the command palette). |
+| **Advanced & maintenance** *(collapsed disclosure)* | Expand **Advanced & maintenance** to access [**Export dataset**](#export-dataset), **Import legacy stories** (read-only import of legacy `h3c_state/*.json` entries), and **Download diagnostics** (downloads a redacted troubleshooting bundle; also available from the command palette). |
 | **Danger zone** | Isolated at the bottom of **Project & Checkpoints** for **Delete story**, which removes the saved story from Studio while keeping rendered media files on disk. |
 | **Still prompt instructions** | Reusable conversion instructions for preparing still guide prompts. |
 | **New project** | Start a fresh project in this workflow while keeping uploaded assets. |
@@ -72,6 +72,15 @@ Use **Export archive** (under **Project settings → Project & Checkpoints → B
 - **Active dependencies vs. unreferenced history (`Include archived takes`):** Paired beside **Export archive** in **Backups & transfers**. With **Include archived takes** unchecked (the default), Studio keeps backups compact by omitting unreferenced historical takes under `takes/`, while still automatically bundling every `takes/<folder>/` subtree referenced by active timeline pointers (`source_take`, `audio_source_take`, `freeze.source_take`, and `patch.source_take`) and keeping their `manifest.json` `takes` entries so restored timelines stay lossless. Check **Include archived takes** to bundle the entire `takes/` history as well.
 - **Unresolved take references:** If an active timeline pointer references a take `created` ID that does not match any active entry in `manifest.json` (`segments`, `patches`, `layers`) or any folder under `takes/`, export completes without aborting and records the unresolved ID in `archive_manifest.json` under both `missing_takes` and `missing_assets` (`{"type": "take", "created": "<id>"}`) so you can detect incomplete backups.
 - **Restoring (`Import archive`):** Found in **Backups & transfers**; imports the archive into a new independent project with non-colliding sequence and asset paths, rewriting external asset references and remapping layout hashes across both `manifest.json` and any restored archived takes under `takes/`.
+
+### Export dataset
+
+Expand **Project settings → Project & Checkpoints → Advanced & maintenance** and click **Export dataset** to package rendered takes from the current project (or a multi-project corpus) into a read-only `h3c-dataset-v1` training bundle. Use **Preview** to inspect matched counts and skipped takes before writing files, and configure filters for minimum rating, required/excluded tags, take kinds, and active-only takes:
+
+- **Continuation clips only:** Restricts the primary selection to continuation takes rather than standalone clips.
+- **Include parent clips for continuation pairs (even if filtered out)** (`include_lineage_parents`, **checked by default**): Automatically pulls in the parent clip required by each exported continuation take so continuation training pairs remain intact even if filters (such as minimum rating, tags, or **Continuation clips only**) would otherwise exclude the parent. Uncheck it only when you want strict filtering without pulling in parent lineage clips.
+
+For the full training and packaging workflow using exported `h3c-dataset-v1` bundles, see [Training and continuity weights](../continuity/training-and-weights.md#exporting-a-dataset-from-studio).
 
 ### New project
 

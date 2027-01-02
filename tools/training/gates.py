@@ -470,6 +470,7 @@ def evaluate_regression_gate(
 
     has_any_before = any(f"{rule.key}_before" in metrics for rule in pair_rules)
     present_pairs: list[tuple[PairMetricRule, Any, Any]] = []
+    skipped_both_none_pairs = 0
     for rule in pair_rules:
         b_key = f"{rule.key}_before"
         a_key = f"{rule.key}_after"
@@ -481,6 +482,7 @@ def evaluate_regression_gate(
             b_raw = metrics[b_key]
             a_raw = metrics[a_key]
             if rule.allow_both_none and b_raw is None and a_raw is None:
+                skipped_both_none_pairs += 1
                 continue
             present_pairs.append((rule, b_raw, a_raw))
         elif has_b or has_a:
@@ -534,6 +536,9 @@ def evaluate_regression_gate(
             if not pair_reasons and not improved_any:
                 pair_reasons.append("no validation metric improved over baseline")
             reasons.extend(pair_reasons)
+    elif skipped_both_none_pairs > 0:
+        checked = True
+        reasons.append("no measurable validation metric pairs available to evaluate")
 
     for path, val in find_non_finite_metric_items(metrics):
         has_non_overridable = True

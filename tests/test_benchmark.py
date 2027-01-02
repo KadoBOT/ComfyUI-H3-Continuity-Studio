@@ -255,6 +255,13 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
         self.assertEqual(s2_seam["overlap_lag"]["status"], "unavailable")
         self.assertEqual(s2_seam["phase_drift"]["status"], "unavailable")
         self.assertEqual(s2_seam["latent_overlap_mismatch"]["status"], "unavailable")
+        self.assertIsNone(report["summary"]["stale_overlap_count"])
+        g_stale_closed = benchmark.evaluate_gates(report, {"max_stale_overlaps": 0})
+        self.assertFalse(g_stale_closed["passed"])
+        self.assertEqual(len(g_stale_closed["failures"]), 1)
+        g_stale_allowed = benchmark.evaluate_gates(report, {"max_stale_overlaps": 0}, allow_missing=True)
+        self.assertTrue(g_stale_allowed["passed"])
+        self.assertTrue(g_stale_allowed["checks"][0].get("skipped"))
 
     def test_stale_latent_overlap_and_new_scene_anchor_reset(self):
         seq_dir = _build_sequence_fixture(
@@ -565,21 +572,32 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
             "stale_overlap_count",
             "seam_chroma_flag_count",
             "motion_speed_flag_count",
+            "post_guide_reset_count",
+            "localized_pop_count",
         ):
-            self.assertEqual(summary[count_key], 0)
+            self.assertIsNone(summary[count_key], f"Expected {count_key} to be None on all-cut sequence")
 
-        # Fail-closed when allow_missing=False, skipped when allow_missing=True.
+        # Fail-closed when allow_missing=False, skipped when allow_missing=True (both continuous and count gates).
+        all_count_gates = {
+            "max_seam_freezes": 0,
+            "max_seam_flashes": 0,
+            "max_stale_overlaps": 0,
+            "max_seam_chroma_flags": 0,
+            "max_motion_speed_flags": 0,
+            "max_post_guide_resets": 0,
+            "max_localized_pops": 0,
+        }
         res_closed = benchmark.evaluate_gates(
             report,
-            {"max_boundary_frame_mae": 10.0, "max_seam_luma_step": 5.0},
+            {"max_boundary_frame_mae": 10.0, "max_seam_luma_step": 5.0, **all_count_gates},
             allow_missing=False,
         )
         self.assertFalse(res_closed["passed"])
-        self.assertEqual(len(res_closed["failures"]), 2)
+        self.assertEqual(len(res_closed["failures"]), 2 + len(all_count_gates))
 
         res_opt = benchmark.evaluate_gates(
             report,
-            {"max_boundary_frame_mae": 10.0, "max_seam_luma_step": 5.0},
+            {"max_boundary_frame_mae": 10.0, "max_seam_luma_step": 5.0, **all_count_gates},
             allow_missing=True,
         )
         self.assertTrue(res_opt["passed"])
@@ -2252,7 +2270,8 @@ class ResetAndLocalizedPopParityTest(unittest.TestCase):
         self.assertTrue(pgr_mixed["post_guide_reset"])
         self.assertEqual(rep_mixed["summary"]["post_guide_reset_count"], 1)
         self.assertGreater(rep_mixed["summary"]["max_post_seam_jump_ratio"], 8.0)
-        self.assertEqual(rep_mixed["summary"]["localized_pop_count"], 0)
+        self.assertIsNone(rep_mixed["summary"]["localized_pop_count"])
+        self.assertIsNone(rep_mixed["summary"]["seam_flash_count"])
         self.assertIsNone(rep_mixed["summary"]["max_localized_pop_ratio"])
 
         # Absolute gates fail closed when reset count / jump ratio exceed limits
@@ -2263,11 +2282,18 @@ class ResetAndLocalizedPopParityTest(unittest.TestCase):
         self.assertFalse(g_fail["passed"])
         self.assertEqual(len(g_fail["failures"]), 2)
 
-        # Mixed-res has max_localized_pop_ratio=None -> fails closed unless allow_missing=True
-        g_missing = benchmark.evaluate_gates(rep_mixed, {"max_localized_pop_ratio": 4.0})
+        # Mixed-res has localized_pop_count, seam_flash_count, and max_localized_pop_ratio=None -> fail closed unless allow_missing=True
+        mixed_unmeasured_gates = {
+            "max_localized_pops": 0,
+            "max_seam_flashes": 0,
+            "max_localized_pop_ratio": 4.0,
+        }
+        g_missing = benchmark.evaluate_gates(rep_mixed, mixed_unmeasured_gates)
         self.assertFalse(g_missing["passed"])
-        g_allowed = benchmark.evaluate_gates(rep_mixed, {"max_localized_pop_ratio": 4.0}, allow_missing=True)
+        self.assertEqual(len(g_missing["failures"]), 3)
+        g_allowed = benchmark.evaluate_gates(rep_mixed, mixed_unmeasured_gates, allow_missing=True)
         self.assertTrue(g_allowed["passed"])
+        self.assertTrue(all(c.get("skipped") for c in g_allowed["checks"]))
 
         # CLI gate flags via measure_cli exit non-zero on reset failure
         buf = io.StringIO()
@@ -2330,10 +2356,165 @@ class ResetAndLocalizedPopParityTest(unittest.TestCase):
 
         # Empty segments default summary keys
         empty_summary = benchmark._summarize_segments([], {})
-        self.assertEqual(empty_summary["post_guide_reset_count"], 0)
+        self.assertEqual(empty_summary["segment_count"], 0)
+        self.assertEqual(empty_summary["evaluated_seam_count"], 0)
+        self.assertEqual(empty_summary["total_holds"], 0)
+        for count_key in (
+            "seam_freeze_count",
+            "seam_flash_count",
+            "stale_overlap_count",
+            "seam_chroma_flag_count",
+            "motion_speed_flag_count",
+            "post_guide_reset_count",
+            "localized_pop_count",
+        ):
+            self.assertIsNone(empty_summary[count_key], f"Expected empty summary {count_key} to be None")
         self.assertIsNone(empty_summary["max_post_seam_jump_ratio"])
-        self.assertEqual(empty_summary["localized_pop_count"], 0)
         self.assertIsNone(empty_summary["max_localized_pop_ratio"])
+
+    def test_unmeasured_seam_counts_fail_closed_in_relative_gates_and_render_dashes_in_markdown(self):
+        def _seg(idx: int, *, joined: bool, seam: dict | None = None) -> dict:
+            return {
+                "segment": idx,
+                "anchor_segment": 1,
+                "joined": joined,
+                "new_scene": False,
+                "delta_e76": 0.0 if idx == 1 else 0.5,
+                "lab": {"L": 50.0, "a": 0.0, "b": 0.0},
+                "saturation": 0.2,
+                "crush16": 0.0,
+                "crackle": 0.001,
+                "vignette": 0.01,
+                "holds": [],
+                "texture": [1.0],
+                "texture_ratio": [1.0],
+                "seam": seam or {},
+            }
+
+        # 1. Joined seam with unavailable checks -> all 7 counts are None.
+        unmeasured_seg = _seg(
+            2,
+            joined=True,
+            seam={
+                "video_join": {"status": "unavailable", "reason": "mixed resolution"},
+                "latent_overlap_mismatch": {"status": "unavailable", "reason": "absent"},
+                "post_guide_reset": {
+                    "source": "check_frames",
+                    "post_guide_reset": False,
+                    "post_seam_jump_ratio": 1.1,
+                    "post_reset_frame": None,
+                    "localized_pop": False,
+                    "localized_pop_ratio": None,
+                    "pop_cell": None,
+                },
+            },
+        )
+        unmeasured_summary = benchmark._summarize_segments([_seg(1, joined=False), unmeasured_seg], {})
+        self.assertEqual(unmeasured_summary["evaluated_seam_count"], 1)
+        self.assertEqual(unmeasured_summary["post_guide_reset_count"], 0)
+        for key in (
+            "seam_freeze_count",
+            "seam_flash_count",
+            "stale_overlap_count",
+            "seam_chroma_flag_count",
+            "motion_speed_flag_count",
+            "localized_pop_count",
+        ):
+            self.assertIsNone(unmeasured_summary[key], f"Expected {key} to be None when unmeasured")
+
+        # 2. post_guide_reset with source == "video_join" and finite localized_pop_ratio counts as measured.
+        pgr_vj_seg = _seg(
+            2,
+            joined=True,
+            seam={
+                "post_guide_reset": {
+                    "source": "video_join",
+                    "post_guide_reset": False,
+                    "post_seam_jump_ratio": 1.0,
+                    "post_reset_frame": None,
+                    "localized_pop": True,
+                    "localized_pop_ratio": 5.2,
+                    "pop_cell": [1, 2],
+                },
+            },
+        )
+        pgr_vj_summary = benchmark._summarize_segments([_seg(1, joined=False), pgr_vj_seg], {})
+        self.assertEqual(pgr_vj_summary["localized_pop_count"], 1)
+        self.assertEqual(pgr_vj_summary["post_guide_reset_count"], 0)
+
+        # 3. Partial coverage across multiple joined seams aggregates over measured seams.
+        measured_seg = _seg(
+            3,
+            joined=True,
+            seam={
+                "video_join": {
+                    "status": "ok",
+                    "seam_freeze": False,
+                    "seam_flash": True,
+                    "boundary_frame_mae": 1.5,
+                    "post_guide_reset": False,
+                    "post_seam_jump_ratio": 1.0,
+                    "localized_pop": False,
+                    "localized_pop_ratio": 1.2,
+                },
+                "seam_freeze": {"frozen": False},
+                "adjacent_chroma_step": {"delta_ab": 0.5, "wb_shift": 0.01, "flagged": False},
+                "motion_speed_ratio": {"ratio": 1.05, "flagged": True},
+                "latent_overlap_mismatch": {"status": "ok", "stale": True, "overlap_mad": 0.05},
+            },
+        )
+        partial_summary = benchmark._summarize_segments(
+            [_seg(1, joined=False), unmeasured_seg, measured_seg],
+            {},
+        )
+        self.assertEqual(partial_summary["evaluated_seam_count"], 2)
+        self.assertEqual(partial_summary["seam_freeze_count"], 0)
+        self.assertEqual(partial_summary["seam_flash_count"], 1)
+        self.assertEqual(partial_summary["stale_overlap_count"], 1)
+        self.assertEqual(partial_summary["seam_chroma_flag_count"], 0)
+        self.assertEqual(partial_summary["motion_speed_flag_count"], 1)
+        self.assertEqual(partial_summary["post_guide_reset_count"], 0)
+        self.assertEqual(partial_summary["localized_pop_count"], 0)
+
+        # 4. Baseline-relative delta and regression gates fail closed if either side has None.
+        unmeasured_rep = {"name": "unmeasured", "summary": unmeasured_summary, "slopes": {}, "segments": []}
+        measured_rep = {"name": "measured", "summary": partial_summary, "slopes": {}, "segments": []}
+
+        for cand, base in ((unmeasured_rep, measured_rep), (measured_rep, unmeasured_rep)):
+            g_delta_fail = benchmark.evaluate_gates(
+                cand,
+                {"max_delta:localized_pop_count": 0.0},
+                baseline=base,
+                regression_thresholds={"max_localized_pops": 0.0},
+            )
+            self.assertFalse(g_delta_fail["passed"])
+            self.assertEqual(len(g_delta_fail["failures"]), 2)
+
+            g_delta_skip = benchmark.evaluate_gates(
+                cand,
+                {"max_delta:localized_pop_count": 0.0},
+                baseline=base,
+                regression_thresholds={"max_localized_pops": 0.0},
+                allow_missing=True,
+            )
+            self.assertTrue(g_delta_skip["passed"])
+            self.assertTrue(all(c.get("skipped") for c in g_delta_skip["checks"]))
+
+        # 5. format_markdown and format_arms_markdown render None counts as "—" (not "None" or "0").
+        md = benchmark.format_markdown(unmeasured_rep)
+        self.assertIn("| Seam Freezes / Flashes | — / — |", md)
+        self.assertIn("| Post-Guide Resets / Localized Pops | 0 / — |", md)
+        self.assertNotIn("None", md)
+
+        arms_md = benchmark.format_arms_markdown(
+            {"base": measured_rep, "cand": unmeasured_rep},
+            scenario="unmeasured-check",
+            baseline="base",
+        )
+        self.assertIn("| `cand` |", arms_md)
+        cand_row = next(line for line in arms_md.splitlines() if line.startswith("| `cand` |"))
+        self.assertIn("| 0 | — | 0 | 1.100 | — | — | — |", cand_row)
+        self.assertNotIn("None", arms_md)
 
 
 if __name__ == "__main__":
