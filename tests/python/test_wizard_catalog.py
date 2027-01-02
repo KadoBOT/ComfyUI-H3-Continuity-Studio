@@ -195,6 +195,21 @@ class WizardCatalogTests(unittest.TestCase):
             f"matrix.views['mcp_api']['layout'] cites {match.group(1)} tools, but live mcp_adapter defines {expected_tools}",
         )
 
+        goals_by_id = {g["id"]: g for g in self.catalog["guided"]["goals"]}
+        self.assertIn("ai_automation", goals_by_id, "guided.goals must include 'ai_automation'")
+        ai_subtitle = goals_by_id["ai_automation"]["subtitle"]
+        ai_match = re.search(r"(\d+)\s+typed\s+tools", ai_subtitle)
+        self.assertIsNotNone(
+            ai_match,
+            f"guided.goals['ai_automation']['subtitle'] must state '<N> typed tools' count: {ai_subtitle!r}",
+        )
+        assert ai_match is not None
+        self.assertEqual(
+            int(ai_match.group(1)),
+            expected_tools,
+            f"guided.goals['ai_automation']['subtitle'] cites {ai_match.group(1)} tools, but live mcp_adapter defines {expected_tools}",
+        )
+
     def test_guided_cross_references_are_valid(self) -> None:
         node_ids = {n["id"] for n in self.catalog["nodes"]}
         tool_names = {t["name"] for t in self.catalog["tools"]}

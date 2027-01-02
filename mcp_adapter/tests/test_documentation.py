@@ -322,6 +322,19 @@ class DocumentationTest(unittest.TestCase):
             f"docs/MCP.md Tool catalog heading cites {catalog_match.group(1)} tools, expected {expected_tools}",
         )
 
+        guide_text = GUIDE_PATH.read_text(encoding="utf-8")
+        guide_ref_match = re.search(r"^##\s+Tool reference\s+\((\d+)\s+tools\)\s*$", guide_text, re.MULTILINE)
+        self.assertIsNotNone(
+            guide_ref_match,
+            "guide/automation/mcp.md must include '## Tool reference (<N> tools)'",
+        )
+        assert guide_ref_match is not None
+        self.assertEqual(
+            int(guide_ref_match.group(1)),
+            expected_tools,
+            f"guide/automation/mcp.md Tool reference heading cites {guide_ref_match.group(1)} tools, expected {expected_tools}",
+        )
+
         route_match = re.search(r"all\s+(\d+)\s+HTTP routes", mcp_text)
         self.assertIsNotNone(route_match, "docs/MCP.md must cite the total HTTP route count")
         assert route_match is not None
