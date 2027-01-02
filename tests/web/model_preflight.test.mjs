@@ -18,7 +18,7 @@ import {
   watchEvent,
 } from '../../web/h3c_render_watch.mjs';
 import { isolateVideoPrompt, videoOutputs } from '../../web/h3c_stills.mjs';
-import { Studio } from '../../web/h3c_studio.mjs?v=d0a1c82c358d';
+import { Studio } from '../../web/h3c_studio.mjs?v=d7317ed7c4cb';
 
 function setupStudioDom() {
   installDom();
@@ -1249,7 +1249,7 @@ test('Studio activity bar wires structured single-clip render failure recovery a
   assert.equal(studio.jumpFailedNodeButton.hidden, true);
   host.focusWorkflowNode = savedFocus;
 
-  // 5) Batch recovery exclusivity hides all single-clip recovery buttons.
+  // 5) Failed server batch exposes unified failure recovery buttons while keeping single-clip Retry/Dismiss exclusive.
   currentBatch = {
     id: 'b-fail-2',
     state: 'failed',
@@ -1267,13 +1267,200 @@ test('Studio activity bar wires structured single-clip render failure recovery a
   });
   studio.refresh();
   assert.equal(studio.retryBatchButton.hidden, false);
-  assert.equal(studio.editFailedClipButton.hidden, true);
+  assert.equal(studio.editFailedClipButton.hidden, false);
   assert.equal(studio.checkFailedModelsButton.hidden, true);
   assert.equal(studio.jumpFailedNodeButton.hidden, true);
-  assert.equal(studio.copyFailureButton.hidden, true);
-  assert.equal(studio.failureDiagnosticsButton.hidden, true);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
   assert.equal(studio.retryClipButton.hidden, true);
   assert.equal(studio.dismissClipButton.hidden, true);
+
+  studio.close();
+});
+
+test('Studio activity bar unifies server batch failure recovery for paused OOM, missing-model, and failed batches', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  studio.refreshHistory = () => {};
+  studio.showStory = () => {};
+  studio.syncSaveStatus = () => {};
+  studio.refreshProjectTrigger = () => {};
+  studio.renderNavigation = () => {};
+  studio.refreshPlayer = () => {};
+  studio.giveBack = () => {};
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const { batchProgressText } = await import('../../web/h3c_batch_client.mjs');
+
+  let currentWatch = idleWatch();
+  let currentBatch = null;
+  const focusedNodes = [];
+  const recheckCalls = [];
+  const inspected = [];
+  const selectedIndices = [];
+  const toasts = [];
+
+  studio.inspect = (target) => { inspected.push(target); };
+  studio.showStatusToast = (msg) => { toasts.push(msg); };
+
+  const host = {
+    feedNote: null,
+    feedMessage: null,
+    watch: () => currentWatch,
+    batchState: () => currentBatch,
+    batchActive: () => false,
+    progress: () => batchProgressText(currentBatch, currentWatch, { titleOf: (id) => host.titleOf(id) }),
+    runningBox: () => null,
+    titleOf: (id) => (id === '42' ? 'KSamplerAdvanced' : id === '1' ? 'Load Diffusion Model' : ''),
+    nodeTypeOf: () => '',
+    history: { endGroup() {} },
+    modelPreflightState: () => null,
+    failedSingleClipBox: () => null,
+    focusWorkflowNode: (id) => { focusedNodes.push(id); return true; },
+    recheckModelPreflight: async (opts) => { recheckCalls.push(opts); return { ok: true }; },
+    editor: {
+      host: { projectAttached: false },
+      selected: 0,
+      state: { boxes: [{ id: 'clip-1' }, { id: 'clip-2' }, { id: 'clip-3' }, { id: 'clip-4' }, { id: 'clip-5' }] },
+      select: (idx) => { selectedIndices.push(idx); host.editor.selected = idx; },
+      box: () => ({ id: 'clip-1' }),
+      fullLink: { hidden: true, getAttribute: () => null },
+      fullDownloadLink: { download: '' },
+      partialVideo: null,
+      previewVideo: null,
+      status: null,
+    },
+  };
+  studio.host = host;
+
+  // 1) Paused CUDA OOM batch on Clip 3 shows OOM hint + batch controls + 4 recovery buttons.
+  currentBatch = {
+    id: 'batch-oom-1',
+    state: 'paused',
+    pause_reason: 'step_failed',
+    mode: 'steps',
+    total_steps: 5,
+    current_index: 2,
+    completed_steps: 2,
+    current_label: 'Clip 3',
+    current_step: { kind: 'box', id: 'clip-3', number: 3, box_id: null, box_number: null, label: 'Clip 3' },
+    error: {
+      code: 'execution_error',
+      node_id: '42',
+      node_type: 'KSamplerAdvanced',
+      step_index: 2,
+      message: 'CUDA out of memory. Tried to allocate 2.00 GiB',
+    },
+  };
+  studio.refresh();
+  assert.match(studio.progressEl.textContent, /CUDA out of memory/);
+  assert.match(studio.progressEl.textContent, /Lower resolution, clip length, or VRAM usage/i);
+  assert.match(studio.progressEl.textContent, /2\/5 done/);
+  assert.equal(studio.resumeButton.hidden, false);
+  assert.equal(studio.skipStepButton.hidden, false);
+  assert.equal(studio.cancelBatchButton.hidden, false);
+  assert.equal(studio.editFailedClipButton.hidden, false);
+  assert.equal(studio.checkFailedModelsButton.hidden, true);
+  assert.equal(studio.jumpFailedNodeButton.hidden, false);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
+  assert.equal(studio.failureActionsRow.hidden, false);
+  assert.equal(studio.retryClipButton.hidden, true);
+  assert.equal(studio.dismissClipButton.hidden, true);
+  assert.equal(studio.activity.classList.contains('is-error'), true);
+
+  // Clicking Edit clip targets Clip 3 from batch.current_step.
+  studio.editFailedClipButton.click();
+  assert.deepEqual(selectedIndices, [2]);
+  assert.deepEqual(inspected[0], { kind: 'clip', box: 'clip-3', reveal: true });
+
+  // Clicking Jump to failing node focuses batch.error.node_id ('42').
+  studio.jumpFailedNodeButton.click();
+  assert.deepEqual(focusedNodes, ['42']);
+
+  // Clicking Copy error copies formatted batch error details.
+  const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const copied = [];
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText: async (text) => { copied.push(text); } } },
+    configurable: true,
+    writable: true,
+  });
+  try {
+    studio.copyFailureButton.click();
+    await flush();
+    assert.equal(copied.length, 1);
+    assert.match(copied[0], /Render failed \(CUDA out of memory\)/);
+    assert.match(copied[0], /Clip: 3/);
+    assert.match(copied[0], /KSamplerAdvanced \[#42\]/);
+    assert.match(copied[0], /Hint: Lower resolution/);
+  } finally {
+    if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+    else delete globalThis.navigator;
+  }
+
+  // 2) Fallback resolution from batch.steps[error.step_index] when current_step is absent (including layer box_id).
+  currentBatch = {
+    id: 'batch-fail-steps',
+    state: 'failed',
+    mode: 'steps',
+    total_steps: 5,
+    current_index: 3,
+    completed_steps: 3,
+    current_label: 'Clip 4 · V2',
+    current_step: null,
+    steps: [
+      { kind: 'box', id: 'clip-1', number: 1 },
+      { kind: 'box', id: 'clip-2', number: 2 },
+      { kind: 'box', id: 'clip-3', number: 3 },
+      { kind: 'layer', id: 'v2', box_id: 'clip-4', box_number: 4, label: 'Clip 4 · V2' },
+    ],
+    error: {
+      code: 'execution_error',
+      node_id: '42',
+      node_type: 'KSamplerAdvanced',
+      step_index: 3,
+      message: 'CUDA out of memory',
+    },
+  };
+  studio.refresh();
+  assert.equal(studio.editFailedClipButton.hidden, false);
+  studio.editFailedClipButton.click();
+  assert.equal(selectedIndices.at(-1), 3);
+  assert.deepEqual(inspected.at(-1), { kind: 'clip', box: 'clip-4', reveal: true });
+
+  // 3) Paused missing-model batch shows missing-model hint and exposes Check models.
+  currentBatch = {
+    id: 'batch-missing-1',
+    state: 'paused',
+    pause_reason: 'step_failed',
+    mode: 'steps',
+    total_steps: 4,
+    current_index: 0,
+    completed_steps: 0,
+    current_label: 'Clip 1',
+    current_step: { kind: 'box', id: 'clip-1', number: 1, label: 'Clip 1' },
+    error: {
+      code: 'execution_error',
+      node_id: '1',
+      node_type: 'UNETLoader',
+      step_index: 0,
+      message: "Value not in list: unet_name: 'missing.safetensors'",
+    },
+  };
+  studio.refresh();
+  assert.match(studio.progressEl.textContent, /Missing model file/);
+  assert.match(studio.progressEl.textContent, /Select an installed model file/i);
+  assert.equal(studio.editFailedClipButton.hidden, true);
+  assert.equal(studio.checkFailedModelsButton.hidden, false);
+  assert.equal(studio.jumpFailedNodeButton.hidden, false);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
+  studio.checkFailedModelsButton.click();
+  await flush();
+  assert.deepEqual(recheckCalls, [{ retry: false }]);
+  assert.ok(toasts.some((t) => /models look installed/i.test(t)));
 
   studio.close();
 });

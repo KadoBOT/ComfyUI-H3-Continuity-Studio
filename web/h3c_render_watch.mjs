@@ -478,8 +478,27 @@ function renderFailureActions(category, node) {
   return actions;
 }
 
+export function normalizeRenderFailure(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const node = String(raw.node ?? raw.node_id ?? '').trim();
+  const type = String(raw.type ?? raw.node_type ?? '').trim();
+  const message = String(raw.message ?? raw.exception_message ?? '').trim();
+  const code = typeof raw.code === 'string' ? raw.code.trim() : '';
+  const rawStepIndex = raw.step_index ?? raw.stepIndex;
+  const stepIndex = Number.isInteger(rawStepIndex) && rawStepIndex >= 0 ? rawStepIndex : null;
+  if (!node && !type && !message && !code) return null;
+  const normalized = { node, type, message };
+  if (code) normalized.code = code;
+  if (stepIndex != null) {
+    normalized.step_index = stepIndex;
+    normalized.stepIndex = stepIndex;
+  }
+  return normalized;
+}
+
 export function classifyRenderFailure(failure) {
-  if (!failure || typeof failure !== 'object') {
+  const normalized = normalizeRenderFailure(failure);
+  if (!normalized) {
     return {
       category: 'node_error',
       label: 'Node error',
@@ -487,9 +506,7 @@ export function classifyRenderFailure(failure) {
       actions: renderFailureActions('node_error', ''),
     };
   }
-  const message = String(failure.message ?? '').trim();
-  const type = String(failure.type ?? '').trim();
-  const node = String(failure.node ?? '').trim();
+  const { message, type, node } = normalized;
   const combined = `${type} ${message}`.trim();
   if (CUDA_OOM_RE.test(combined)) {
     return {
@@ -516,11 +533,10 @@ export function classifyRenderFailure(failure) {
 }
 
 export function formatRenderFailureForCopy(failure, { titleOf = () => '', box = null } = {}) {
-  if (!failure || typeof failure !== 'object') return '';
-  const classified = classifyRenderFailure(failure);
-  const node = String(failure.node ?? '').trim();
-  const type = String(failure.type ?? '').trim();
-  const message = String(failure.message ?? '').trim();
+  const normalized = normalizeRenderFailure(failure);
+  if (!normalized) return '';
+  const classified = classifyRenderFailure(normalized);
+  const { node, type, message } = normalized;
   const title = node && typeof titleOf === 'function' ? String(titleOf(node) ?? '').trim() : '';
   const nodeLabel = title && type && title !== type
     ? `${title} (${type})`

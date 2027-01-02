@@ -243,7 +243,23 @@ test('batchProgressText formats every batch state and isolates unrelated watch s
       current_label: 'Clip 3',
       error: {code: 'execution_error', message: 'CUDA out of memory'},
     }),
-    'Batch paused after failed step (Clip 3: CUDA out of memory) (2/5 done). Retry, skip step, or cancel.',
+    'Batch paused · CUDA out of memory (Clip 3: CUDA out of memory) (2/5 done) — Lower resolution, clip length, or VRAM usage, then retry.',
+  );
+  assert.equal(
+    batchProgressText({
+      state: 'paused',
+      total_steps: 5,
+      completed_steps: 2,
+      pause_reason: 'step_failed',
+      current_label: 'Clip 3',
+      error: {
+        code: 'execution_error',
+        node_id: '42',
+        node_type: 'UNETLoader',
+        message: "Value not in list: unet_name: 'missing.safetensors'",
+      },
+    }),
+    "Batch paused · Missing model file (Clip 3 · UNETLoader: Value not in list: unet_name: 'missing.safetensors') (2/5 done) — Select an installed model file in the loader node, then retry.",
   );
   assert.equal(
     batchProgressText({
@@ -265,7 +281,17 @@ test('batchProgressText formats every batch state and isolates unrelated watch s
       current_label: 'Clip 7',
       error: {code: 'execution_error', message: 'Out of memory'},
     }),
-    'Batch failed (Clip 7: Out of memory) · 133 runs remaining.',
+    'Batch failed · CUDA out of memory (Clip 7: Out of memory) · 133 runs remaining — Lower resolution, clip length, or VRAM usage, then retry.',
+  );
+  assert.equal(
+    batchProgressText({
+      state: 'failed',
+      total_steps: 4,
+      completed_steps: 1,
+      current_label: 'Clip 2',
+      error: {code: 'execution_error', node_id: '12', node_type: 'CustomNode', message: 'RuntimeError: shape mismatch'},
+    }),
+    'Batch failed · Node error (Clip 2 · CustomNode: RuntimeError: shape mismatch) · 3 runs remaining — Check the failing node settings or ComfyUI log, then retry.',
   );
 
   assert.equal(

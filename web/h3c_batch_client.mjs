@@ -1,5 +1,5 @@
 // Pure client and status-copy helpers for /h3c/timeline/batches*. Zero DOM and zero ComfyUI imports.
-import { estimateRemainingMs, formatDuration, stageLabel } from './h3c_render_watch.mjs?v=778a7265822b';
+import { classifyRenderFailure, estimateRemainingMs, formatDuration, normalizeRenderFailure, stageLabel } from './h3c_render_watch.mjs?v=4cd4eee159c2';
 import { formatUserError } from './h3c_copy.mjs?v=57ebc74834cd';
 
 export const BATCHES_URL = '/h3c/timeline/batches';
@@ -23,6 +23,11 @@ export function isBatchPaused(batch) {
 
 export function isBatchPausedOnError(batch) {
   return Boolean(batch && batch.state === 'paused' && ERROR_PAUSE_REASONS.has(batch.pause_reason));
+}
+
+export function isBatchFailed(batch) {
+  if (!batch) return false;
+  return batch.state === 'failed' || (batch.state === 'paused' && batch.pause_reason === 'step_failed');
 }
 
 export function isBatchRecoverable(batch) {
@@ -297,11 +302,16 @@ export function batchProgressText(batch, watch = null, options = {}) {
       return `Batch queued (${runCount(total)}) · waiting for another workflow`;
     case 'paused': {
       if (batch.pause_reason === 'step_failed') {
+        const failure = normalizeRenderFailure(batch.error);
+        const classified = classifyRenderFailure(failure);
         const label = cleanLine(batch.current_label);
-        const message = cleanLine(batch.error?.message);
-        const detail = [label, message].filter(Boolean).join(': ');
+        const nodeName = cleanLine(failure?.node ? (titleOf(failure.node) || failure.type) : (failure?.type || ''));
+        const message = cleanLine(failure?.message);
+        const subject = [label, nodeName].filter(Boolean).join(' · ');
+        const detail = [subject, message].filter(Boolean).join(': ');
         const context = detail ? ` (${detail})` : '';
-        return `Batch paused after failed step${context} (${completed}/${total} done). Retry, skip step, or cancel.`;
+        const hint = classified.hint ? ` — ${classified.hint}` : '';
+        return `Batch paused · ${classified.label}${context} (${completed}/${total} done)${hint}`;
       }
       if (batch.pause_reason === 'step_interrupted') {
         const label = cleanLine(batch.current_label);
@@ -316,11 +326,16 @@ export function batchProgressText(batch, watch = null, options = {}) {
     }
     case 'failed': {
       const left = Math.max(0, total - completed);
+      const failure = normalizeRenderFailure(batch.error);
+      const classified = classifyRenderFailure(failure);
       const label = cleanLine(batch.current_label);
-      const message = cleanLine(batch.error?.message);
-      const detail = [label, message].filter(Boolean).join(': ');
+      const nodeName = cleanLine(failure?.node ? (titleOf(failure.node) || failure.type) : (failure?.type || ''));
+      const message = cleanLine(failure?.message);
+      const subject = [label, nodeName].filter(Boolean).join(' · ');
+      const detail = [subject, message].filter(Boolean).join(': ');
       const context = detail ? ` (${detail})` : '';
-      return `Batch failed${context} · ${runCount(left)} remaining.`;
+      const hint = classified.hint ? ` — ${classified.hint}` : '';
+      return `Batch failed · ${classified.label}${context} · ${runCount(left)} remaining${hint}`;
     }
     case 'cancelled': {
       if (!NOTICE_CANCEL_CODES.has(batch.error?.code)) return null;

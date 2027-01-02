@@ -340,6 +340,62 @@ test('Studio.refresh renders determinate/indeterminate inline progress bar even 
   assert.equal(studio.connectionPill.classList.contains('is-stalled'), true);
   assert.equal(studio.stopButton.hidden, false, 'render remains active and stoppable');
 
+  // 5) Active 5-step server batch with completed_steps: 3 and watch.total: 0 -> determinate 60% bar
+  currentWatch = idleWatch();
+  currentBatch = {
+    id: 'batch-prog-1',
+    state: 'running',
+    total_steps: 5,
+    current_index: 3,
+    completed_steps: 3,
+    current_label: 'Clip 4',
+    current_prompt_id: 'p-batch-4',
+    pause_requested: false,
+    pause_reason: '',
+    error: null,
+  };
+  studio.refresh();
+  assert.equal(studio.progressBar.hidden, false);
+  assert.equal(studio.progressBar.classList.contains('is-indeterminate'), false);
+  assert.equal(studio.progressBarFill.style.width, '60%');
+  assert.equal(studio.progressBar.getAttribute('aria-valuenow'), '60');
+  assert.equal(studio.progressBar.getAttribute('aria-valuemin'), '0');
+  assert.equal(studio.progressBar.getAttribute('aria-valuemax'), '100');
+
+  // 6) Active batch blends matching live sampler step fraction (3 + 4/8) / 5 = 70%
+  currentWatch = watchEvent(idleWatch(), 'execution_start', { prompt_id: 'p-batch-4' }, now - 2000);
+  currentWatch = watchEvent(currentWatch, 'progress', { prompt_id: 'p-batch-4', value: 4, max: 8 }, now - 500);
+  studio.refresh();
+  assert.equal(studio.progressBar.classList.contains('is-indeterminate'), false);
+  assert.equal(studio.progressBarFill.style.width, '70%');
+  assert.equal(studio.progressBar.getAttribute('aria-valuenow'), '70');
+
+  // 7) Unrelated prompt does not skew active batch percentage
+  currentWatch = watchEvent(idleWatch(), 'execution_start', { prompt_id: 'p-other' }, now - 2000);
+  currentWatch = watchEvent(currentWatch, 'progress', { prompt_id: 'p-other', value: 7, max: 8 }, now - 500);
+  studio.refresh();
+  assert.equal(studio.progressBarFill.style.width, '60%');
+  assert.equal(studio.progressBar.getAttribute('aria-valuenow'), '60');
+
+  // 8) Paused failed batch with 2/5 completed renders 40% determinate warning bar
+  currentWatch = idleWatch();
+  currentBatch = {
+    id: 'batch-prog-2',
+    state: 'paused',
+    pause_reason: 'step_failed',
+    total_steps: 5,
+    current_index: 2,
+    completed_steps: 2,
+    current_label: 'Clip 3',
+    error: { code: 'execution_error', message: 'CUDA out of memory' },
+  };
+  studio.refresh();
+  assert.equal(studio.progressBar.hidden, false);
+  assert.equal(studio.progressBar.classList.contains('is-indeterminate'), false);
+  assert.equal(studio.progressBar.classList.contains('is-warn'), true);
+  assert.equal(studio.progressBarFill.style.width, '40%');
+  assert.equal(studio.progressBar.getAttribute('aria-valuenow'), '40');
+
   // Clean up timer
   studio.close();
   assert.equal(studio._progressTickTimer, null);

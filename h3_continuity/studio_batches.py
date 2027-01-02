@@ -89,7 +89,7 @@ def _default_next_seed() -> int:
 
 
 def _current_step_info(state: Any, steps: list[Any], current_index: int) -> dict[str, Any] | None:
-    if state not in ACTIVE_STATES:
+    if state not in ACTIVE_STATES and state != "failed":
         return None
     if not (0 <= current_index < len(steps)) or not isinstance(steps[current_index], dict):
         return None
