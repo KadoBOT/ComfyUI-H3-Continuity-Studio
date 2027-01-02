@@ -302,7 +302,7 @@ test('Studio single-clip viewer disables native loop on padded stacks, clamps he
 
   // 1. Mount a padded stack video; native loop must be false even though logical loop is enabled.
   studio.showVideo('/view?filename=stack@a.mp4', { view: 'take', box: 'a', stacked: '1' });
-  const video = studio.screen.firstElementChild;
+  const video = studio.activeVideo();
   assert.ok(video);
   assert.equal(video.loop, false, 'native video.loop must be false for padded stacks');
 
@@ -345,7 +345,7 @@ test('Studio single-clip viewer disables native loop on padded stacks, clamps he
   try {
     studio.screen.replaceChildren();
     studio.showVideo('/view?filename=stack@a.mp4&cached=1', { view: 'take', box: 'a', stacked: '1' });
-    const cachedVideo = studio.screen.firstElementChild;
+    const cachedVideo = studio.activeVideo();
     assert.ok(Math.abs(cachedVideo.currentTime - 0.5) < 1e-6, `expected immediate readyState>=1 clamp to 0.5s, got ${cachedVideo.currentTime}`);
   } finally {
     document.createElement = origCreateElement;

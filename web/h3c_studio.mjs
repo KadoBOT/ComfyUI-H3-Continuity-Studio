@@ -16,14 +16,15 @@ import { addPictures } from './h3c_pictures.mjs?v=130d46306e48';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5443fe82f2be';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=518991dceadd';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=69d784027da1';
+import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
 import {
   ComparePlayer,
   describeCandidate,
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=7f9b6bb80da4';
+} from './h3c_compare_player.mjs?v=d4ac7bed7d9c';
 import {historyShortcut} from './h3c_history.mjs?v=a95ce4ce3274';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -34,7 +35,7 @@ import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=1027280ab8eb';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6dfeb00a5129';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=bf29e62fcb80';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=f277e3b09179';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=f47d5c069896';
@@ -12804,6 +12805,57 @@ export class Studio {
     return Boolean(root.isConnected);
   }
 
+  _isVideoStageMounted() {
+    const root = this.videoStage?.root;
+    if (!root || !this.screen) return false;
+    if (this.screen.firstElementChild === root) return true;
+    if (typeof this.screen.contains === 'function') return this.screen.contains(root);
+    return Boolean(root.isConnected);
+  }
+
+  _isVideoMounted(video) {
+    if (!video || !this.screen) return false;
+    if (this.screen.firstElementChild === video) return true;
+    if (this.videoStage?.video === video && this._isVideoStageMounted()) return true;
+    return typeof this.screen.contains === 'function' ? this.screen.contains(video) : false;
+  }
+
+  _activeViewportOwner() {
+    if (this._isSequenceMounted?.() && this.sequencePlayer) return this.sequencePlayer;
+    if (this._isCompareMounted?.() && this.comparePlayer) return this.comparePlayer;
+    if (this._isVideoStageMounted?.() && this.videoStage) return this.videoStage;
+    return null;
+  }
+
+  _resetActiveViewerZoom({ emit = false } = {}) {
+    const owner = this._activeViewportOwner?.();
+    if (owner) {
+      owner.resetViewerZoom?.({ emit });
+    } else {
+      this.sequencePlayer?.resetViewerZoom?.({ emit });
+      this.comparePlayer?.resetViewerZoom?.({ emit });
+      this.videoStage?.resetViewerZoom?.({ emit });
+    }
+  }
+
+  _viewerViewportOptions() {
+    return {
+      viewerZoom: this._hasActiveStageOverlay?.() ? 'fit' : (this.layout?.viewerZoom ?? 'fit'),
+      viewerGuide: this.layout?.viewerGuide ?? 'off',
+      isViewerInteractionBlocked: () => Boolean(this._hasActiveStageOverlay?.()),
+      onViewerTransformChange: () => {
+        this.syncStageMaskPreview?.();
+      },
+      onViewerPrefsChange: ({ viewerZoom, viewerGuide }) => {
+        if (this.layout) {
+          this.layout.viewerZoom = normalizeViewerZoom(viewerZoom);
+          this.layout.viewerGuide = normalizeViewerGuide(viewerGuide);
+          this._scheduleSaveLayout?.();
+        }
+      },
+    };
+  }
+
   _mediaOf(active) {
     if (!active) return null;
     return active.kind === 'video' ? active.video : active.player;
@@ -12811,6 +12863,7 @@ export class Studio {
 
   activeVideo() {
     if (this._isSequenceMounted() || this._isCompareMounted()) return null;
+    if (this._isVideoStageMounted?.() && this.videoStage?.video) return this.videoStage.video;
     const direct = this.screen?.firstElementChild;
     if (direct?.matches?.('video:not(.h3cx-live)')) return direct;
     const found = this.screen?.querySelector?.('video:not(.h3cx-live)') ?? null;
@@ -14358,7 +14411,7 @@ export class Studio {
   setForceBaseTake(enabled) {
     const next = Boolean(enabled);
     if (next) {
-      this.sequencePlayer?.resetViewerZoom?.({ emit: false });
+      this._resetActiveViewerZoom?.({ emit: false });
     }
     if (next === this._forceBaseTake) return;
     if (next) {
@@ -14385,7 +14438,7 @@ export class Studio {
 
   openStageBoxOverlay(config = {}) {
     if (!this.stage) return false;
-    this.sequencePlayer?.resetViewerZoom?.({ emit: false });
+    this._resetActiveViewerZoom?.({ emit: false });
     if (this.patchInspector?._maskOpen) {
       this.patchInspector.closeMaskEditor({ restoreFocus: false, keepBaseTake: Boolean(config.forceBaseTake) });
     }
@@ -14590,7 +14643,7 @@ export class Studio {
           this._clearRegionPlayback = null;
           this._activeRangeLoopKey = null;
         }
-        if (this.screen.firstElementChild === video) this.syncVideoLoop(video);
+        if (this._isVideoMounted(video)) this.syncVideoLoop(video);
         this.syncTransport?.();
       };
       const begin = () => {
@@ -14625,7 +14678,7 @@ export class Studio {
         this._clearRegionPlayback = null;
         this._activeRangeLoopKey = null;
       }
-      if (this.screen.firstElementChild === video) this.syncVideoLoop(video);
+      if (this._isVideoMounted(video)) this.syncVideoLoop(video);
     };
     const onTime = () => {
       if (video.currentTime < end) return;
@@ -15691,8 +15744,16 @@ export class Studio {
       if (typeof prevCompare.destroy === 'function') prevCompare.destroy();
       else prevCompare.release?.();
     }
+    const prevVideoStage = this.videoStage;
+    const keepVideoStage = Boolean(prevVideoStage?.root && nodes.length === 1 && nodes[0] === prevVideoStage.root);
+    if (prevVideoStage && !keepVideoStage) {
+      this.videoStage = null;
+      if (typeof prevVideoStage.destroy === 'function') prevVideoStage.destroy();
+      else prevVideoStage.release?.();
+    }
     const keptExisting = (keepSequence && this.screen.firstElementChild === prevPlayer.root)
-      || (keepCompare && this.screen.firstElementChild === prevCompare.root);
+      || (keepCompare && this.screen.firstElementChild === prevCompare.root)
+      || (keepVideoStage && this.screen.firstElementChild === prevVideoStage.root);
     if (!keptExisting) {
       this._stageMaskLayoutDirty = true;
       for (const video of this.screen.querySelectorAll('video:not(.h3cx-live)')) {
@@ -15754,7 +15815,9 @@ export class Studio {
   syncPlayhead(target) {
     const media = (target?.kind === 'sequence' || target?.kind === 'compare') ? target.player
       : target?.kind === 'video' ? target.video : target;
-    const node = (media === this.sequencePlayer || media === this.comparePlayer || media?.root) ? media.root : media;
+    const node = (media === this.sequencePlayer || media === this.comparePlayer || media?.root)
+      ? media.root
+      : (this.videoStage?.video === media ? this.videoStage.root : media);
     if (!node || this.screen.firstElementChild !== node) return;
     this.host?.editor.setPlayhead?.(this.timelineFrameOf(media));
     if (!this.host?.editor?.onPlayheadChange) this.syncTransport?.();
@@ -15833,10 +15896,14 @@ export class Studio {
     if (this.view === 'chosen' && (this.chosen?.bridge || this.chosen?.patch)) {
       return false;
     }
-    if (this._isSequenceMounted?.() && this.sequencePlayer) {
-      const z = this.sequencePlayer.viewerZoom;
-      const px = Number(this.sequencePlayer.panX) || 0;
-      const py = Number(this.sequencePlayer.panY) || 0;
+    const viewportOwner = (this._isSequenceMounted?.() && this.sequencePlayer)
+      || (this._isCompareMounted?.() && this.comparePlayer)
+      || (this._isVideoStageMounted?.() && this.videoStage)
+      || null;
+    if (viewportOwner) {
+      const z = viewportOwner.viewerZoom;
+      const px = Number(viewportOwner.panX) || 0;
+      const py = Number(viewportOwner.panY) || 0;
       if ((z != null && z !== 'fit') || px !== 0 || py !== 0) {
         return false;
       }
@@ -15868,7 +15935,9 @@ export class Studio {
   _alignStageMaskPreview(stageVideo = null) {
     const canvas = this.stageMaskPreview;
     if (!canvas?.style) return;
-    if (!this._isSequenceMounted?.()) {
+    const seqMounted = Boolean(this._isSequenceMounted?.());
+    const videoStageMounted = !seqMounted && Boolean(this._isVideoStageMounted?.());
+    if (!seqMounted && !videoStageMounted) {
       this._observeStageMaskRefEl(null);
       if (
         !this._stageMaskLayoutDirty
@@ -15883,15 +15952,15 @@ export class Studio {
       this._stageMaskLayoutDirty = false;
       return;
     }
-    const refEl = this.sequencePlayer?._stage
-      ?? this.sequencePlayer?.root?.querySelector?.('.h3csp-stage')
-      ?? stageVideo
-      ?? null;
+    const modeKey = seqMounted ? 'sequence' : 'videoStage';
+    const refEl = seqMounted
+      ? (this.sequencePlayer?._stage ?? this.sequencePlayer?.root?.querySelector?.('.h3csp-stage') ?? stageVideo ?? null)
+      : (this.videoStage?._stage ?? this.videoStage?.root?.querySelector?.('.h3csv-stage') ?? stageVideo ?? null);
     this._observeStageMaskRefEl(refEl);
     if (
       this._stageMaskResizeObserver
       && !this._stageMaskLayoutDirty
-      && this._stageMaskLayoutMode === 'sequence'
+      && this._stageMaskLayoutMode === modeKey
       && this._stageMaskLayoutRefEl === refEl
     ) {
       return;
@@ -15911,7 +15980,7 @@ export class Studio {
       canvas.style.bottom = 'auto';
       canvas.style.width = `${refRect.width}px`;
       canvas.style.height = `${refRect.height}px`;
-      this._stageMaskLayoutMode = 'sequence';
+      this._stageMaskLayoutMode = modeKey;
       this._stageMaskLayoutRefEl = refEl;
       this._stageMaskLayoutDirty = false;
     } else {
@@ -16043,7 +16112,10 @@ export class Studio {
 
   syncStageMaskPreview() {
     if (this._hasActiveStageOverlay()) {
-      this.sequencePlayer?.resetViewerZoom?.({ emit: false });
+      this._resetActiveViewerZoom?.({ emit: false });
+    }
+    if (this.patchInspector?._maskOpen) {
+      this.patchInspector._alignMaskCanvasWrap?.();
     }
     const canvas = this.stageMaskPreview;
     if (!canvas) return;
@@ -16350,19 +16422,7 @@ export class Studio {
         onPlaybackResolutionChange: (resolution) => {
           this.setPlaybackResolution(resolution);
         },
-        viewerZoom: this._hasActiveStageOverlay() ? 'fit' : (this.layout?.viewerZoom ?? 'fit'),
-        viewerGuide: this.layout?.viewerGuide ?? 'off',
-        isViewerInteractionBlocked: () => this._hasActiveStageOverlay(),
-        onViewerTransformChange: () => {
-          this.syncStageMaskPreview?.();
-        },
-        onViewerPrefsChange: ({viewerZoom, viewerGuide}) => {
-          if (this.layout) {
-            this.layout.viewerZoom = normalizeViewerZoom(viewerZoom);
-            this.layout.viewerGuide = normalizeViewerGuide(viewerGuide);
-            this._scheduleSaveLayout();
-          }
-        },
+        ...this._viewerViewportOptions(),
         onTimeUpdate: () => {
           if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           this.syncPlayhead(player);
@@ -16468,6 +16528,7 @@ export class Studio {
         canUseB,
         useBTitle,
         dataset,
+        ...this._viewerViewportOptions(),
         shortcutPrefs: this.getShortcutPrefs(),
         onTimeChange: () => this.syncPlayhead(player),
         onStateChange: () => {
@@ -16523,6 +16584,7 @@ export class Studio {
         dataset,
         preserveTime: sameClip,
       });
+      if (this._hasActiveStageOverlay?.()) player.resetViewerZoom?.({ emit: false });
     }
     if (this.badge) {
       setText(this.badge, '');
@@ -16548,14 +16610,13 @@ export class Studio {
 
   // `shown` is {view, box}: what the video is, for the playhead.
   showVideo(src, shown = {}) {
-    const current = this.screen.firstElementChild;
     const resume = this.resumeAt;
     this.resumeAt = null;
     const applyResume = (target, targetResume) => {
       if (!targetResume) return;
       const rawTime = Number.isFinite(targetResume.time) ? Math.max(0, targetResume.time) : 0;
       const seekAndPlay = () => {
-        if (this.screen.firstElementChild !== target) return;
+        if (!this._isVideoMounted(target)) return;
         const duration = Number.isFinite(target.duration) && target.duration >= 0 ? target.duration : null;
         target.currentTime = duration != null ? Math.min(rawTime, duration) : rawTime;
         this.syncPlayhead(target);
@@ -16594,7 +16655,7 @@ export class Studio {
           },
           fps: FPS,
           loop: () => Boolean(target.loop),
-          isActive: () => this.screen.firstElementChild === target
+          isActive: () => this._isVideoMounted(target)
             && target.isConnected !== false
             && !this.isTimelineExpanded?.(),
           onFrame: () => this.syncPlayhead(target),
@@ -16610,21 +16671,25 @@ export class Studio {
         target._h3cReverseStepper = null;
       }
     };
-    if (current?.matches('video:not(.h3cx-live)') && current.getAttribute('src') === src) {
-      if (current.dataset.view !== (shown.view ?? '') || current.dataset.box !== (shown.box ?? '')
-        || (current.dataset.stacked ?? '') !== (shown.stacked ?? '')) {
-        Object.assign(current.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
-        this.syncPlayhead(current);
+    const existingStage = this._isVideoStageMounted() ? this.videoStage : null;
+    const currentVideo = existingStage?.video ?? null;
+    if (currentVideo && currentVideo.getAttribute('src') === src) {
+      if (currentVideo.dataset.view !== (shown.view ?? '') || currentVideo.dataset.box !== (shown.box ?? '')
+        || (currentVideo.dataset.stacked ?? '') !== (shown.stacked ?? '')) {
+        Object.assign(currentVideo.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
+        Object.assign(existingStage.root.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
+        this.syncPlayhead(currentVideo);
       }
-      const hadReverseStepper = Boolean(current._h3cReverseStepper);
-      const wasPlayingForward = !current.paused && !hadReverseStepper;
-      applyVideoRetime(current);
-      this.syncVideoLoop(current);
-      if (!resume && wasPlayingForward && current._h3cReverseStepper) {
-        this._startReverseStepper(current, current.currentTime);
+      if (this._hasActiveStageOverlay?.()) existingStage.resetViewerZoom?.({emit: false});
+      const hadReverseStepper = Boolean(currentVideo._h3cReverseStepper);
+      const wasPlayingForward = !currentVideo.paused && !hadReverseStepper;
+      applyVideoRetime(currentVideo);
+      this.syncVideoLoop(currentVideo);
+      if (!resume && wasPlayingForward && currentVideo._h3cReverseStepper) {
+        this._startReverseStepper(currentVideo, currentVideo.currentTime);
         this.syncTransport?.();
       }
-      applyResume(current, resume);
+      applyResume(currentVideo, resume);
       return;
     }
     const video = el('video');
@@ -16723,7 +16788,23 @@ export class Studio {
       };
       requestAnimationFrame(tick);
     });
-    this.setScreen(video);
+    const editor = this.host?.editor;
+    const tlSize = this.host?.timelineSize?.() ?? editor?.host?.timelineSize?.() ?? null;
+    const width = Array.isArray(tlSize) ? tlSize[0] : tlSize?.width;
+    const height = Array.isArray(tlSize) ? tlSize[1] : tlSize?.height;
+    const stage = new SingleClipStage(video, {
+      width,
+      height,
+      ...this._viewerViewportOptions(),
+    });
+    Object.assign(stage.root.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
+    if (this.videoStage && this.videoStage !== stage) {
+      const prev = this.videoStage;
+      this.videoStage = null;
+      prev.destroy?.();
+    }
+    this.videoStage = stage;
+    this.setScreen(stage.root);
     applyResume(video, resume);
     if (!resume && (video.readyState ?? 0) >= 1) clampStackedHandleBounds(true);
     sync();

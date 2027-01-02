@@ -166,7 +166,7 @@ test('clicking Full video triggers draft build when unbuilt and skips build when
   editor.fullLink.hidden = false;
   editor.fullLink.setAttribute('href', '/view/seq_draft.mp4');
   studio.refreshPlayer(idleWatch());
-  assert.equal(studio.screen.firstElementChild.src, '/view/seq_draft.mp4');
+  assert.equal(studio.activeVideo().src, '/view/seq_draft.mp4');
   assert.equal(studio.badge.textContent, 'Draft preview · seams not blended');
   assert.equal(studio.pendingFullPlay, false);
 
@@ -226,7 +226,7 @@ test('playRegion triggers draft build when unbuilt and seeks when ready, and lea
   editor.fullLink.setAttribute('href', '/view/seq_draft.mp4');
   studio.refreshPlayer(idleWatch());
   assert.equal(studio.view, 'take');
-  assert.equal(studio.screen.firstElementChild.src, '/view/a.mp4');
+  assert.equal(studio.activeVideo().src, '/view/a.mp4');
 
   // Now verify pendingRegion seeks cleanly when user stays in full view!
   const case2 = makeStudio({
@@ -244,7 +244,7 @@ test('playRegion triggers draft build when unbuilt and seeks when ready, and lea
   case2.editor.fullLink.setAttribute('href', '/view/seq_draft.mp4');
   case2.studio.refreshPlayer(idleWatch());
   assert.equal(case2.studio.pendingRegion, null);
-  assert.equal(case2.studio.screen.firstElementChild.currentTime, 2.0);
+  assert.equal(case2.studio.activeVideo().currentTime, 2.0);
 });
 
 test('Play join button is visible inside Studio (.h3cx-studio) when clips around join are rendered', () => {
@@ -308,7 +308,7 @@ test('pendingFullPlay forces autoplay across paused so_far placeholder and clear
   studio.openFullView();
   assert.equal(studio.pendingFullPlay, true);
   // Placeholder video is loaded paused while clip 2 builds.
-  const placeholder = studio.screen.firstElementChild;
+  const placeholder = studio.activeVideo();
   assert.equal(placeholder.src, '/view/seq_sofar_1.mp4');
   assert.equal(placeholder.paused, true);
 
@@ -322,8 +322,8 @@ test('pendingFullPlay forces autoplay across paused so_far placeholder and clear
   editor.previewVideo = {boxes: 2, total: 3};
   editor.fullLink.setAttribute('href', '/view/seq_sofar_2.mp4');
   studio.refreshPlayer(idleWatch());
-  assert.equal(studio.screen.firstElementChild.src, '/view/seq_sofar_2.mp4');
-  assert.equal(studio.screen.firstElementChild.autoplay, true, 'updated so_far must honor pendingFullPlay');
+  assert.equal(studio.activeVideo().src, '/view/seq_sofar_2.mp4');
+  assert.equal(studio.activeVideo().autoplay, true, 'updated so_far must honor pendingFullPlay');
 
   // Closing Studio must clear pendingFullPlay and pendingRegion so they never leak to another Timeline.
   studio.pendingFullPlay = true;
@@ -553,9 +553,9 @@ test('Export master from SequencePlayer builds master and switches cleanly to si
 
   assert.equal(released, 1, 'SequencePlayer must be released when switching to Master MP4');
   assert.equal(studio.sequencePlayer, null);
-  assert.equal(studio.screen.firstElementChild.tagName, 'VIDEO');
-  assert.equal(studio.screen.firstElementChild.src, '/view/seq_full.mp4');
-  assert.equal(studio.screen.firstElementChild.currentTime, 1.5, 'preserves playback moment across switch');
+  assert.equal(studio.activeVideo().tagName, 'VIDEO');
+  assert.equal(studio.activeVideo().src, '/view/seq_full.mp4');
+  assert.equal(studio.activeVideo().currentTime, 1.5, 'preserves playback moment across switch');
   assert.equal(studio.exportMasterButton.hidden, true);
   assert.equal(studio.badge.textContent, '');
 });

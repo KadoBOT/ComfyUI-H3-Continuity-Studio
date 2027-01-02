@@ -2350,7 +2350,7 @@ test('Studio.showVideo defers resumeAt seeks until loadedmetadata when readyStat
     // 1) Deferred seek + play when readyState === 0
     studio.resumeAt = { time: 4.25, playing: true };
     studio.showVideo('/view?filename=a_v2.mp4', { view: 'take', box: 'a' });
-    const v1 = studio.screen.firstElementChild;
+    const v1 = studio.activeVideo();
     assert.equal(v1.tagName, 'VIDEO');
     assert.equal(v1.currentTime, 0, 'must not assign currentTime before loadedmetadata when readyState === 0');
     assert.equal(v1.playCalls, 0, 'must not call play() before loadedmetadata when readyState === 0');
@@ -2366,7 +2366,7 @@ test('Studio.showVideo defers resumeAt seeks until loadedmetadata when readyStat
     nextDuration = 2.5;
     studio.resumeAt = { time: 5.0, playing: false };
     studio.showVideo('/view?filename=a_short.mp4', { view: 'take', box: 'a' });
-    const vShort = studio.screen.firstElementChild;
+    const vShort = studio.activeVideo();
     assert.equal(vShort.currentTime, 0);
     vShort.readyState = 1;
     vShort.dispatchEvent({ type: 'loadedmetadata' });
@@ -2377,9 +2377,9 @@ test('Studio.showVideo defers resumeAt seeks until loadedmetadata when readyStat
     nextDuration = 6.58;
     studio.resumeAt = { time: 3.0, playing: true };
     studio.showVideo('/view?filename=a_stale.mp4', { view: 'take', box: 'a' });
-    const staleVideo = studio.screen.firstElementChild;
+    const staleVideo = studio.activeVideo();
     studio.showVideo('/view?filename=a_fresh.mp4', { view: 'take', box: 'a' });
-    const freshVideo = studio.screen.firstElementChild;
+    const freshVideo = studio.activeVideo();
     assert.notEqual(staleVideo, freshVideo);
     staleVideo.readyState = 1;
     staleVideo.dispatchEvent({ type: 'loadedmetadata' });
@@ -2446,8 +2446,8 @@ test('Studio.refreshPlayer holds live preview across execution_success until ren
       ],
     });
     studio.refreshPlayer(idleWatch());
-    assert.equal(studio.screen.firstElementChild.tagName, 'VIDEO');
-    assert.equal(studio.screen.firstElementChild.src, '/view?filename=a_new.mp4');
+    assert.equal(studio.activeVideo().tagName, 'VIDEO');
+    assert.equal(studio.activeVideo().src, '/view?filename=a_new.mp4');
 
     // 4) Switching to another clip or calling setView() clears pendingRenderStatus so live preview never sticks
     studio.host.runningBox = () => 1;
