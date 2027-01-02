@@ -5,10 +5,13 @@
 import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {
+  DEFAULT_HALO_TICKS,
   EXTEND_PRESETS,
   canGenerativeExtend,
+  coalescePendingExtend,
   planGenerativeExtend,
-} from './h3c_generative_extend.mjs?v=d5e69b8d461f';
+  specFingerprint,
+} from './h3c_generative_extend.mjs?v=af56843c07b1';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=614983894ecd';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
@@ -318,8 +321,10 @@ export function populateExtendDialog({
   const resolvePendingGe = (curClip) => {
     const ge = curClip?.generative_extend;
     if (!ge || typeof ge !== 'object') return null;
-    const stName = editor.statusOf?.(curClip)?.status;
-    if (stName === 'done') return null;
+    const st = editor.statusOf?.(curClip);
+    if (st?.status === 'done') return null;
+    const fp = specFingerprint(ge);
+    if (fp !== null && st?.generative_extend_done === fp) return null;
     return ge;
   };
 
@@ -776,6 +781,10 @@ export function populateExtendDialog({
         const rendered = model.renderedFrames(curState, curIdx);
         const trimIn = Number.isInteger(curClip.trim_in) && curClip.trim_in > 0 ? curClip.trim_in : 0;
         const trimOut = Number.isInteger(curClip.trim_out) ? Math.min(rendered, curClip.trim_out) : null;
+        const renderedExtendDone = editor.statusOf?.(curClip)?.generative_extend_done ?? null;
+        const maxFrames = model.maxFrames(curState);
+        const audioFeather = Number.isInteger(curState?.audio_feather) ? curState.audio_feather : 0;
+        const trimmedPrompt = extendPrompt.trim();
         previewPlan = planGenerativeExtend({
           renderedFrames: rendered,
           direction,
@@ -786,14 +795,45 @@ export function populateExtendDialog({
           contextFrames: curCtx,
           timelineContextFrames: curCtx,
           snapMode,
-          maxFrames: model.maxFrames(curState),
+          maxFrames,
           carryAudio,
           audioContinuation,
+          audioFeather,
+          haloTicks: DEFAULT_HALO_TICKS,
           imported: curElig.imported,
           hasFreeze: curElig.hasFreeze,
           rawBoxFrames: Number.isFinite(Number(curClip.frames)) ? Math.round(Number(curClip.frames)) : rendered,
-          prompt: extendPrompt.trim(),
+          prompt: trimmedPrompt,
         });
+        const existingSpec = curClip.generative_extend;
+        const existingFp = specFingerprint(existingSpec);
+        const hasPending = existingFp !== null && existingFp !== renderedExtendDone;
+        if (previewPlan.needs_generation && hasPending) {
+          const coalesced = coalescePendingExtend(existingSpec, {
+            boxId: curClip.id,
+            rendered,
+            trimIn,
+            rawTrimOut: trimOut,
+            fresh: curElig.fresh,
+            direction,
+            deltaFrames,
+            snapMode,
+            effCtx: curCtx,
+            tlCtx: curCtx,
+            maxFrames,
+            effCarryAudio: carryAudio,
+            effAudioCont: audioContinuation,
+            effAudioFeather: audioFeather,
+            haloTicks: DEFAULT_HALO_TICKS,
+            extendPrompt: trimmedPrompt,
+            seed: null,
+          });
+          previewPlan = { ...coalesced.plan, coalesced: true };
+        }
+        const visibleAfter = curElig.hasFreeze
+          ? previewPlan.visible_frames_after
+          : model.retimedFrames(previewPlan.visible_frames_after, model.clipSpeed(curClip));
+        previewPlan = { ...previewPlan, visible_frames_after: visibleAfter };
       } catch (err) {
         planErr = err?.message || 'Invalid extend parameters.';
       }
@@ -809,9 +849,12 @@ export function populateExtendDialog({
         const revealPart = previewPlan.revealed_handle_frames > 0
           ? `reveal ${previewPlan.revealed_handle_frames}f + `
           : '';
+        const coalescePart = previewPlan.coalesced
+          ? ` · coalesced from ${previewPlan.previous_rendered_frames}f`
+          : '';
         setText(
           summaryEl,
-          `${revealPart}generate +${previewPlan.generated_new_frames}f → ${previewPlan.new_box_frames}f (${model.seconds(previewPlan.visible_frames_after)}s visible)`,
+          `${revealPart}generate +${previewPlan.generated_new_frames}f → ${previewPlan.new_box_frames}f (${model.seconds(previewPlan.visible_frames_after)}s visible)${coalescePart}`,
         );
       }
     } else {

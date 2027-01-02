@@ -543,8 +543,140 @@ export function canGenerativeExtend(state, idx, direction, { contextFrames = DEF
   };
 }
 
+// Pure-JS synchronous SHA-256 (FIPS 180-4) for specFingerprint parity with Python hashlib.sha256.
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256AsciiHex(asciiStr) {
+  const len = asciiStr.length;
+  const bitLenHi = Math.floor((len * 8) / 0x100000000);
+  const bitLenLo = (len * 8) >>> 0;
+  const paddedLen = Math.ceil((len + 9) / 64) * 64;
+  const bytes = new Uint8Array(paddedLen);
+  for (let i = 0; i < len; i += 1) bytes[i] = asciiStr.charCodeAt(i) & 0xff;
+  bytes[len] = 0x80;
+  const view = new DataView(bytes.buffer);
+  view.setUint32(paddedLen - 8, bitLenHi, false);
+  view.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i += 1) {
+      const w15 = w[i - 15];
+      const w2 = w[i - 2];
+      const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+      const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((v) => v.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+// Match Python json.dumps(..., ensure_ascii=True, separators=(",", ":")) escaping for non-ASCII code units.
+function escapeJsonAscii(jsonStr) {
+  let out = '';
+  for (let i = 0; i < jsonStr.length; i += 1) {
+    const code = jsonStr.charCodeAt(i);
+    if (code >= 0x80) {
+      out += `\\u${code.toString(16).padStart(4, '0')}`;
+    } else {
+      out += jsonStr[i];
+    }
+  }
+  return out;
+}
+
+export function specFingerprint(spec) {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
+  const direction = spec.direction;
+  const genNew = spec.generated_new_frames;
+  if (!DIRECTIONS.includes(direction) || !isInt(genNew) || genNew < 1) return null;
+  // Keys in exact sorted ASCII order to match Python json.dumps(canonical, sort_keys=True, separators=(",", ":")).
+  const canonical = {
+    anchor_context_frames: spec.anchor_context_frames ? Math.trunc(Number(spec.anchor_context_frames)) : DEFAULT_CONTEXT_FRAMES,
+    audio_continuation: spec.audio_continuation ? String(spec.audio_continuation) : 'freeze',
+    audio_feather: spec.audio_feather ? Math.trunc(Number(spec.audio_feather)) : 0,
+    carry_audio: spec.carry_audio === undefined ? true : Boolean(spec.carry_audio),
+    direction,
+    generated_new_frames: Math.trunc(genNew),
+    head_frame_shift: spec.head_frame_shift ? Math.trunc(Number(spec.head_frame_shift)) : 0,
+    mode: spec.mode || (direction === 'head' ? 'head_precursor' : 'tail_continuation'),
+    previous_rendered_frames: spec.previous_rendered_frames ? Math.trunc(Number(spec.previous_rendered_frames)) : 0,
+    prompt: spec.prompt ? String(spec.prompt) : '',
+    seed: spec.seed === undefined ? null : spec.seed,
+  };
+  const raw = escapeJsonAscii(JSON.stringify(canonical));
+  return sha256AsciiHex(raw).slice(0, 16);
+}
+
+function shiftNonFirstPreviews(previews, shift) {
+  for (const preview of previews ?? []) {
+    if (!preview || typeof preview !== 'object' || !isInt(preview.frame)) continue;
+    const target = (preview.target && typeof preview.target === 'object') ? preview.target : null;
+    const isFirst = (target !== null && target.kind === 'first') || (target === null && preview.shot === 1);
+    if (!isFirst) preview.frame += shift;
+  }
+}
+
 function shiftHeadCoordinates(state, box, shift) {
-  if (shift <= 0) return;
+  if (!isInt(shift) || shift <= 0 || !box || typeof box !== 'object') return;
   for (const patch of box.patches ?? []) {
     if (!patch || typeof patch !== 'object') continue;
     if (isInt(patch.in_frame)) patch.in_frame += shift;
@@ -552,20 +684,52 @@ function shiftHeadCoordinates(state, box, shift) {
     if (isInt(patch.snapped_start)) patch.snapped_start += shift;
     if (isInt(patch.snapped_end)) patch.snapped_end += shift;
     if (isInt(patch.guide_frame)) patch.guide_frame += shift;
+    if (Array.isArray(patch.keyframe_guides)) {
+      for (const guide of patch.keyframe_guides) {
+        if (guide && typeof guide === 'object' && isInt(guide.frame)) {
+          guide.frame += shift;
+        }
+      }
+    }
+    if (patch.spatial_mask && typeof patch.spatial_mask === 'object' && Array.isArray(patch.spatial_mask.keyframes)) {
+      for (const kf of patch.spatial_mask.keyframes) {
+        if (kf && typeof kf === 'object' && isInt(kf.frame)) {
+          kf.frame += shift;
+        }
+      }
+    }
+    if (Array.isArray(patch.visual_boxes)) {
+      for (const vbox of patch.visual_boxes) {
+        if (vbox && typeof vbox === 'object' && Array.isArray(vbox.keyframes)) {
+          for (const kf of vbox.keyframes) {
+            if (kf && typeof kf === 'object' && isInt(kf.frame)) {
+              kf.frame += shift;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (box.switch && typeof box.switch === 'object' && Array.isArray(box.switch.cuts)) {
+    for (const cut of box.switch.cuts) {
+      if (cut && typeof cut === 'object' && isInt(cut.at)) {
+        cut.at += shift;
+      }
+    }
   }
   for (const change of box.plate_changes ?? []) {
     if (change && typeof change === 'object' && isInt(change.frame)) {
       change.frame += shift;
     }
   }
-  for (const preview of box.previews ?? []) {
-    if (!preview || typeof preview !== 'object' || !isInt(preview.frame)) continue;
-    const target = (preview.target && typeof preview.target === 'object') ? preview.target : null;
-    const isFirst = (target !== null && target.kind === 'first') || (target === null && preview.shot === 1);
-    if (!isFirst) preview.frame += shift;
+  shiftNonFirstPreviews(box.previews, shift);
+  for (const layer of box.layers ?? []) {
+    if (layer && typeof layer === 'object') {
+      shiftNonFirstPreviews(layer.previews, shift);
+    }
   }
   const boxId = box.id;
-  if (typeof boxId === 'string' && boxId) {
+  if (typeof boxId === 'string' && boxId && state && typeof state === 'object') {
     for (const other of state.boxes ?? []) {
       if (!other || typeof other !== 'object') continue;
       for (const mem of other.memories ?? []) {
@@ -573,8 +737,212 @@ function shiftHeadCoordinates(state, box, shift) {
           mem.frame += shift;
         }
       }
+      for (const layer of other.layers ?? []) {
+        if (!layer || typeof layer !== 'object') continue;
+        for (const mem of layer.memories ?? []) {
+          if (mem && typeof mem === 'object' && mem.box === boxId && isInt(mem.frame)) {
+            mem.frame += shift;
+          }
+        }
+      }
+    }
+    if (state.bible && typeof state.bible === 'object') {
+      for (const entity of state.bible.entities ?? []) {
+        if (!entity || typeof entity !== 'object') continue;
+        for (const pin of entity.pins ?? []) {
+          if (pin && typeof pin === 'object' && pin.box === boxId && isInt(pin.frame)) {
+            pin.frame += shift;
+          }
+        }
+      }
     }
   }
+}
+
+export function coalescePendingExtend(existing, {
+  boxId,
+  rendered,
+  trimIn,
+  rawTrimOut,
+  fresh,
+  direction,
+  deltaFrames,
+  snapMode,
+  effCtx,
+  tlCtx,
+  maxFrames,
+  effCarryAudio,
+  effAudioCont,
+  effAudioFeather,
+  haloTicks,
+  extendPrompt = '',
+  seed = null,
+}) {
+  const existingDir = existing?.direction;
+  if (direction !== existingDir) {
+    throw new Error(
+      `Cannot generatively extend clip ${JSON.stringify(boxId)} on ${JSON.stringify(direction)} while a pending ${JSON.stringify(existingDir)} generative_extend is unrendered; render the pending ${existingDir} extend first.`,
+    );
+  }
+  const existingPrompt = existing?.prompt ? String(existing.prompt) : '';
+  const nextPrompt = extendPrompt ? String(extendPrompt) : '';
+  if (existingPrompt && nextPrompt && nextPrompt !== existingPrompt) {
+    throw new Error(
+      `Conflicting extend_prompt for pending ${JSON.stringify(direction)} extend on clip ${JSON.stringify(boxId)}; render the pending extend first or omit the conflicting prompt override.`,
+    );
+  }
+  const mergedPrompt = nextPrompt || existingPrompt;
+
+  const existingSeed = existing?.seed === undefined ? null : existing.seed;
+  const nextSeed = seed === undefined ? null : seed;
+  if (existingSeed !== null && nextSeed !== null && nextSeed !== existingSeed) {
+    throw new Error(
+      `Conflicting seed (${nextSeed} != ${existingSeed}) for pending ${JSON.stringify(direction)} extend on clip ${JSON.stringify(boxId)}; render the pending extend first or omit the conflicting seed override.`,
+    );
+  }
+  const mergedSeed = nextSeed === null ? existingSeed : nextSeed;
+
+  const prevRendered = existing?.previous_rendered_frames;
+  if (!isInt(prevRendered) || prevRendered < 1) {
+    throw new Error(
+      `Pending generative_extend on clip ${JSON.stringify(boxId)} is missing valid previous_rendered_frames; render or clear the pending extend first.`,
+    );
+  }
+  const prevHeadShift = existing?.head_frame_shift ? Math.trunc(Number(existing.head_frame_shift)) : 0;
+  const effTrimOut = rawTrimOut === null || rawTrimOut === undefined ? rendered : rawTrimOut;
+  const trimmedBefore = Math.max(0, effTrimOut - trimIn);
+  validateAnchorContextFrames(effCtx);
+  validateAnchorContextFrames(tlCtx);
+
+  if (direction === 'tail') {
+    const availTail = Math.max(0, rendered - effTrimOut);
+    const revealed = Math.min(deltaFrames, availTail);
+    const rem = deltaFrames - revealed;
+    const targetRaw = rendered + rem;
+    const curGrid = ceilingGridFrames(rendered, fresh);
+    const gridTarget = Math.max(ceilingGridFrames(targetRaw, fresh), curGrid + GRID_STEP);
+    const maxBoxFrames = fresh ? maxFrames : (maxFrames - tlCtx);
+    if (gridTarget > maxBoxFrames) {
+      throw new Error(
+        `Tail-extended clip length (${gridTarget} frames) exceeds H3 clip limit (${maxBoxFrames} frames).`,
+      );
+    }
+    const anchorBaseGrid = ceilingGridFrames(prevRendered, fresh);
+    const generatedNewFrames = gridTarget - anchorBaseGrid;
+    if (generatedNewFrames < GRID_STEP || generatedNewFrames % GRID_STEP !== 0) {
+      throw new Error(
+        `Pending tail extend on clip ${JSON.stringify(boxId)} cannot coalesce from previous_rendered_frames=${prevRendered} to ${gridTarget}; render the pending extend first.`,
+      );
+    }
+    const generatedNewTokens = Math.trunc(generatedNewFrames / GRID_STEP) * 5;
+    const availLatentFrames = fresh ? anchorBaseGrid : (tlCtx + anchorBaseGrid);
+    const anchorCtx = resolveAnchorContext(effCtx, availLatentFrames, generatedNewFrames, maxFrames);
+    const anchorToks = tokensForFrames(anchorCtx);
+    const runTotal = anchorCtx + generatedNewFrames;
+    const runToks = tokensForFrames(runTotal);
+    const runTicks = ticksForFrames(runTotal);
+    const newTrimOut = (snapMode === 'exact' && targetRaw < gridTarget) ? targetRaw : null;
+    const effEndAfter = newTrimOut === null ? gridTarget : newTrimOut;
+    const trimmedAfter = Math.max(0, effEndAfter - trimIn);
+    const plan = {
+      direction: 'tail',
+      mode: 'tail_continuation',
+      snap_mode: snapMode,
+      requested_delta_frames: deltaFrames,
+      effective_added_frames: trimmedAfter - trimmedBefore,
+      revealed_handle_frames: revealed,
+      generative_requested_frames: rem,
+      generated_new_frames: generatedNewFrames,
+      generated_new_tokens: generatedNewTokens,
+      needs_generation: true,
+      anchor_context_frames: anchorCtx,
+      anchor_tokens: anchorToks,
+      run_total_frames: runTotal,
+      run_total_tokens: runToks,
+      run_audio_ticks: runTicks,
+      previous_rendered_frames: prevRendered,
+      new_box_frames: gridTarget,
+      new_trim_in: trimIn,
+      new_trim_out: newTrimOut,
+      visible_frames_before: trimmedBefore,
+      visible_frames_after: trimmedAfter,
+      head_frame_shift: 0,
+      carry_audio: effCarryAudio,
+      audio_continuation: effAudioCont,
+      audio_feather: effAudioFeather,
+      halo_ticks: haloTicks,
+      prompt: mergedPrompt,
+    };
+    return { plan, coordShift: 0, mergedSeed };
+  }
+
+  // direction === 'head'
+  if (!fresh) {
+    throw new Error(
+      'Generative head pre-extend before frame 0 requires a fresh clip (first clip or cut); reveal within trim_in or extend the preceding clip tail instead.',
+    );
+  }
+  const availHead = Math.max(0, trimIn);
+  const revealed = Math.min(deltaFrames, availHead);
+  const rem = deltaFrames - revealed;
+  const additionalGen = GRID_STEP * Math.max(1, Math.ceil(rem / GRID_STEP));
+  const curGrid = ceilingGridFrames(rendered, true);
+  const newBoxFrames = additionalGen + curGrid;
+  if (newBoxFrames > maxFrames) {
+    throw new Error(
+      `Head-extended clip length (${newBoxFrames} frames) exceeds H3 clip limit (${maxFrames} frames).`,
+    );
+  }
+  const anchorBaseGrid = ceilingGridFrames(prevRendered, true);
+  const generatedNewFrames = newBoxFrames - anchorBaseGrid;
+  if (generatedNewFrames < GRID_STEP || generatedNewFrames % GRID_STEP !== 0) {
+    throw new Error(
+      `Pending head extend on clip ${JSON.stringify(boxId)} cannot coalesce from previous_rendered_frames=${prevRendered} to ${newBoxFrames}; render the pending extend first.`,
+    );
+  }
+  const generatedNewTokens = Math.trunc(generatedNewFrames / GRID_STEP) * 5;
+  const anchorCtx = resolveAnchorContext(effCtx, anchorBaseGrid, generatedNewFrames, maxFrames);
+  const anchorToks = tokensForFrames(anchorCtx);
+  const runTotal = anchorCtx + generatedNewFrames;
+  const runToks = tokensForFrames(runTotal);
+  const runTicks = ticksForFrames(runTotal);
+  const netHeadShift = additionalGen;
+  const totalHeadShift = prevHeadShift + netHeadShift;
+  const shiftedEnd = effTrimOut + netHeadShift;
+  const newTrimOut = shiftedEnd >= newBoxFrames ? null : shiftedEnd;
+  const newTrimIn = snapMode === 'exact' ? (additionalGen - rem) : 0;
+  const effEndAfter = newTrimOut === null ? newBoxFrames : newTrimOut;
+  const trimmedAfter = Math.max(0, effEndAfter - newTrimIn);
+  const plan = {
+    direction: 'head',
+    mode: 'head_precursor',
+    snap_mode: snapMode,
+    requested_delta_frames: deltaFrames,
+    effective_added_frames: trimmedAfter - trimmedBefore,
+    revealed_handle_frames: revealed,
+    generative_requested_frames: rem,
+    generated_new_frames: generatedNewFrames,
+    generated_new_tokens: generatedNewTokens,
+    needs_generation: true,
+    anchor_context_frames: anchorCtx,
+    anchor_tokens: anchorToks,
+    run_total_frames: runTotal,
+    run_total_tokens: runToks,
+    run_audio_ticks: runTicks,
+    previous_rendered_frames: prevRendered,
+    new_box_frames: newBoxFrames,
+    new_trim_in: newTrimIn,
+    new_trim_out: newTrimOut,
+    visible_frames_before: trimmedBefore,
+    visible_frames_after: trimmedAfter,
+    head_frame_shift: totalHeadShift,
+    carry_audio: effCarryAudio,
+    audio_continuation: effAudioCont,
+    audio_feather: effAudioFeather,
+    halo_ticks: haloTicks,
+    prompt: mergedPrompt,
+  };
+  return { plan, coordShift: netHeadShift, mergedSeed };
 }
 
 export function applyExtendClipToTimeline(state, {
@@ -592,6 +960,7 @@ export function applyExtendClipToTimeline(state, {
   haloTicks = DEFAULT_HALO_TICKS,
   extendPrompt = '',
   seed = null,
+  renderedExtendDone = null,
 }) {
   if (!state || typeof state !== 'object') throw new Error('Timeline must be an object.');
   const boxes = Array.isArray(state.boxes) ? state.boxes : [];
@@ -637,8 +1006,7 @@ export function applyExtendClipToTimeline(state, {
   const rendered = model.renderedFrames(state, idx);
   const trimIn = isInt(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const rawTrimOut = isInt(box.trim_out) ? Math.min(rendered, box.trim_out) : null;
-  const effTrimOut = rawTrimOut === null ? rendered : rawTrimOut;
-  const visibleBefore = Math.max(0, effTrimOut - trimIn);
+  const visibleBefore = model.visibleFrames(state, idx);
   const rawF = hasFreeze ? rendered : rawBoxFrames(box);
 
   const trackMode = tracks.enabled(state);
@@ -647,16 +1015,16 @@ export function applyExtendClipToTimeline(state, {
     clipStartBefore = Math.trunc(box.start ?? 0);
   } else {
     for (let i = 0; i < idx; i += 1) {
-      const b = boxes[i];
-      const r = model.renderedFrames(state, i);
-      const ti = isInt(b.trim_in) && b.trim_in > 0 ? b.trim_in : 0;
-      const to = isInt(b.trim_out) ? Math.min(r, b.trim_out) : r;
-      clipStartBefore += Math.max(0, to - ti);
+      clipStartBefore += model.visibleFrames(state, i);
     }
   }
   const clipEndBefore = clipStartBefore + visibleBefore;
 
-  const plan = planGenerativeExtend({
+  const existingSpec = box.generative_extend;
+  const existingFp = specFingerprint(existingSpec);
+  const hasPending = existingFp !== null && existingFp !== renderedExtendDone;
+
+  let plan = planGenerativeExtend({
     renderedFrames: rendered,
     direction,
     deltaFrames,
@@ -677,7 +1045,39 @@ export function applyExtendClipToTimeline(state, {
     prompt: extendPrompt ?? '',
   });
 
-  const added = plan.effective_added_frames;
+  let coordShift = plan.head_frame_shift;
+  let effectiveSeed = seed;
+  let coalescing = false;
+  if (plan.needs_generation && hasPending) {
+    const coalesced = coalescePendingExtend(existingSpec, {
+      boxId: box.id,
+      rendered,
+      trimIn,
+      rawTrimOut,
+      fresh,
+      direction,
+      deltaFrames,
+      snapMode,
+      effCtx,
+      tlCtx,
+      maxFrames,
+      effCarryAudio,
+      effAudioCont,
+      effAudioFeather,
+      haloTicks,
+      extendPrompt: extendPrompt ?? '',
+      seed,
+    });
+    plan = coalesced.plan;
+    coordShift = coalesced.coordShift;
+    effectiveSeed = coalesced.mergedSeed;
+    coalescing = true;
+  }
+
+  const visibleAfter = hasFreeze
+    ? plan.visible_frames_after
+    : model.retimedFrames(plan.visible_frames_after, model.clipSpeed(box));
+  const added = visibleAfter - visibleBefore;
   if (trackMode) {
     const trackId = box.track;
     if (direction === 'tail' && !ripple) {
@@ -706,10 +1106,7 @@ export function applyExtendClipToTimeline(state, {
         if (i === idx || !other || other.track !== trackId) continue;
         const st = Math.trunc(other.start ?? 0);
         if (st < clipStartBefore) {
-          const r = model.renderedFrames(state, i);
-          const ti = isInt(other.trim_in) && other.trim_in > 0 ? other.trim_in : 0;
-          const to = isInt(other.trim_out) ? Math.min(r, other.trim_out) : r;
-          prevEnds.push(st + Math.max(0, to - ti));
+          prevEnds.push(st + model.visibleFrames(state, i));
         }
       }
       if (prevEnds.length && newStart < Math.max(...prevEnds)) {
@@ -731,12 +1128,26 @@ export function applyExtendClipToTimeline(state, {
   if (plan.new_trim_out !== null) box.trim_out = plan.new_trim_out;
   else delete box.trim_out;
 
-  if (plan.head_frame_shift > 0) {
-    shiftHeadCoordinates(state, box, plan.head_frame_shift);
+  if (coordShift > 0) {
+    shiftHeadCoordinates(state, box, coordShift);
   }
 
-  const spec = toBoxSpec(plan, { seed });
+  const spec = toBoxSpec(plan, { seed: effectiveSeed });
   if (spec !== null) {
+    if (coalescing && existingSpec && typeof existingSpec === 'object') {
+      const prevReq = existingSpec.requested_delta_frames;
+      const prevEff = existingSpec.effective_added_frames;
+      const prevRev = existingSpec.revealed_handle_frames;
+      if (isInt(prevReq) && prevReq > 0) {
+        spec.requested_delta_frames = prevReq + deltaFrames;
+      }
+      if (isInt(prevEff) && prevEff > 0) {
+        spec.effective_added_frames = prevEff + plan.effective_added_frames;
+      }
+      if (isInt(prevRev) && prevRev >= 0) {
+        spec.revealed_handle_frames = prevRev + plan.revealed_handle_frames;
+      }
+    }
     box.generative_extend = spec;
   }
 
@@ -768,5 +1179,12 @@ export function applyExtendClipToTimeline(state, {
   if (!state.requires.includes('clip-edits-1')) state.requires.push('clip-edits-1');
   model.clearNonLastLoop(state);
 
-  return { plan, spec };
+  return {
+    plan: {
+      ...plan,
+      visible_frames_before: visibleBefore,
+      visible_frames_after: visibleAfter,
+    },
+    spec,
+  };
 }

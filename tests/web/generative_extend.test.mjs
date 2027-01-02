@@ -5,6 +5,7 @@ import {
   applyExtendClipToTimeline,
   canGenerativeExtend,
   planGenerativeExtend,
+  specFingerprint,
   ticksForFrames,
   toBoxSpec,
   tokensForFrames,
@@ -527,8 +528,16 @@ test('Clip inspector +Head/+Tail controls, continuing/imported guardrails, and E
   assert.ok(cardBadge, 'Pending extend badge should appear on clip card');
   assert.match(cardBadge.textContent, /Extend Head \+17f/);
 
-  // Verify Extend & Render hands off to queueSelected() and opens batch render dialog with clip pre-selected
-  const extPromise = editor.extendClip('c1', { direction: 'tail', deltaFrames: 17, andRender: true });
+  // Opposite-direction extend while head extend is unrendered must reject without mutating state
+  await assert.rejects(
+    () => editor.extendClip('c1', { direction: 'tail', deltaFrames: 17, andRender: true }),
+    /pending "head" generative_extend is unrendered/i,
+  );
+  assert.equal(readDoc().boxes[0].frames, 107);
+  assert.equal(batchOpened, 0);
+
+  // Verify Extend & Render hands off to queueSelected() (coalescing same direction) and opens batch render dialog with clip pre-selected
+  const extPromise = editor.extendClip('c1', { direction: 'head', deltaFrames: 17, andRender: true });
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(batchOpened, 1, 'Extend & Render should hand off to queueSelected()');
   const dialog = document.body.querySelector('dialog.h3cb-batch-dialog');
@@ -539,6 +548,10 @@ test('Clip inspector +Head/+Tail controls, continuing/imported guardrails, and E
   cancelBtn.click();
   const res = await extPromise;
   assert.equal(res.ok, true);
+  assert.equal(readDoc().boxes[0].frames, 124);
+  assert.equal(readDoc().boxes[0].generative_extend.previous_rendered_frames, 90);
+  assert.equal(readDoc().boxes[0].generative_extend.generated_new_frames, 34);
+  assert.equal(readDoc().boxes[0].generative_extend.head_frame_shift, 34);
 });
 
 test('Edge drag trims within rendered bounds and opens Generative Extend popover when dragged past boundary', () => {
@@ -1205,4 +1218,252 @@ test('Post-close renderProjectClip rejections surface errors via showToast and s
   assert.equal(renderCalls[1].dialogStillOpen, false, 'Dialog must close before renderProjectClip runs');
   assert.equal(toasts.at(-1), 'Network error while starting clip render');
   assert.equal(editor.status?.unavailable, 'Network error while starting clip render');
+});
+
+test('applyExtendClipToTimeline coalesces pending extends, rejects conflicts without mutating, and honors renderedExtendDone', () => {
+  const makeTl = () => ({
+    version: 1,
+    markers: [{ id: 'm1', frame: 15, label: 'Beat' }, { id: 'm2', frame: 50, label: 'Cue' }],
+    boxes: [
+      { id: 'b1', frames: 39, cut: true, prompt: 'Opening' },
+      { id: 'b2', frames: 68, cut: false, prompt: 'Next' },
+    ],
+  });
+
+  // 1. Tail + tail coalesces anchored to original previous_rendered_frames
+  const tl = makeTl();
+  const first = applyExtendClipToTimeline(tl, {
+    boxId: 'b1',
+    direction: 'tail',
+    deltaFrames: 17,
+    extendPrompt: 'slow push',
+    seed: 7,
+  });
+  assert.equal(tl.boxes[0].frames, 56);
+  assert.equal(first.spec.previous_rendered_frames, 39);
+  assert.equal(first.spec.generated_new_frames, 17);
+
+  // Opposite direction rejected without mutating state
+  const snapshot = JSON.stringify(tl);
+  assert.throws(
+    () => applyExtendClipToTimeline(tl, { boxId: 'b1', direction: 'head', deltaFrames: 17 }),
+    /pending "tail" generative_extend is unrendered/i,
+  );
+  assert.equal(JSON.stringify(tl), snapshot);
+
+  // Conflicting prompt and seed rejected without mutating state
+  assert.throws(
+    () => applyExtendClipToTimeline(tl, { boxId: 'b1', direction: 'tail', deltaFrames: 17, extendPrompt: 'different' }),
+    /Conflicting extend_prompt/i,
+  );
+  assert.throws(
+    () => applyExtendClipToTimeline(tl, { boxId: 'b1', direction: 'tail', deltaFrames: 17, seed: 99 }),
+    /Conflicting seed/i,
+  );
+  assert.equal(JSON.stringify(tl), snapshot);
+
+  // Same-direction tail extend coalesces
+  const second = applyExtendClipToTimeline(tl, { boxId: 'b1', direction: 'tail', deltaFrames: 17 });
+  assert.equal(tl.boxes[0].frames, 73);
+  assert.equal(second.spec.previous_rendered_frames, 39);
+  assert.equal(second.spec.generated_new_frames, 34);
+  assert.equal(second.spec.requested_delta_frames, 34);
+  assert.equal(second.spec.effective_added_frames, 34);
+  assert.equal(second.spec.prompt, 'slow push');
+  assert.equal(second.spec.seed, 7);
+  assert.deepEqual(tl.markers.map((m) => m.frame), [15, 84]);
+
+  // Passing matching renderedExtendDone unblocks opposite direction
+  const doneFp = specFingerprint(tl.boxes[0].generative_extend);
+  assert.ok(doneFp && /^[0-9a-f]{16}$/.test(doneFp));
+  const afterRender = applyExtendClipToTimeline(tl, {
+    boxId: 'b1',
+    direction: 'head',
+    deltaFrames: 17,
+    renderedExtendDone: doneFp,
+  });
+  assert.equal(afterRender.spec.direction, 'head');
+  assert.equal(afterRender.spec.previous_rendered_frames, 73);
+  assert.equal(afterRender.spec.generated_new_frames, 17);
+  assert.equal(afterRender.spec.head_frame_shift, 17);
+  assert.equal(tl.boxes[0].frames, 90);
+});
+
+test('applyExtendClipToTimeline shifts all nested head coordinates and applies speed-retimed ripple & overlap checks', () => {
+  // 1. Nested head coordinates parity with h3_continuity/clip_edits.py
+  const nestedTl = {
+    version: 1,
+    tracks: [{ id: 'v1', name: 'V1' }],
+    bible: {
+      entities: [
+        {
+          id: 'hero',
+          pins: [
+            { box: 'b1', frame: 9 },
+            { box: 'b2', frame: 4 },
+          ],
+        },
+      ],
+    },
+    boxes: [
+      {
+        id: 'b1',
+        track: 'v1',
+        start: 0,
+        frames: 39,
+        cut: true,
+        prompt: 'Shot 1',
+        patches: [
+          {
+            id: 'p1',
+            in_frame: 10,
+            out_frame: 27,
+            snapped_start: 5,
+            snapped_end: 22,
+            guide_frame: 12,
+            keyframe_guides: [{ frame: 11, image: 'a.png' }, { frame: 19, image: 'b.png' }],
+            spatial_mask: { keyframes: [{ frame: 13, x: 0.1 }, { frame: 21, x: 0.5 }] },
+            visual_boxes: [{ id: 'vb1', keyframes: [{ frame: 14, w: 0.2 }, { frame: 24, w: 0.4 }] }],
+          },
+        ],
+        switch: { cuts: [{ at: 18, to: 'cam2' }] },
+        plate_changes: [{ frame: 20, plate: 'p.png' }],
+        previews: [
+          { frame: 0, target: { kind: 'first' } },
+          { frame: 25, target: { kind: 'shot', shot: 2 } },
+        ],
+        layers: [
+          {
+            id: 'l1',
+            previews: [
+              { shot: 1, frame: 0 },
+              { frame: 16, target: { kind: 'shot', shot: 2 } },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'b2',
+        track: 'v1',
+        start: 39,
+        frames: 39,
+        cut: true,
+        prompt: 'Shot 2',
+        memories: [{ box: 'b1', frame: 7 }, { box: 'other', frame: 5 }],
+        layers: [{ id: 'l2', memories: [{ box: 'b1', frame: 15 }] }],
+      },
+    ],
+  };
+
+  applyExtendClipToTimeline(nestedTl, { boxId: 'b1', direction: 'head', deltaFrames: 17 });
+  applyExtendClipToTimeline(nestedTl, { boxId: 'b1', direction: 'head', deltaFrames: 17 });
+  // Total head shift is +34 (17 + 17)
+  const b1 = nestedTl.boxes[0];
+  assert.equal(b1.generative_extend.head_frame_shift, 34);
+  assert.deepEqual(b1.patches[0].keyframe_guides.map((g) => g.frame), [45, 53]);
+  assert.deepEqual(b1.patches[0].spatial_mask.keyframes.map((k) => k.frame), [47, 55]);
+  assert.deepEqual(b1.patches[0].visual_boxes[0].keyframes.map((k) => k.frame), [48, 58]);
+  assert.deepEqual(b1.switch.cuts.map((c) => c.at), [52]);
+  assert.deepEqual(b1.layers[0].previews.map((p) => p.frame), [0, 50]);
+  assert.equal(nestedTl.boxes[1].memories[0].frame, 41);
+  assert.equal(nestedTl.boxes[1].memories[1].frame, 5);
+  assert.equal(nestedTl.boxes[1].layers[0].memories[0].frame, 49);
+  assert.equal(nestedTl.bible.entities[0].pins[0].frame, 43);
+  assert.equal(nestedTl.bible.entities[0].pins[1].frame, 4);
+
+  // 2. Speed-retimed 0.5x clip (39f -> 78 visible, +17f raw -> 56f -> 112 visible, +34 retimed ripple)
+  const slowTl = {
+    version: 1,
+    tracks: [{ id: 'v1', name: 'V1' }],
+    markers: [{ id: 'm1', frame: 78, label: 'End' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 39, speed: 0.5, cut: true, prompt: 'Slow' },
+      { id: 'c2', track: 'v1', start: 98, frames: 39, cut: true, prompt: 'Next' },
+    ],
+  };
+  // Non-ripple overlap at retimed bound: 78 + 34 = 112 > 98 (raw +17 would falsely think 78+17=95 <= 98!)
+  assert.throws(
+    () => applyExtendClipToTimeline(slowTl, { boxId: 'c1', direction: 'tail', deltaFrames: 17, ripple: false }),
+    /overlaps clip starting at frame 98/i,
+  );
+  const slowRes = applyExtendClipToTimeline(slowTl, { boxId: 'c1', direction: 'tail', deltaFrames: 17, ripple: true });
+  assert.equal(slowRes.plan.visible_frames_before, 78);
+  assert.equal(slowRes.plan.visible_frames_after, 112);
+  assert.equal(slowTl.boxes[1].start, 132); // 98 + 34
+  assert.equal(slowTl.markers[0].frame, 112); // 78 + 34
+
+  // 3. Speed-retimed 2.0x clip (39f -> 20 visible, +17f raw -> 56f -> 28 visible, +8 retimed ripple)
+  const fastTl = {
+    version: 1,
+    tracks: [{ id: 'v1', name: 'V1' }],
+    markers: [{ id: 'm1', frame: 20, label: 'End' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 39, speed: 2.0, cut: true, prompt: 'Fast' },
+      { id: 'c2', track: 'v1', start: 28, frames: 39, cut: true, prompt: 'Next' },
+    ],
+  };
+  // Non-ripple fits exactly at retimed bound: 20 + 8 = 28 <= 28 (raw +17 would falsely reject!)
+  const fastRes = applyExtendClipToTimeline(fastTl, { boxId: 'c1', direction: 'tail', deltaFrames: 17, ripple: false });
+  assert.equal(fastRes.plan.visible_frames_before, 20);
+  assert.equal(fastRes.plan.visible_frames_after, 28);
+  assert.equal(fastTl.boxes[1].start, 28);
+});
+
+test('TimelineEditor.extendClip passes generative_extend_done and h3c_extend_dialog previews coalescing, errors, and speed retiming', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 39, speed: 0.5, cut: true, prompt: 'Slow shot' },
+    ],
+  };
+  const { editor, et, host, readDoc } = makeStudioFixture(doc, {
+    statusById: { c1: 'done' },
+  });
+  host.editor = editor;
+  et.setActive(false);
+  document.body.append(editor.root);
+
+  // 1. Open dialog on 0.5x retimed clip: preview summary should show retimed visible seconds (56f @ 0.5x = 112f = 4.7s at 24fps)
+  assert.ok(editor.openExtendDialog(0, { direction: 'tail' }));
+  let dlg = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  dlg.querySelector('[data-extend-preset="17"]').click();
+  const summary1 = dlg.querySelector('.h3ce-extend-summary').textContent;
+  assert.match(summary1, /generate \+17f → 56f \(4\.7s visible\)/);
+  dlg.close('cancel');
+
+  // 2. Stage a +17f tail extend, keeping status 'done' WITHOUT generative_extend_done (unrendered pending extend)
+  await editor.extendClip('c1', { direction: 'tail', deltaFrames: 17, andRender: false });
+  const pendingSpec = readDoc().boxes[0].generative_extend;
+  assert.equal(pendingSpec.generated_new_frames, 17);
+
+  // Open dialog on same direction ('tail'): preview should coalesce (+34f -> 73f, 146f = 6.1s visible at 24fps)
+  assert.ok(editor.openExtendDialog(0, { direction: 'tail' }));
+  dlg = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  dlg.querySelector('[data-extend-preset="17"]').click();
+  const summaryCoalesced = dlg.querySelector('.h3ce-extend-summary').textContent;
+  assert.match(summaryCoalesced, /generate \+34f → 73f \(6\.1s visible\) · coalesced from 39f/);
+
+  // Switch direction to 'head' while pending 'tail' is unrendered -> dialog surfaces error and disables submit
+  dlg.querySelector('[data-extend-dir="head"]').click();
+  const errEl = dlg.querySelector('.h3ce-extend-error');
+  assert.equal(errEl.hidden, false);
+  assert.match(errEl.textContent, /pending "tail" generative_extend is unrendered/i);
+  assert.equal(dlg.querySelector('[data-extend-confirm="c1"]').disabled, true);
+  dlg.close('cancel');
+
+  // 3. Stamp matching generative_extend_done on status -> opposite-direction extend succeeds via TimelineEditor.extendClip
+  editor.setStatus({
+    ok: true,
+    boxes: [{
+      id: 'c1',
+      index: 0,
+      status: 'done',
+      frames: 56,
+      generative_extend_done: specFingerprint(pendingSpec),
+    }],
+  });
+  const headRes = await editor.extendClip('c1', { direction: 'head', deltaFrames: 17, andRender: false });
+  assert.equal(headRes.ok, true);
+  assert.equal(readDoc().boxes[0].generative_extend.direction, 'head');
+  assert.equal(readDoc().boxes[0].generative_extend.previous_rendered_frames, 56);
 });
