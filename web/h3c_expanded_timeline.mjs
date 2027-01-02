@@ -56,7 +56,7 @@ import { markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=57ebc74834cd';
 import { formatTriggerWordsNotice, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { MentionLayer } from './h3c_mentions.mjs?v=72058750eee0';
-import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=74770ce0dd4e';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=9056d6a3366f';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
