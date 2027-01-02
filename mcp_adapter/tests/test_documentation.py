@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 COVERAGE_PATH = ROOT / "h3_continuity" / "agent_api" / "coverage.json"
 GUIDE_PATH = ROOT / "guide" / "automation" / "mcp.md"
 REFERENCE_PATH = ROOT / "docs" / "MCP.md"
+README_PATH = ROOT / "README.md"
 SKILLS_DIR = ROOT / "skills"
 
 TOOL_RE = re.compile(r"`(h3_[a-z][a-z0-9_]*)`")
@@ -261,11 +262,17 @@ class DocumentationTest(unittest.TestCase):
         )
 
     def test_shipped_skills_and_all_guidance_uris_resolve(self):
+        skill_paths = sorted(SKILLS_DIR.glob("h3-continuity-*/SKILL.md"))
+        self.assertGreater(len(skill_paths), 0, "Expected shipped h3-continuity-* skills")
+        skill_tools_covered: set[str] = set()
         paths = sorted(SKILLS_DIR.glob("*/SKILL.md")) + [GUIDE_PATH, REFERENCE_PATH]
         for path in paths:
             text = path.read_text(encoding="utf-8")
             rel = path.relative_to(ROOT).as_posix()
-            unknown_tools = sorted(set(TOOL_RE.findall(text)) - self.server_tools)
+            found_tools = set(TOOL_RE.findall(text))
+            if path in skill_paths:
+                skill_tools_covered |= found_tools
+            unknown_tools = sorted(found_tools - self.server_tools)
             self.assertEqual(
                 unknown_tools,
                 [],
@@ -276,6 +283,79 @@ class DocumentationTest(unittest.TestCase):
                     (ROOT / directory / filename).is_file(),
                     f"{rel} references missing resource h3c://{directory}/{filename}",
                 )
+
+        missing_from_skills = sorted(self.server_tools - skill_tools_covered)
+        self.assertEqual(
+            missing_from_skills,
+            [],
+            "Registered MCP tool(s) missing from all skills/h3-continuity-*/SKILL.md files: "
+            + ", ".join(missing_from_skills),
+        )
+
+    def test_readme_and_mcp_doc_headline_counts_match_live_registry(self):
+        expected_tools = len(self.server_tools)
+        expected_routes = len(self.coverage.get("routes", {}))
+
+        readme_text = README_PATH.read_text(encoding="utf-8")
+        readme_tool_matches = [
+            int(m.group(1))
+            for m in re.finditer(r"\*\*(\d+)\s+`h3_\*`\s+MCP tools\*\*", readme_text)
+        ]
+        self.assertTrue(
+            readme_tool_matches,
+            "README.md must state the headline `h3_*` MCP tool count",
+        )
+        for count in readme_tool_matches:
+            self.assertEqual(
+                count,
+                expected_tools,
+                f"README.md cites {count} `h3_*` MCP tools, but live registry has {expected_tools}",
+            )
+
+        mcp_text = REFERENCE_PATH.read_text(encoding="utf-8")
+        catalog_match = re.search(r"^##\s+Tool catalog\s+\((\d+)\s+tools\)\s*$", mcp_text, re.MULTILINE)
+        self.assertIsNotNone(catalog_match, "docs/MCP.md must include '## Tool catalog (<N> tools)'")
+        assert catalog_match is not None
+        self.assertEqual(
+            int(catalog_match.group(1)),
+            expected_tools,
+            f"docs/MCP.md Tool catalog heading cites {catalog_match.group(1)} tools, expected {expected_tools}",
+        )
+
+        guide_text = GUIDE_PATH.read_text(encoding="utf-8")
+        guide_ref_match = re.search(r"^##\s+Tool reference\s+\((\d+)\s+tools\)\s*$", guide_text, re.MULTILINE)
+        self.assertIsNotNone(
+            guide_ref_match,
+            "guide/automation/mcp.md must include '## Tool reference (<N> tools)'",
+        )
+        assert guide_ref_match is not None
+        self.assertEqual(
+            int(guide_ref_match.group(1)),
+            expected_tools,
+            f"guide/automation/mcp.md Tool reference heading cites {guide_ref_match.group(1)} tools, expected {expected_tools}",
+        )
+
+        route_match = re.search(r"all\s+(\d+)\s+HTTP routes", mcp_text)
+        self.assertIsNotNone(route_match, "docs/MCP.md must cite the total HTTP route count")
+        assert route_match is not None
+        self.assertEqual(
+            int(route_match.group(1)),
+            expected_routes,
+            f"docs/MCP.md cites {route_match.group(1)} HTTP routes, but coverage.json classifies {expected_routes}",
+        )
+
+        for label, pattern in (
+            ("Verification evidence stdio tools", r"Real stdio tools \((\d+)\)"),
+            ("Verification evidence Antigravity tools", r"serves all (\d+) tools"),
+        ):
+            match = re.search(pattern, mcp_text)
+            self.assertIsNotNone(match, f"docs/MCP.md missing {label!r} count")
+            assert match is not None
+            self.assertEqual(
+                int(match.group(1)),
+                expected_tools,
+                f"docs/MCP.md {label} cites {match.group(1)} tools, expected {expected_tools}",
+            )
 
     def test_author_story_prompt_enforces_prompt_spec_and_camera_isolation(self):
         result = anyio.run(

@@ -1004,7 +1004,10 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self._assert_invalid(core_nodes.H3C_Continue, context_frames="7")
         self._assert_invalid(core_nodes.H3C_Continue, audio_continuation="invalid")
 
-        for router_cls in (core_nodes.H3C_ContinuationModel, core_nodes.H3C_ClipLoraRouter):
+        for router_cls, expected_label in (
+            (core_nodes.H3C_ContinuationModel, "H3 Continuation Model"),
+            (core_nodes.H3C_ClipLoraRouter, "H3 Clip LoRA Router"),
+        ):
             self._assert_valid(router_cls)
             self._assert_valid(router_cls, seam_lora_strength=0.0, seam_lora_scoped=False)
             self._assert_valid(router_cls, seam_lora_strength=1.25, seam_lora_scoped=True)
@@ -1015,6 +1018,56 @@ class NodeLifecycleContractTest(unittest.TestCase):
             self._assert_invalid(router_cls, seam_lora_strength=True)
             self._assert_invalid(router_cls, seam_lora_scoped="yes")
             self._assert_invalid(router_cls, seam_lora_scoped=1)
+
+            # STG preflight: valid configurations and None-safe linked inputs
+            self._assert_valid(
+                router_cls,
+                stg_scale=0.8,
+                stg_mode="context_contrast",
+                stg_blocks="28",
+                stg_start=0.10,
+                stg_end=0.38,
+            )
+            self._assert_valid(
+                router_cls,
+                stg_scale=1.2,
+                stg_mode="hybrid",
+                stg_blocks="27-29; 32",
+                stg_start=0.25,
+                stg_end=0.25,
+            )
+            self._assert_valid(router_cls, stg_scale=0.0, stg_blocks="")
+            self._assert_valid(router_cls, stg_scale=0.0, stg_blocks=" , ; ")
+            self._assert_valid(router_cls, stg_scale=None, stg_blocks="")
+            self._assert_valid(router_cls, stg_scale=1.0, stg_blocks=None)
+            self._assert_valid(router_cls, stg_start=0.8, stg_end=None)
+            self._assert_valid(router_cls, stg_start=None, stg_end=0.2)
+
+            # STG preflight: malformed and non-string stg_blocks
+            bad_blocks_err = router_cls.validate_inputs(stg_blocks="abc")
+            self.assertIsInstance(bad_blocks_err, str)
+            self.assertIn(expected_label, bad_blocks_err)
+            self._assert_invalid(router_cls, stg_blocks="-1")
+            self._assert_invalid(router_cls, stg_blocks="28, bad")
+            self._assert_invalid(router_cls, stg_blocks="1-2-3")
+            self._assert_invalid(router_cls, stg_scale=0.0, stg_blocks="abc")
+            self._assert_invalid(router_cls, stg_blocks=28)
+            self._assert_invalid(router_cls, stg_blocks=["28"])
+            self._assert_invalid(router_cls, stg_blocks=True)
+
+            # STG preflight: empty stg_blocks with stg_scale > 0
+            empty_blocks_err = router_cls.validate_inputs(stg_scale=0.5, stg_blocks="")
+            self.assertIsInstance(empty_blocks_err, str)
+            self.assertIn(expected_label, empty_blocks_err)
+            self._assert_invalid(router_cls, stg_scale=0.5, stg_blocks="   ")
+            self._assert_invalid(router_cls, stg_scale=0.5, stg_blocks=", ;")
+
+            # STG preflight: inverted step window (stg_start > stg_end)
+            window_err = router_cls.validate_inputs(stg_start=0.6, stg_end=0.4)
+            self.assertIsInstance(window_err, str)
+            self.assertIn(expected_label, window_err)
+            self._assert_invalid(router_cls, stg_scale=0.0, stg_start=0.8, stg_end=0.2)
+            self._assert_invalid(router_cls, stg_scale=1.0, stg_start=0.5, stg_end=0.1)
 
         self._assert_valid(core_nodes.H3C_SigmasTail, tail_steps=3, strength=0.5)
         self._assert_invalid(core_nodes.H3C_SigmasTail, tail_steps=0)
