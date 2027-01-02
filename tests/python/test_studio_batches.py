@@ -600,14 +600,38 @@ class StudioBatchesTest(unittest.TestCase):
         )
         self.assertFalse(takes.busy(folder))
 
+        delivery_queue._reset_runner_for_tests()
+        self.addCleanup(delivery_queue._reset_runner_for_tests)
+        sent = []
+
+        class _FakeServer:
+            def send_sync(self, event, payload):
+                sent.append((event, payload))
+
+        runner = delivery_queue.get_runner(_FakeServer())
+
+        # Idle queued job (no active runner draining it) must NOT block takes.busy.
         job = delivery_queue.enqueue_jobs(
             {"name": seq, "quality": "master", "profile": "prores_422_mov"},
             check_available=False,
         )[0]
-        self.assertTrue(takes.busy(folder))
-        with self.assertRaisesRegex(ValueError, takes.BUSY.rstrip(".")):
-            project_store.delete_project(pid)
+        self.assertFalse(takes.busy(folder))
 
+        # Queued job actively scheduled to drain on the runner DOES block takes.busy.
+        with runner._state_lock:
+            runner._active_job_id = "other_active_job"
+            runner._requested_sequences.add(seq)
+        try:
+            self.assertTrue(takes.busy(folder))
+            with self.assertRaisesRegex(ValueError, takes.BUSY.rstrip(".")):
+                project_store.delete_project(pid)
+        finally:
+            with runner._state_lock:
+                runner._active_job_id = None
+                runner._requested_sequences.clear()
+        self.assertFalse(takes.busy(folder))
+
+        # Running job blocks takes.busy and delete_project.
         claimed = delivery_queue.claim_next_queued_job(sequence=seq)
         self.assertIsNotNone(claimed)
         self.assertTrue(takes.busy(folder))
@@ -617,28 +641,18 @@ class StudioBatchesTest(unittest.TestCase):
         delivery_queue.complete_job(job["id"], state="cancelled")
         self.assertFalse(takes.busy(folder))
 
-        # Transactional cancellation inside delete_project and delete_projects (unshared vs shared).
-        sent = []
-
-        class _FakeServer:
-            def send_sync(self, event, payload):
-                sent.append((event, payload))
-
-        delivery_queue._reset_runner_for_tests()
-        self.addCleanup(delivery_queue._reset_runner_for_tests)
-        delivery_queue.get_runner(_FakeServer())
-
+        # Transactional cancellation inside delete_project and delete_projects with real takes.busy (unmocked).
         queued_single = delivery_queue.enqueue_jobs(
             {"name": seq, "quality": "master", "profile": "prores_422_mov"},
             check_available=False,
         )[0]
-        with mock.patch("h3_continuity.takes.busy", return_value=False):
-            res = project_store.delete_project(pid)
+        self.assertFalse(takes.busy(folder))
+        res = project_store.delete_project(pid)
         self.assertTrue(res["ok"])
         self.assertEqual(delivery_queue.get_job(queued_single["id"])["state"], "cancelled")
         self.assertTrue(any(ev == "h3c-delivery-queue-updated" and p.get("job", {}).get("id") == queued_single["id"] for ev, p in sent))
 
-        # Bulk delete_projects cancels unshared queued jobs and leaves shared ones queued.
+        # Bulk delete_projects cancels unshared queued jobs and leaves shared ones queued (real takes.busy).
         shared_seq = "seq_dq_shared"
         unshared_seq = "seq_dq_unshared"
         project_store.save_current("p_dq_s1", title="S1", sequence=shared_seq, timeline={"prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p", "seed": 1}]})
@@ -647,8 +661,7 @@ class StudioBatchesTest(unittest.TestCase):
         q_shared = delivery_queue.enqueue_jobs({"name": shared_seq, "quality": "master", "profile": "prores_422_mov"}, check_available=False)[0]
         q_unshared = delivery_queue.enqueue_jobs({"name": unshared_seq, "quality": "master", "profile": "prores_422_mov"}, check_available=False)[0]
         sent.clear()
-        with mock.patch("h3_continuity.takes.busy", return_value=False):
-            bulk_res = project_store.delete_projects(["p_dq_s1", "p_dq_u1"])
+        bulk_res = project_store.delete_projects(["p_dq_s1", "p_dq_u1"])
         self.assertTrue(bulk_res["ok"])
         self.assertEqual(delivery_queue.get_job(q_shared["id"])["state"], "queued")
         self.assertEqual(delivery_queue.get_job(q_unshared["id"])["state"], "cancelled")

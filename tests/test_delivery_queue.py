@@ -710,7 +710,7 @@ class DeliveryQueueTest(unittest.TestCase):
                 wait_fn=wait_folder,
                 check_available=False,
             )
-            await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov"))
+            job = (await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov")))[0]
             await runner.start_queue()
             while not bg_started.is_set():
                 await asyncio.sleep(0.01)
@@ -725,9 +725,65 @@ class DeliveryQueueTest(unittest.TestCase):
             self.assertFalse(t.is_alive())
             self.assertFalse(os.path.exists(tmp_path))
 
+            # Server shutdown leaves non-user-cancelled interrupted jobs in 'running' so the
+            # next startup's recover_interrupted_jobs() marks them failed consistently.
+            self.assertEqual(self.dq.get_job(job["id"], db_path=self.db_path)["state"], "running")
+            restarted = self.dq.DeliveryQueueRunner(db_path=self.db_path, check_available=False)
+            recovered = await restarted.start()
+            self.assertEqual(len(recovered), 1)
+            self.assertEqual(recovered[0]["id"], job["id"])
+            self.assertEqual(recovered[0]["state"], "failed")
+            self.assertEqual(recovered[0]["error"], self.dq.INTERRUPTED_ON_RESTART_MESSAGE)
+
         asyncio.run(_run())
 
-    def test_has_active_job_tracks_queued_starting_and_running_states(self) -> None:
+    def test_worker_loop_handles_cancel_check_sqlite_error_without_sticking_running(self) -> None:
+        from unittest import mock
+
+        calls = {"count": 0}
+        real_check = self.dq._is_job_cancel_requested
+
+        def flaky_check(job_id, *, db_path=None):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("transient sqlite lock")
+            return real_check(job_id, db_path=db_path)
+
+        def fake_build(body, *, cancelled=None):
+            return {
+                "ok": True,
+                "delivery_video": {
+                    "building": False,
+                    "file": {"filename": "ok.mov", "subfolder": "h3_sequences/seq_alpha", "type": "output"},
+                },
+            }
+
+        async def _run():
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+            jobs = await runner.enqueue_jobs(
+                {
+                    **self._base_payload(),
+                    "jobs": [{"profile": "prores_422_mov"}, {"profile": "prores_422_hq_mov"}],
+                }
+            )
+            with mock.patch.object(self.dq, "_is_job_cancel_requested", side_effect=flaky_check):
+                await runner.start_queue()
+                await runner.wait_idle(timeout=5.0)
+            j1 = self.dq.get_job(jobs[0]["id"], db_path=self.db_path)
+            j2 = self.dq.get_job(jobs[1]["id"], db_path=self.db_path)
+            self.assertEqual(j1["state"], "failed")
+            self.assertIn("transient sqlite lock", j1["error"])
+            self.assertEqual(j2["state"], "succeeded")
+
+        asyncio.run(_run())
+
+    def test_has_active_job_tracks_running_and_scheduled_drain_states(self) -> None:
         import folder_paths
 
         output_root = os.path.join(folder_paths.get_output_directory(), "h3_sequences")
@@ -737,18 +793,45 @@ class DeliveryQueueTest(unittest.TestCase):
         self.assertFalse(self.dq.has_active_job("seq_alpha", db_path=self.db_path))
         self.assertFalse(self.dq.has_active_job(seq_folder, db_path=self.db_path))
 
-        # Queued -> active
+        # Idle queued job (no active runner draining it) -> NOT active
         job = self.dq.enqueue_jobs(
             self._base_payload(profile="prores_422_mov"),
             check_available=False,
             db_path=self.db_path,
         )[0]
-        self.assertTrue(self.dq.has_active_job("seq_alpha", db_path=self.db_path))
-        self.assertTrue(self.dq.has_active_job(seq_folder, db_path=self.db_path))
-        self.assertFalse(self.dq.has_active_job("seq_beta", db_path=self.db_path))
-        self.assertFalse(self.dq.has_active_job(other_folder, db_path=self.db_path))
+        self.assertFalse(self.dq.has_active_job("seq_alpha", db_path=self.db_path))
+        self.assertFalse(self.dq.has_active_job(seq_folder, db_path=self.db_path))
 
-        # Running -> active
+        # Queued job when active runner is draining another sequence -> NOT active
+        runner = self.dq.DeliveryQueueRunner(db_path=self.db_path, check_available=False)
+        with runner._state_lock:
+            runner._active_job_id = "other_job"
+            runner._requested_sequences.add("seq_beta")
+        self.assertFalse(self.dq.has_active_job("seq_alpha", db_path=self.db_path, runner=runner))
+        self.assertFalse(self.dq.has_active_job(seq_folder, db_path=self.db_path, runner=runner))
+
+        # Queued job when active runner is scheduled to drain this sequence -> active
+        with runner._state_lock:
+            runner._requested_sequences.add("seq_alpha")
+        self.assertTrue(self.dq.has_active_job("seq_alpha", db_path=self.db_path, runner=runner))
+        self.assertTrue(self.dq.has_active_job(seq_folder, db_path=self.db_path, runner=runner))
+        self.assertFalse(self.dq.has_active_job("seq_beta", db_path=self.db_path, runner=runner))
+        self.assertFalse(self.dq.has_active_job(other_folder, db_path=self.db_path, runner=runner))
+
+        # Queued job when active runner has run_all_sequences=True -> active
+        with runner._state_lock:
+            runner._requested_sequences.clear()
+            runner._run_all_sequences = True
+        self.assertTrue(self.dq.has_active_job("seq_alpha", db_path=self.db_path, runner=runner))
+        self.assertTrue(self.dq.has_active_job(seq_folder, db_path=self.db_path, runner=runner))
+
+        # Clear runner state -> back to inactive while still idle queued
+        with runner._state_lock:
+            runner._active_job_id = None
+            runner._run_all_sequences = False
+        self.assertFalse(self.dq.has_active_job("seq_alpha", db_path=self.db_path, runner=runner))
+
+        # Running -> active even without runner reference
         claimed = self.dq.claim_next_queued_job(db_path=self.db_path)
         self.assertIsNotNone(claimed)
         self.assertTrue(self.dq.has_active_job("seq_alpha", db_path=self.db_path))
@@ -760,7 +843,6 @@ class DeliveryQueueTest(unittest.TestCase):
         self.assertFalse(self.dq.has_active_job(seq_folder, db_path=self.db_path))
 
         # In-memory active runner sequence -> active even without DB rows
-        runner = self.dq.DeliveryQueueRunner(db_path=self.db_path, check_available=False)
         with runner._state_lock:
             runner._active_job_sequence = "seq_alpha"
         self.assertTrue(self.dq.has_active_job("seq_alpha", db_path=self.db_path, runner=runner))

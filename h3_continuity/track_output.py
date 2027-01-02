@@ -1342,8 +1342,10 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     except BaseException:
         if stems:
             try:
-                latest = store.load_manifest(folder)
-                kept_stems = _kept_stem_files(latest)
+                from .nodes import sequence_lock
+                with sequence_lock(folder):
+                    latest = store.load_manifest(folder)
+                    kept_stems = _kept_stem_files(latest)
                 for s in stems:
                     if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems:
                         try:
@@ -1355,34 +1357,74 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         raise
     finally:
         for stream in streams.values(): stream.close()
-        if os.path.exists(temporary): os.remove(temporary)
+        if os.path.exists(temporary):
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
     subtitles_out = []
-    if spec.get('export_subtitles'):
-        subtitles_out = _subtitles.export_delivery_subtitles(
-            folder,
-            f'{name}_tracks_{key[:8]}',
+    try:
+        if spec.get('export_subtitles'):
+            if check_cancel is not None:
+                check_cancel()
+            subtitles_out = _subtitles.export_delivery_subtitles(
+                folder,
+                f'{name}_tracks_{key[:8]}',
+                parsed,
+                spec,
+                active_bridges=active_inserting,
+            )
+        from . import export_seams
+        seam_boundaries = export_seams.boundaries_from_track_rows(
+            rows,
+            unpadded_row_out_counts,
             parsed,
-            spec,
-            active_bridges=active_inserting,
-        )
-    from . import export_seams
-    seam_boundaries = export_seams.boundaries_from_track_rows(
-        rows,
-        unpadded_row_out_counts,
-        parsed,
-        out_fps=out_fps,
-        tr_by_box=tr_by_box,
-    )
-    if seam_boundaries:
-        entries_by_box = {box.id: entries[box.id] for box in parsed.boxes if box.id in entries}
-        export_seams.verify_and_save(
-            folder,
-            path,
-            seam_boundaries,
-            export_kind=_record_key(mode, quality),
-            entries_by_box=entries_by_box,
             out_fps=out_fps,
+            tr_by_box=tr_by_box,
         )
+        if seam_boundaries:
+            if check_cancel is not None:
+                check_cancel()
+            entries_by_box = {box.id: entries[box.id] for box in parsed.boxes if box.id in entries}
+            export_seams.verify_and_save(
+                folder,
+                path,
+                seam_boundaries,
+                export_kind=_record_key(mode, quality),
+                entries_by_box=entries_by_box,
+                out_fps=out_fps,
+            )
+    except BaseException:
+        try:
+            from .nodes import sequence_lock
+            with sequence_lock(folder):
+                latest = store.load_manifest(folder)
+                kept_files = {
+                    rec.get('file') for rec in (latest or {}).values()
+                    if isinstance(rec, dict) and rec.get('file')
+                }
+                kept_stems = _kept_stem_files(latest)
+                kept_subtitles = _kept_subtitle_files(latest)
+            if filename not in kept_files and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            for s in stems:
+                if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems:
+                    try:
+                        os.remove(os.path.join(folder, s['file']))
+                    except OSError:
+                        pass
+            for s in subtitles_out:
+                if isinstance(s, dict) and s.get('file') and s['file'] not in kept_subtitles:
+                    try:
+                        os.remove(os.path.join(folder, s['file']))
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+        raise
     frames = rows[-1]['outputEnd']
     in_frame = spec.get('in_frame')
     out_frame = spec.get('out_frame')
@@ -1491,9 +1533,26 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                     discard_file = None
                     discard_stems = []
                     discard_subtitles = []
+                    aborted_after_build = False
+                    if check_cancel is not None:
+                        try:
+                            check_cancel()
+                        except Exception as cancel_failure:
+                            if _is_request_cancelled(cancel_failure):
+                                aborted_after_build = True
+                            else:
+                                raise
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
-                        if fingerprint(folder, parsed, latest, mode, effective_crf, quality=quality,
+                        if not aborted_after_build and check_cancel is not None:
+                            try:
+                                check_cancel()
+                            except Exception as cancel_failure:
+                                if _is_request_cancelled(cancel_failure):
+                                    aborted_after_build = True
+                                else:
+                                    raise
+                        if not aborted_after_build and fingerprint(folder, parsed, latest, mode, effective_crf, quality=quality,
                                        active_bridges=active_bridges, delivery=spec) == key:
                             master_current = False
                             if record_key == 'track_draft':
@@ -1529,7 +1588,12 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                 store.write_manifest(folder, latest)
                                 discard_superseded(folder, latest)
                         else:
-                            discard_file = os.path.join(folder, record['file'])
+                            kept_files = {
+                                rec.get('file') for rec in (latest or {}).values()
+                                if isinstance(rec, dict) and rec.get('file')
+                            }
+                            if record.get('file') and record['file'] not in kept_files:
+                                discard_file = os.path.join(folder, record['file'])
                             kept_stems = _kept_stem_files(latest)
                             kept_subtitles = _kept_subtitle_files(latest)
                             discard_stems = [
@@ -1552,6 +1616,9 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                             os.remove(stem_path)
                         except OSError:
                             pass
+                    if aborted_after_build:
+                        cancelled_exc = True
+                        error = ''
             except Exception as failure:
                 if _is_request_cancelled(failure):
                     cancelled_exc = True

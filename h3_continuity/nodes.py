@@ -4166,6 +4166,8 @@ def _finish_full_video(plan):
         )
         if staged is None:
             return note
+        if check_cancel is not None:
+            check_cancel()
         if spec.get("export_subtitles") and plan.get("timeline") is not None:
             subtitles_out = _subtitles.export_delivery_subtitles(
                 folder,
@@ -4174,6 +4176,8 @@ def _finish_full_video(plan):
                 spec,
                 active_bridges=plan.get("active_bridges"),
             )
+        if check_cancel is not None:
+            check_cancel()
         promoted = (kind == "draft" and spec.get("is_default_mp4", True) and report.get("copy") is True
                     and not plan.get("has_active_seams") and not plan.get("has_active_transitions")
                     and plan.get("master_fingerprint") is not None)
@@ -4181,6 +4185,8 @@ def _finish_full_video(plan):
         verify_blend = True if promoted else plan.get("blend_seams", kind == "full")
         target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
         with sequence_lock(folder):
+            if check_cancel is not None:
+                check_cancel()
             latest = store.load_manifest(folder)
             restack = plan.get("restack")
             view = restack(folder, latest, plan["crf"], make=False) if restack is not None else latest
@@ -4277,6 +4283,8 @@ def _finish_full_video(plan):
         return _STALE_FULL_VIDEO
     seam_boundaries = plan.get("seam_boundaries") or []
     if seam_boundaries:
+        if check_cancel is not None:
+            check_cancel()
         from . import export_seams
         entries_by_box = {
             ((seg.get("timeline") or {}).get("box") or f"segment_{seg['index']}"): seg

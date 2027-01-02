@@ -653,7 +653,7 @@ def has_active_job(
     db_path: str | None = None,
     runner: "DeliveryQueueRunner | None" = None,
 ) -> bool:
-    """Return True iff a `queued`, starting, or `running` delivery job targets `sequence_or_folder`."""
+    """Return True iff a running delivery job, active runner job, or queued job actively scheduled to drain targets `sequence_or_folder`."""
     if not isinstance(sequence_or_folder, str) or not sequence_or_folder.strip():
         return False
 
@@ -662,19 +662,33 @@ def has_active_job(
     if active_runner is None:
         with _RUNNER_LOCK:
             active_runner = _RUNNER
+    runner_draining = False
+    run_all = False
+    requested_seqs: frozenset[str] = frozenset()
     if active_runner is not None:
-        active_seq = active_runner.active_job_sequence()
+        active_seq, runner_running, run_all, requested_seqs, runner_closing = active_runner.active_drain_state()
         if active_seq:
             candidate_seqs.add(active_seq)
+        runner_draining = bool(runner_running and not runner_closing and (run_all or requested_seqs))
 
     with studio_db.connect(db_path) as db:
-        rows = db.execute(
-            "SELECT DISTINCT sequence FROM delivery_queue_jobs WHERE state IN ('queued', 'running')"
-        ).fetchall()
+        if runner_draining:
+            rows = db.execute(
+                "SELECT DISTINCT sequence, state FROM delivery_queue_jobs WHERE state IN ('queued', 'running')"
+            ).fetchall()
+        else:
+            rows = db.execute(
+                "SELECT DISTINCT sequence, state FROM delivery_queue_jobs WHERE state = 'running'"
+            ).fetchall()
     for row in rows:
         seq = row["sequence"]
-        if isinstance(seq, str) and seq.strip():
-            candidate_seqs.add(seq.strip())
+        if not isinstance(seq, str) or not seq.strip():
+            continue
+        cleaned = seq.strip()
+        if row["state"] == "running":
+            candidate_seqs.add(cleaned)
+        elif runner_draining and (run_all or cleaned in requested_seqs):
+            candidate_seqs.add(cleaned)
 
     if not candidate_seqs:
         return False
@@ -822,7 +836,6 @@ class DeliveryQueueRunner:
         self._active_job_id: str | None = None
         self._active_job_sequence: str | None = None
         self._active_cancel_event: threading.Event | None = None
-        self._pending_cancel_job_ids: set[str] = set()
         self._run_all_sequences = False
         self._requested_sequences: set[str] = set()
         self._intent_generation = 0
@@ -847,6 +860,19 @@ class DeliveryQueueRunner:
     def active_job_sequence(self) -> str | None:
         with self._state_lock:
             return self._active_job_sequence
+
+    def active_drain_state(self) -> tuple[str | None, bool, bool, frozenset[str], bool]:
+        """Return `(active_sequence, is_running, run_all_sequences, requested_sequences, closing)` atomically."""
+        with self._state_lock:
+            task = self._worker_task
+            running = (task is not None and not task.done()) or self._active_job_id is not None
+            return (
+                self._active_job_sequence,
+                running,
+                bool(self._run_all_sequences),
+                frozenset(self._requested_sequences),
+                bool(self._closing),
+            )
 
     def _emit_updated(self, job: dict[str, Any] | None = None) -> None:
         server = self._server
@@ -970,14 +996,10 @@ class DeliveryQueueRunner:
             with self._state_lock:
                 if self._active_job_id == job_id and self._active_cancel_event is not None:
                     self._active_cancel_event.set()
-                else:
-                    self._pending_cancel_job_ids.add(job_id)
         self._emit_updated(summary)
         return summary
 
     async def retry_job(self, job_id: str, *, auto_start: bool = False) -> dict[str, Any]:
-        with self._state_lock:
-            self._pending_cancel_job_ids.discard(job_id)
         summary = await self._run_db(
             retry_job_record,
             job_id,
@@ -1122,16 +1144,15 @@ class DeliveryQueueRunner:
                     self._active_job_id = job_id
                     self._active_job_sequence = job_seq
                     self._active_cancel_event = cancel_event
-                    if job_id in self._pending_cancel_job_ids or self._closing:
-                        self._pending_cancel_job_ids.discard(job_id)
-                        cancel_event.set()
-                if not cancel_event.is_set():
-                    if await self._run_db(_is_job_cancel_requested, job_id, db_path=self._db_path):
+                    if self._closing:
                         cancel_event.set()
                 public_running = {k: v for k, v in job.items() if k != "request"}
                 self._emit_updated(public_running)
 
                 try:
+                    if not cancel_event.is_set():
+                        if await self._run_db(_is_job_cancel_requested, job_id, db_path=self._db_path):
+                            cancel_event.set()
                     if cancel_event.is_set():
                         final_state, output, error = "cancelled", None, ""
                     else:
@@ -1159,11 +1180,36 @@ class DeliveryQueueRunner:
                     final_state, output, error = "failed", None, str(exc)
                 finally:
                     with self._state_lock:
-                        self._pending_cancel_job_ids.discard(job_id)
                         if self._active_job_id == job_id:
                             self._active_job_id = None
                             self._active_job_sequence = None
                             self._active_cancel_event = None
+
+                if self._closing:
+                    # Preserve server-restart recovery semantics: unless the user explicitly
+                    # requested cancellation, leave the interrupted row in 'running' so the next
+                    # server startup's recover_interrupted_jobs() marks it failed with
+                    # INTERRUPTED_ON_RESTART_MESSAGE consistently regardless of shutdown timing.
+                    user_cancelled = False
+                    try:
+                        user_cancelled = await self._run_db(
+                            _is_job_cancel_requested,
+                            job_id,
+                            db_path=self._db_path,
+                        )
+                    except Exception:
+                        logger.debug("delivery_queue: failed to inspect cancel_requested on shutdown", exc_info=True)
+                    if user_cancelled:
+                        completed = await self._run_db(
+                            complete_job,
+                            job_id,
+                            state="cancelled",
+                            output=None,
+                            error="",
+                            db_path=self._db_path,
+                        )
+                        self._emit_updated(completed)
+                    break
 
                 if cancel_event.is_set() and final_state != "cancelled":
                     final_state = "cancelled"
