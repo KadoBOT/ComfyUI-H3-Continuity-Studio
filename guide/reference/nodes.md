@@ -8,7 +8,7 @@ The heart of the pack (`H3C_Timeline`). Draw and edit clips in the Studio; each 
 
 **Generative Extend execution:** When a clip carries a pending `box.generative_extend` spec whose `spec_fingerprint` does not match `generative_extend_done` on the saved take, `H3C_Timeline` builds an extension latent instead of re-rendering the entire clip:
 
-- **Head (`head_precursor`):** Calls `build_head_precursor_latent` (`context_frames = 0`) with frozen suffix `ending_video` / `ending_audio` anchors from the prior take so H3 synthesizes lead-in frames landing into frame `0`.
+- **Head (`head_precursor`):** Calls `build_head_precursor_latent` with trailing `anchor_context_frames` and builds a prefixless `SegmentPlan` (`context_frames = 0`) with frozen suffix `ending_video` / `ending_audio` anchors from the prior take so H3 synthesizes lead-in frames landing into frame `0`.
 - **Tail (`tail_continuation`):** Calls `build_tail_extension_latent` carrying trailing `anchor_context_frames` and 40 Hz audio (`audio_continuation`, `audio_feather`, `halo_ticks`) from the prior take.
 - **Full-clip fallback:** If no compatible prior latent exists on disk (missing `.safetensors` latents, mismatched `latent_width` / `latent_height`, missing audio latent, fewer prior frames than `anchor_context_frames`, or mismatched `played_frames`), `H3C_Timeline` falls back to rendering the full clip while preserving any shifted clip coordinates and logs a fallback note. See [Bidirectional Generative Extend](../build/video-editing.md#bidirectional-generative-extend).
 
@@ -50,7 +50,7 @@ Saves the run (`H3C_SaveSegment`) as a clip segment, stitched Generative Extend 
 - On **Arm D audio-only range patches**, `H3C_SaveSegment` omits `images` and `guide_frames` so ComfyUI skips `VAEDecode`, upscaling, frame interpolation, and colour grading completely and stream-copies the original clip's video packets.
 - When `H3C_Timeline.audio_vae` is wired on an Arm D audio-only run, `H3C_SaveSegment` also omits the workflow's `audio` input and decodes the patched audio latent directly before applying the 20 ms cosine splice.
 
-**Generative Extend stitching & guards:** When `segment.timeline["generative_extend_stitch"]` is set, `H3C_SaveSegment` stitches the new extension latents with the prior take's latents losslessly (`carryErr = 0.0`), stitches 40 Hz waveforms, stitches prior take MP4 frames with the decoded extension `images`, preserves the prior `_overlap.mp4` sidecar, and updates `_guide.png`, `_first_guide.png`, `exit_motion`, and `_mem.zip` across the full stitched frame range. It raises `ValueError` if any of three guards fail:
+**Generative Extend stitching & guards:** When `segment.timeline["generative_extend_stitch"]` is set, `H3C_SaveSegment` stitches the new extension video and 40 Hz audio latents with the prior take's latents losslessly (`carryErr = 0.0`), stitches decoded PCM waveforms, stitches prior take MP4 frames with the decoded extension `images`, preserves the prior `_overlap.mp4` sidecar, and updates `_guide.png`, `_first_guide.png`, `exit_motion`, and `_mem.zip` across the full stitched frame range. It raises `ValueError` if any of three guards fail:
 
 1. Prior take video metadata (`base_video_file`) is missing or the prior take `.mp4` file is missing on disk.
 2. The decoded prior take frame count at `fps` differs by more than `1` frame from the expected `base_frames - context` count.
