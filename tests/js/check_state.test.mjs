@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkGroups, checkState, hasCheckIssue } from '../../web/h3c_check.mjs?v=1b8a6c02c3bd';
+import { checkGroups, checkState, hasCheckIssue } from '../../web/h3c_check.mjs?v=9d503b37aafa';
 
 const base = {checked: '2026-11-04T07:40:00', model: null, problems: null};
 

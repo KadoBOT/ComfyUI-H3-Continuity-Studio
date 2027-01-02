@@ -10,7 +10,7 @@ import {formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {formatMissingLorasMessage} from './h3c_lora_controls.mjs?v=3fd20867034e';
-import * as tracks from './h3c_tracks.mjs?v=ee76541e92d4';
+import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import {
   BUILTIN_PROMPT_PRESETS,
   PRESET_CATEGORIES,

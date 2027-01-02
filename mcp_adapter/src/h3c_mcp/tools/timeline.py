@@ -3366,9 +3366,15 @@ def _guard_locked_tracks_for_op(tl: dict[str, Any], item: TimelineOperation) -> 
         elif item.index is not None and 0 <= item.index < len(boxes):
             target_box = boxes[item.index]
         elif op == 'set_loop' and boxes:
-            target_box = boxes[-1]
+            last_idx = _last_clip_index(tl)
+            if last_idx is not None and 0 <= last_idx < len(boxes):
+                target_box = boxes[last_idx]
         if isinstance(target_box, dict):
             _assert_track_unlocked(tl, target_box.get('track'))
+        if op == 'set_loop' and item.loop is True:
+            for other in boxes:
+                if isinstance(other, dict) and other is not target_box and 'loop_to_start' in other:
+                    _assert_track_unlocked(tl, other.get('track'))
         return
     if op == 'upsert_audio_clip' and isinstance(item.audio_clip, dict):
         clip = item.audio_clip

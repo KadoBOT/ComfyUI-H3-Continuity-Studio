@@ -175,6 +175,44 @@ class TrackLockMcpTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 'track_locked')
         self.assertEqual(ctx.exception.status, 409)
 
+    def test_set_loop_checks_last_clip_index_and_cross_clip_locked_loop_flag(self):
+        # Case 1: b1 on locked v1 ends at frame 120 (latest clip), while boxes[-1] (b2 on unlocked v2) ends at 48.
+        doc = _sample_doc()
+        doc['timeline']['boxes'][0]['start'] = 72
+        doc['timeline']['boxes'][0]['frames'] = 48
+        doc['timeline']['boxes'][1]['start'] = 0
+        doc['timeline']['boxes'][1]['frames'] = 48
+        apply_timeline_operations(
+            doc,
+            [TimelineOperation(op='set_track_lock', track_id='v1', locked=True)],
+        )
+        with self.assertRaises(StudioError) as ctx:
+            apply_timeline_operations(
+                copy.deepcopy(doc),
+                [TimelineOperation(op='set_loop', loop=True)],
+            )
+        self.assertEqual(ctx.exception.code, 'track_locked')
+        self.assertEqual(ctx.exception.status, 409)
+
+        # Case 2: set_loop(box_id='b2', loop=True) on unlocked v2 would clear loop_to_start on locked v1 box b1.
+        doc2 = _sample_doc()
+        doc2['timeline']['boxes'][0]['start'] = 0
+        doc2['timeline']['boxes'][0]['frames'] = 48
+        doc2['timeline']['boxes'][0]['loop_to_start'] = True
+        doc2['timeline']['boxes'][1]['start'] = 48
+        doc2['timeline']['boxes'][1]['frames'] = 48
+        apply_timeline_operations(
+            doc2,
+            [TimelineOperation(op='set_track_lock', track_id='v1', locked=True)],
+        )
+        with self.assertRaises(StudioError) as ctx2:
+            apply_timeline_operations(
+                copy.deepcopy(doc2),
+                [TimelineOperation(op='set_loop', box_id='b2', loop=True)],
+            )
+        self.assertEqual(ctx2.exception.code, 'track_locked')
+        self.assertEqual(ctx2.exception.status, 409)
+
 
 if __name__ == '__main__':
     unittest.main()

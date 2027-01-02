@@ -574,6 +574,119 @@ class ProjectSaveRouteTrackLockTests(unittest.TestCase):
         with mock.patch.object(routes.project_store, "save_current", side_effect=fake_save_current, create=True):
             asyncio.run(run_checks())
 
+    def test_checkpoint_cherry_pick_passes_enforce_track_locks(self):
+        routes, cleanup_routes = _import_routes_with_stubs()
+        self.addCleanup(cleanup_routes)
+        captured_kwargs = []
+
+        def fake_load_current(pid):
+            return {"id": pid, "title": "Demo", "sequence": "seq-1", "timeline": _base_timeline()}
+
+        def fake_get_checkpoint(pid, cid):
+            return {"id": cid, "timeline": _base_timeline()}
+
+        def fake_save_current(pid, **kwargs):
+            captured_kwargs.append((pid, copy.deepcopy(kwargs)))
+            return {
+                "id": pid,
+                "revision": 2,
+                "conflict": True,
+                "error": "Track 'Final Video' (v1) is locked.",
+                "error_code": "track_locked",
+                "code": "track_locked",
+            }
+
+        fake_cp_diff = types.ModuleType("h3_continuity.checkpoint_diff")
+        fake_cp_diff.DEFAULT_CONTEXT_FRAMES = 22
+        fake_cp_diff.apply_selective_restore = lambda cur, snap, sel, context_frames=22: cur
+
+        class FakeReq:
+            match_info = {"id": "proj-1", "cid": "cp-1"}
+            async def json(self):
+                return {"selection": {"boxes": ["b1"]}, "save": True, "expected_revision": 2}
+
+        async def run_check():
+            resp = await routes.project_checkpoint_cherry_pick(FakeReq())
+            self.assertEqual(resp.status, 409)
+            body = json.loads(resp.text)
+            self.assertEqual(body["error_code"], "track_locked")
+            self.assertEqual(captured_kwargs[-1][1]["enforce_track_locks"], True)
+
+        with (
+            mock.patch.dict(sys.modules, {"h3_continuity.checkpoint_diff": fake_cp_diff}),
+            mock.patch.object(h3_continuity, "checkpoint_diff", fake_cp_diff, create=True),
+            mock.patch.object(routes.project_store, "load_current", side_effect=fake_load_current, create=True),
+            mock.patch.object(routes.project_store, "get_checkpoint", side_effect=fake_get_checkpoint, create=True),
+            mock.patch.object(routes.project_store, "save_current", side_effect=fake_save_current, create=True),
+        ):
+            asyncio.run(run_check())
+
+    def test_overlap_switches_unlocked_reconcile_and_track_rename_reorder_guards(self):
+        from h3_continuity import tracks
+
+        cur = _base_timeline()
+        cur["boxes"][1]["start"] = 12
+        cur["overlap_switches"] = [{"id": "sw1", "from": "b1", "to": "b2", "at": 24, "fade": 0, "sound": "screen"}]
+
+        # Direct edit of overlap_switch while unlocked partner b2 is unchanged -> violation
+        direct_sw = copy.deepcopy(cur)
+        direct_sw["overlap_switches"][0]["at"] = 30
+        v_direct = tracks.find_locked_track_violation(cur, direct_sw)
+        self.assertIsNotNone(v_direct)
+        self.assertEqual(v_direct["path"], "/timeline/overlap_switches")
+
+        # Adding a brand-new overlap_switch referencing locked clip -> violation
+        added_sw = copy.deepcopy(cur)
+        added_sw["overlap_switches"].append({"id": "sw2", "from": "b2", "to": "b1", "at": 36, "fade": 0, "sound": "screen"})
+        v_added = tracks.find_locked_track_violation(cur, added_sw)
+        self.assertIsNotNone(v_added)
+        self.assertEqual(v_added["path"], "/timeline/overlap_switches")
+
+        # Moving unlocked clip b2 and reconciling sw1.at (or dropping sw1) -> allowed
+        moved_b2 = copy.deepcopy(cur)
+        moved_b2["boxes"][1]["start"] = 30
+        moved_b2["overlap_switches"][0]["at"] = 36
+        self.assertIsNone(tracks.find_locked_track_violation(cur, moved_b2))
+
+        deleted_b2 = copy.deepcopy(cur)
+        deleted_b2["boxes"] = [b for b in deleted_b2["boxes"] if b["id"] != "b2"]
+        deleted_b2["overlap_switches"] = []
+        self.assertIsNone(tracks.find_locked_track_violation(cur, deleted_b2))
+
+        # Splitting unlocked clip b2 and retargeting sw1.to to b2_r -> allowed
+        split_b2 = copy.deepcopy(cur)
+        split_b2["boxes"][1]["frames"] = 20
+        split_b2["boxes"].append({"id": "b2_r", "track": "v2", "start": 32, "frames": 28, "cut": True, "prompt": "r"})
+        split_b2["overlap_switches"][0]["to"] = "b2_r"
+        split_b2["overlap_switches"][0]["at"] = 36
+        self.assertIsNone(tracks.find_locked_track_violation(cur, split_b2))
+
+        # Renaming locked track v1 while locked stays true -> violation
+        renamed = copy.deepcopy(cur)
+        renamed["tracks"][0]["name"] = "Renamed Video"
+        v_rename = tracks.find_locked_track_violation(cur, renamed)
+        self.assertIsNotNone(v_rename)
+        self.assertEqual(v_rename["path"], "/timeline/tracks")
+
+        # Reordering locked track v1 past v2 -> violation
+        reordered = copy.deepcopy(cur)
+        reordered["tracks"][0], reordered["tracks"][1] = reordered["tracks"][1], reordered["tracks"][0]
+        v_reorder = tracks.find_locked_track_violation(cur, reordered)
+        self.assertIsNotNone(v_reorder)
+        self.assertEqual(v_reorder["path"], "/timeline/tracks")
+
+        # Adding a new unlocked video track v3 -> allowed
+        added_track = copy.deepcopy(cur)
+        added_track["tracks"].append({"id": "v3", "type": "video", "name": "B-Roll"})
+        self.assertIsNone(tracks.find_locked_track_violation(cur, added_track))
+
+        # Deleting unlocked video track v2 (with its box b2 and switch sw1) -> allowed
+        deleted_track = copy.deepcopy(cur)
+        deleted_track["tracks"] = [t for t in deleted_track["tracks"] if t["id"] != "v2"]
+        deleted_track["boxes"] = [b for b in deleted_track["boxes"] if b["track"] != "v2"]
+        deleted_track["overlap_switches"] = []
+        self.assertIsNone(tracks.find_locked_track_violation(cur, deleted_track))
+
     def test_stub_helpers_do_not_poison_h3_continuity_package_attributes(self):
         before = {
             name: getattr(h3_continuity, name, _MISSING)
