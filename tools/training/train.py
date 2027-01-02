@@ -1352,6 +1352,7 @@ def _load_dit_lora_checkpoint(
     target_projs: list[str],
     rank: int,
     alpha: float | None = None,
+    expected_projection_dims: dict[str, tuple[int, int]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Safely load and validate a DiT LoRA checkpoint using ``weights_only=True``."""
     import torch
@@ -1402,6 +1403,8 @@ def _load_dit_lora_checkpoint(
         expected_blocks=target_blocks,
         expected_projections=target_projs,
         expected_rank=rank,
+        expected_alpha=expected_alpha,
+        expected_projection_dims=expected_projection_dims,
     )
     return lora_sd, state
 
@@ -1654,6 +1657,10 @@ def train_dit_lora(
             checkpoints_dir,
             legacy_checkpoints_dir=legacy_checkpoints_dir,
         )
+        live_projection_dims = {
+            proj_name: (int(mod.lora_down.in_features), int(mod.lora_up.out_features))
+            for (_, proj_name), mod in lora_modules.items()
+        }
         loaded_lora_sd, ckpt_state = _load_dit_lora_checkpoint(
             w_path,
             s_path,
@@ -1662,6 +1669,7 @@ def train_dit_lora(
             target_projs=target_projs,
             rank=rank,
             alpha=alpha,
+            expected_projection_dims=live_projection_dims,
         )
         resumed_step = int(ckpt_state.get("step", 0))
         if resumed_step > total_steps:
