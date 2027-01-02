@@ -89,6 +89,12 @@ def busy(folder):
                 continue
     if continuity.has_active_video_build(folder):
         return True
+    pkg = __package__ or "h3_continuity"
+    routes_mod = sys.modules.get(f"{pkg}.routes")
+    if routes_mod is not None:
+        has_active_proxy = getattr(routes_mod, "has_active_proxy_transcode", None)
+        if callable(has_active_proxy) and has_active_proxy(folder):
+            return True
     from . import studio_batches
     return studio_batches.has_active_batch(folder) or studio_batches.has_active_draft_build(folder)
 
