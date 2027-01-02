@@ -6,8 +6,8 @@
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindLabeledControl, bindTablist} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {formatUserError} from './h3c_copy.mjs?v=9c6375399648';
-import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
+import {formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
+import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {formatMissingLorasMessage} from './h3c_lora_controls.mjs?v=a14c7870aa13';
 import {
@@ -29,7 +29,7 @@ import {
   promptPresetMediaUrl,
   remapPresetFieldsSlots,
   savePromptPreset,
-} from './h3c_prompt_presets.mjs?v=c449987a8272';
+} from './h3c_prompt_presets.mjs?v=797faaed4138';
 
 const STYLE_ID = 'h3pf-presets-style';
 let nextBarId = 0;
@@ -56,6 +56,30 @@ function shortLoraLabel(lora) {
     ? lora.strength_model
     : 1.0;
   return sm === 1 ? stem : `${stem} (${sm})`;
+}
+
+function formatClipCount(count) {
+  const n = Math.max(0, Number(count) || 0);
+  return `${n} ${n === 1 ? 'clip' : 'clips'}`;
+}
+
+function createStyleThumb({src, alt, className, title}) {
+  const imgEl = el('img', className);
+  imgEl.src = src;
+  imgEl.alt = alt;
+  imgEl.title = title ?? alt;
+  imgEl.loading = 'lazy';
+  imgEl.addEventListener('error', () => {
+    const parent = imgEl.parentNode;
+    if (!parent) return;
+    const label = alt ? `Missing style reference: ${alt}` : 'Missing style reference';
+    const fallback = el('span', `${className} is-fallback`, '✕');
+    fallback.setAttribute('role', 'img');
+    fallback.setAttribute('aria-label', label);
+    fallback.title = label;
+    parent.replaceChild(fallback, imgEl);
+  });
+  return imgEl;
 }
 
 function ensurePresetsStyle() {
@@ -87,7 +111,7 @@ function ensurePresetsStyle() {
 .h3pf-preset-title{font-size:12px;font-weight:600;color:var(--h3c-text-strong,#f0f3f8);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .h3pf-preset-badge{display:inline-flex;align-items:center;align-self:flex-start;max-width:100%;padding:1px 6px;border-radius:4px;border:1px solid var(--h3c-border-control,#6b768c);background:var(--h3c-surface-recessed,#12151b);color:var(--h3c-text-muted,#9ca5b5);font-size:10px;font-weight:500;white-space:normal;overflow-wrap:anywhere}
 .h3pf-preset-thumbs{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:2px}
-.h3pf-preset-thumb{width:34px;height:34px;object-fit:cover;border-radius:4px;border:1px solid var(--h3c-border-control,#6b768c);background:var(--h3c-surface-recessed,#12151b);display:block;flex:none}
+.h3pf-preset-thumb{width:34px;height:34px;box-sizing:border-box;object-fit:cover;border-radius:4px;border:1px solid var(--h3c-border-control,#6b768c);background:var(--h3c-surface-recessed,#12151b);display:block;flex:none}
 .h3pf-preset-thumb-more{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:34px;padding:0 5px;border-radius:4px;border:1px solid var(--h3c-border-control,#6b768c);background:var(--h3c-surface-recessed,#12151b);color:var(--h3c-text-muted,#9ca5b5);font-size:10px;font-weight:600}
 .h3pf-preset-loras{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:1px}
 .h3pf-preset-lora-pill{display:inline-flex;align-items:center;max-width:100%;padding:1px 6px;border-radius:999px;border:1px solid rgba(110,162,255,.4);background:rgba(61,107,184,.18);color:#cfe1ff;font-size:10px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -104,7 +128,9 @@ function ensurePresetsStyle() {
 .h3pf-preset-media-heading{font-size:11px;font-weight:600;color:var(--h3c-text-muted,#9ca5b5)}
 .h3pf-preset-media-grid{display:flex;flex-wrap:wrap;gap:6px;max-height:110px;overflow-y:auto}
 .h3pf-preset-media-item{display:inline-flex;flex-direction:row!important;align-items:center;gap:5px;padding:3px 6px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:5px;background:var(--h3c-surface-recessed,#12151b);color:var(--h3c-text,#dfe3ea)!important;font-size:11px;cursor:pointer;max-width:100%}
-.h3pf-preset-media-thumb{width:24px;height:24px;object-fit:cover;border-radius:3px;border:1px solid var(--h3c-border-control,#6b768c);flex:none}
+.h3pf-preset-media-thumb{width:24px;height:24px;box-sizing:border-box;object-fit:cover;border-radius:3px;border:1px solid var(--h3c-border-control,#6b768c);background:var(--h3c-surface-recessed,#12151b);display:block;flex:none}
+.h3pf-preset-thumb.is-fallback,.h3pf-preset-media-thumb.is-fallback{display:inline-flex;align-items:center;justify-content:center;color:var(--h3c-text-muted,#9ca5b5);font-size:11px;font-weight:600;line-height:1;user-select:none}
+.h3pf-preset-recapture{display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px solid var(--h3c-border-strong,#414754)}
 .h3pf-preset-media-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:110px}
 .h3pf-preset-lora-section{display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px solid var(--h3c-border-strong,#414754)}
 .h3pf-preset-lora-check{flex-direction:row!important;align-items:center;gap:5px;font-size:11px;color:var(--h3c-text,#dfe3ea)!important;cursor:pointer}
@@ -117,7 +143,7 @@ function ensurePresetsStyle() {
 }
 @media (forced-colors: active){
   .h3pf-presets-popover{border-color:CanvasText;background:Canvas;color:CanvasText}
-  .h3pf-presets-trigger,.h3pf-presets-search,.h3pf-preset-row,.h3pf-preset-badge,.h3pf-preset-thumb,.h3pf-preset-lora-pill,.h3pf-preset-save-form input[type=text],.h3pf-preset-save-form select{border-color:ButtonBorder}
+  .h3pf-presets-trigger,.h3pf-presets-search,.h3pf-preset-row,.h3pf-preset-badge,.h3pf-preset-thumb,.h3pf-preset-media-thumb,.h3pf-preset-lora-pill,.h3pf-preset-save-form input[type=text],.h3pf-preset-save-form select{border-color:ButtonBorder}
   .h3pf-presets-tab[aria-selected=true]{border-color:Highlight;background:Highlight;color:HighlightText;forced-color-adjust:none}
   .h3pf-presets-bar :is(input,select,button):focus-visible{outline:2px solid Highlight;outline-offset:2px}
 }
@@ -152,6 +178,9 @@ export class PromptPresetsBar {
     this._destroyed = false;
     this._mutationSeq = 0;
     this._saveSession = 0;
+    this._applyGen = 0;
+    this._editingPresetId = null;
+    this._editingPresetTitle = '';
     this._saving = false;
     this._applying = false;
     this._deletingIds = new Set();
@@ -159,7 +188,7 @@ export class PromptPresetsBar {
     this._saveClipLoras = [];
     this._presetsResource = createAsyncResource({
       isAvailable: () => Boolean(this._presetFetch()),
-      fallbackError: 'Could not load workspace presets.',
+      fallbackError: 'Could not load workspace moodboards.',
       load: async () => fetchPromptPresets(this._presetFetch()),
     });
     this._opener = null;
@@ -202,6 +231,14 @@ export class PromptPresetsBar {
     return cur ? [cur] : [];
   }
 
+  _selectedIdsKey() {
+    const sel = this.editor?.selectedIds;
+    if (sel instanceof Set && sel.size > 0) {
+      return [...sel].map(String).sort().join('\0');
+    }
+    return this._selectedBoxes().map(b => String(b?.id ?? '')).filter(Boolean).sort().join('\0');
+  }
+
   _activeBox() {
     return this.editor?.box?.() ?? this.editor?.video?.() ?? null;
   }
@@ -216,7 +253,7 @@ export class PromptPresetsBar {
     trigger.setAttribute('aria-haspopup', 'dialog');
     trigger.setAttribute('aria-expanded', 'false');
     trigger.setAttribute('aria-controls', popoverId);
-    const triggerLabel = el('span', 'h3pf-presets-trigger-label', this._bulk ? 'Apply Moodboard' : 'Presets');
+    const triggerLabel = el('span', 'h3pf-presets-trigger-label', this._bulk ? 'Apply Moodboard' : 'Moodboards');
     const triggerChevron = el('span', 'h3pf-presets-chevron', '▾');
     triggerChevron.setAttribute('aria-hidden', 'true');
     trigger.append(triggerLabel, triggerChevron);
@@ -228,7 +265,7 @@ export class PromptPresetsBar {
       }
     });
 
-    const saveBtn = button('Save Look from Clip', () => {
+    const saveBtn = button('Save Moodboard', () => {
       if (this._isReadOnly() || this._bulk) return;
       if (this._open && this._mode === 'save') {
         this.close({restoreFocus: true});
@@ -247,7 +284,7 @@ export class PromptPresetsBar {
     popover.id = popoverId;
     popover.setAttribute('role', 'dialog');
     popover.setAttribute('aria-modal', 'true');
-    popover.setAttribute('aria-label', 'Prompt presets and visual moodboards');
+    popover.setAttribute('aria-label', 'Moodboards');
     popover.hidden = true;
     root.addEventListener('keydown', (event) => {
       if (this._open && event.key === 'Escape') {
@@ -260,8 +297,8 @@ export class PromptPresetsBar {
     const browseWrap = el('div', 'h3pf-presets-browse');
     const searchInput = el('input', 'h3pf-presets-search');
     searchInput.type = 'text';
-    searchInput.placeholder = 'Search presets, moodboards, LoRAs...';
-    searchInput.setAttribute('aria-label', 'Search presets');
+    searchInput.placeholder = 'Search moodboards, LoRAs...';
+    searchInput.setAttribute('aria-label', 'Search moodboards');
     searchInput.addEventListener('input', () => {
       this._query = searchInput.value;
       this._renderList();
@@ -290,7 +327,7 @@ export class PromptPresetsBar {
       panel: listEl,
       activeKey: this._scope,
       prefix: `${prefix}-scope`,
-      label: 'Preset scope',
+      label: 'Moodboard scope',
       onSelect: (nextScope) => {
         this._scope = nextScope;
         this._renderPopover();
@@ -300,16 +337,16 @@ export class PromptPresetsBar {
 
     const saveForm = el('div', 'h3pf-preset-save-form');
     saveForm.hidden = true;
-    const titleLabel = el('label', null, 'Moodboard / preset name');
+    const titleLabel = el('label', null, 'Moodboard name');
     const titleInput = el('input');
     titleInput.type = 'text';
     titleInput.placeholder = 'e.g. Warm Golden Hour';
-    titleInput.setAttribute('aria-label', 'Moodboard / preset name');
+    titleInput.setAttribute('aria-label', 'Moodboard name');
     titleLabel.append(titleInput);
 
     const catLabel = el('label', null, 'Category');
     const catSelect = el('select');
-    catSelect.setAttribute('aria-label', 'Preset category');
+    catSelect.setAttribute('aria-label', 'Moodboard category');
     for (const cat of PRESET_CATEGORIES) {
       const opt = el('option', null, cat.label);
       opt.value = cat.value;
@@ -320,12 +357,26 @@ export class PromptPresetsBar {
     const descLabel = el('label', null, 'Description (optional)');
     const descInput = el('input');
     descInput.type = 'text';
-    descInput.placeholder = 'Short note about this visual look';
+    descInput.placeholder = 'Short note about this moodboard';
     descLabel.append(descInput);
     bindLabeledControl({
       label: descLabel,
       control: descInput,
-      description: 'Preset description',
+      description: 'Moodboard description',
+    });
+
+    const recaptureWrap = el('div', 'h3pf-preset-recapture');
+    recaptureWrap.hidden = true;
+    const recaptureLabel = el('label', 'h3pf-preset-lora-check');
+    const recaptureCheck = el('input');
+    recaptureCheck.type = 'checkbox';
+    recaptureCheck.checked = false;
+    const recaptureText = el('span', null, 'Update fields, reference images, and LoRAs from current clip');
+    recaptureLabel.append(recaptureCheck, recaptureText);
+    recaptureWrap.append(recaptureLabel);
+    recaptureCheck.addEventListener('change', () => {
+      if (this._mode !== 'edit') return;
+      this._syncEditRecaptureVisibility();
     });
 
     const checksWrap = el('div', 'h3pf-preset-checks');
@@ -361,11 +412,32 @@ export class PromptPresetsBar {
     saveStatus.hidden = true;
 
     const saveActions = el('div', 'h3pf-preset-save-actions');
-    const cancelSaveBtn = button('Cancel', () => this.close({restoreFocus: true}));
+    const cancelSaveBtn = button('Cancel', () => {
+      if (this._mode === 'edit') {
+        this._mode = 'browse';
+        this._editingPresetId = null;
+        this._editingPresetTitle = '';
+        this._saveSession++;
+        this._renderPopover();
+        this.els.searchInput?.focus?.();
+        return;
+      }
+      this.close({restoreFocus: true});
+    });
     const confirmSaveBtn = button('Save moodboard', () => this.savePreset());
     confirmSaveBtn.classList.add('h3ct-primary');
     saveActions.append(cancelSaveBtn, confirmSaveBtn);
-    saveForm.append(titleLabel, catLabel, descLabel, checksWrap, mediaSection, loraSection, saveStatus, saveActions);
+    saveForm.append(
+      titleLabel,
+      catLabel,
+      descLabel,
+      recaptureWrap,
+      checksWrap,
+      mediaSection,
+      loraSection,
+      saveStatus,
+      saveActions,
+    );
 
     const statusEl = el('p', 'h3pf-preset-status', '');
     statusEl.hidden = true;
@@ -379,8 +451,9 @@ export class PromptPresetsBar {
     root.append(trigger, saveBtn, popover, warningEl);
     return {
       root, trigger, triggerLabel, saveBtn, popover, browseWrap, searchInput, scopeTabs, scopeBtns, listEl,
-      saveForm, titleInput, catSelect, descInput, groupChecks, mediaSection, mediaGrid,
-      loraSection, loraCheck, loraCheckText, saveStatus, confirmSaveBtn, cancelSaveBtn, statusEl, warningEl,
+      saveForm, titleInput, catSelect, descInput, recaptureWrap, recaptureCheck, checksWrap, groupChecks,
+      mediaSection, mediaGrid, loraSection, loraCheck, loraCheckText, saveStatus, confirmSaveBtn, cancelSaveBtn,
+      statusEl, warningEl,
     };
   }
 
@@ -445,7 +518,7 @@ export class PromptPresetsBar {
       const data = await pending;
       if (this._destroyed || !this._presetsResource.isCurrent(reqGen) || this._mutationSeq !== mutSeqAtStart) return;
       if (this._presetsResource.status === 'error') {
-        this._error = this._presetsResource.errorMessage || 'Could not load workspace presets.';
+        this._error = this._presetsResource.errorMessage || 'Could not load workspace moodboards.';
         this._errorKind = 'load';
       } else {
         if (Array.isArray(data?.presets)) {
@@ -481,11 +554,11 @@ export class PromptPresetsBar {
         lbl.append(chk);
         const viewUrl = typeof this.editor?.host?.viewUrl === 'function' ? this.editor.host.viewUrl(pic.file) : '';
         if (viewUrl) {
-          const thumb = el('img', 'h3pf-preset-media-thumb');
-          thumb.src = viewUrl;
-          thumb.alt = pic.title;
-          thumb.loading = 'lazy';
-          lbl.append(thumb);
+          lbl.append(createStyleThumb({
+            src: viewUrl,
+            alt: pic.title || pic.slot || 'Style reference',
+            className: 'h3pf-preset-media-thumb',
+          }));
         }
         const nameSpan = el('span', 'h3pf-preset-media-name', `@${pic.slot} ${pic.title}`);
         nameSpan.title = `${pic.slot}: ${pic.title}`;
@@ -512,9 +585,40 @@ export class PromptPresetsBar {
     }
   }
 
-  open(mode = 'browse') {
+  _syncEditRecaptureVisibility() {
+    const bar = this.els;
+    if (!bar) return;
+    if (this._mode !== 'edit') {
+      bar.recaptureWrap.hidden = true;
+      bar.checksWrap.hidden = false;
+      return;
+    }
+    bar.recaptureWrap.hidden = false;
+    const recapture = Boolean(bar.recaptureCheck.checked);
+    bar.checksWrap.hidden = !recapture;
+    if (recapture) {
+      const video = this.editor?.video?.();
+      const extracted = extractPresetFieldsFromClip(video, {shotIndex: 0, tags: this._tags()});
+      const hasAny = Object.keys(extracted).length > 0;
+      for (const [gKey, chk] of bar.groupChecks.entries()) {
+        chk.checked = hasAny ? Boolean(extracted[gKey]) : true;
+      }
+      this._populateSaveMoodboardOptions(video);
+    } else {
+      bar.mediaSection.hidden = true;
+      bar.loraSection.hidden = true;
+    }
+  }
+
+  editPreset(preset) {
+    if (this._destroyed || !preset || preset.builtin || this._isReadOnly() || this._bulk || this._deletingIds.has(preset.id)) return;
+    this.open('edit', {preset});
+  }
+
+  open(mode = 'browse', {preset = null} = {}) {
     if (this._destroyed) return;
-    if (mode === 'save' && (this._isReadOnly() || this._bulk)) return;
+    if ((mode === 'save' || mode === 'edit') && (this._isReadOnly() || this._bulk)) return;
+    if (mode === 'edit' && (!preset || preset.builtin || this._deletingIds.has(preset.id))) return;
     if (this._focusManager.isActive()) {
       this._focusManager.deactivate({restoreFocus: false});
     }
@@ -525,13 +629,18 @@ export class PromptPresetsBar {
     this._errorKind = null;
     this._saveSession++;
     this._bindDocumentListeners();
+    const bar = this.els;
     if (mode === 'save') {
+      this._editingPresetId = null;
+      this._editingPresetTitle = '';
       const video = this.editor?.video?.();
       const extracted = extractPresetFieldsFromClip(video, {shotIndex: 0, tags: this._tags()});
-      const bar = this.els;
       bar.titleInput.value = '';
       bar.descInput.value = '';
       bar.catSelect.value = 'look';
+      bar.recaptureCheck.checked = false;
+      bar.recaptureWrap.hidden = true;
+      bar.checksWrap.hidden = false;
       const hasAny = Object.keys(extracted).length > 0;
       for (const [gKey, chk] of bar.groupChecks.entries()) {
         chk.checked = hasAny ? Boolean(extracted[gKey]) : true;
@@ -540,18 +649,35 @@ export class PromptPresetsBar {
       bar.saveStatus.setAttribute('role', 'status');
       setText(bar.saveStatus, '');
       bar.saveStatus.hidden = true;
+    } else if (mode === 'edit') {
+      this._editingPresetId = preset.id;
+      this._editingPresetTitle = String(preset.title ?? '');
+      bar.titleInput.value = String(preset.title ?? '');
+      bar.catSelect.value = PRESET_CATEGORIES.some(c => c.value === preset.category) ? preset.category : 'look';
+      bar.descInput.value = String(preset.description ?? '');
+      bar.recaptureCheck.checked = false;
+      this._syncEditRecaptureVisibility();
+      bar.saveStatus.setAttribute('role', 'status');
+      setText(bar.saveStatus, '');
+      bar.saveStatus.hidden = true;
+    } else {
+      this._editingPresetId = null;
+      this._editingPresetTitle = '';
     }
     this.refresh({force: mode === 'browse'});
     this._renderPopover();
     this._focusManager.activate({
       previousFocus: null,
-      initialFocus: mode === 'save' ? this.els.titleInput : this.els.searchInput,
+      initialFocus: (mode === 'save' || mode === 'edit') ? this.els.titleInput : this.els.searchInput,
     });
   }
 
   close({restoreFocus = false} = {}) {
     const wasOpen = this._open;
     this._open = false;
+    this._editingPresetId = null;
+    this._editingPresetTitle = '';
+    if (this._mode === 'edit') this._mode = 'browse';
     this._error = '';
     this._errorKind = null;
     this._saveSession++;
@@ -592,6 +718,8 @@ export class PromptPresetsBar {
       this._lastPresetTitle = '';
       this._setWarning('');
       this._saveSession++;
+      this._editingPresetId = null;
+      this._editingPresetTitle = '';
       if (this._open) this.close();
     }
     this._videoId = video.id;
@@ -602,15 +730,19 @@ export class PromptPresetsBar {
     if (this._destroyed) return;
     const bar = this.els;
     const readOnly = this._isReadOnly();
-    if ((readOnly || this._bulk) && this._mode === 'save') {
+    if ((readOnly || this._bulk) && (this._mode === 'save' || this._mode === 'edit')) {
       this._mode = 'browse';
+      this._editingPresetId = null;
+      this._editingPresetTitle = '';
       this._saveSession++;
     }
+    const isEdit = this._open && this._mode === 'edit' && !readOnly && !this._bulk;
     const isSave = this._open && this._mode === 'save' && !readOnly && !this._bulk;
+    const isForm = isSave || isEdit;
     const isBrowse = this._open && !isSave;
     const selCount = this._bulk ? this._selectedBoxes().length : 1;
-    const defaultLabel = this._bulk ? `Apply Moodboard (${selCount} clips)` : 'Presets';
-    setText(bar.triggerLabel, this._lastPresetTitle ? `${this._bulk ? 'Moodboard' : 'Presets'}: ${this._lastPresetTitle}` : defaultLabel);
+    const defaultLabel = this._bulk ? `Apply Moodboard (${formatClipCount(selCount)})` : 'Moodboards';
+    setText(bar.triggerLabel, this._lastPresetTitle ? `Moodboard: ${this._lastPresetTitle}` : defaultLabel);
     bar.trigger.setAttribute('aria-expanded', String(isBrowse));
     bar.saveBtn.setAttribute('aria-expanded', String(isSave));
     bar.saveBtn.disabled = readOnly;
@@ -619,12 +751,13 @@ export class PromptPresetsBar {
     bar.warningEl.hidden = !this._warning;
     if (!this._open) return;
 
-    bar.browseWrap.hidden = isSave;
-    bar.saveForm.hidden = !isSave;
+    bar.browseWrap.hidden = isForm;
+    bar.saveForm.hidden = !isForm;
+    setText(bar.confirmSaveBtn, isEdit ? 'Update moodboard' : 'Save moodboard');
     bar.confirmSaveBtn.disabled = readOnly || this._saving;
-    if (!isSave && this._loading) {
-      renderAsyncStatus(bar.statusEl, {message: 'Loading presets…', showRetry: false});
-    } else if (!isSave && this._error) {
+    if (!isForm && this._loading) {
+      renderAsyncStatus(bar.statusEl, {message: 'Loading moodboards…', showRetry: false});
+    } else if (!isForm && this._error) {
       const isLoadError = this._errorKind === 'load' && this._presetsResource.status === 'error';
       renderAsyncStatus(bar.statusEl, {
         message: this._error,
@@ -637,7 +770,7 @@ export class PromptPresetsBar {
     }
 
     this._scopeTablist?.sync?.(this._scope);
-    if (!isSave) this._renderList();
+    if (!isForm) this._renderList();
   }
 
   _renderList() {
@@ -653,7 +786,7 @@ export class PromptPresetsBar {
       selCount,
       installedLoras ? installedLoras.length : -1,
       items.map(p => [
-        p.id, p.title, p.description ?? '', Boolean(p.builtin), p.updated ?? 0,
+        p.id, p.title, p.category ?? '', p.description ?? '', Boolean(p.builtin), p.updated ?? 0,
         p.fields ?? null, p.style_images ?? [], p.clip_loras ?? [],
         presetFieldBadges(p.fields, p), this._deletingIds.has(p.id),
       ]),
@@ -662,13 +795,13 @@ export class PromptPresetsBar {
     this._listSig = sig;
     bar.listEl.replaceChildren();
     if (this._loading && !items.length) {
-      const loadingEl = el('p', 'h3pf-preset-empty h3pf-preset-loading', 'Loading presets…');
+      const loadingEl = el('p', 'h3pf-preset-empty h3pf-preset-loading', 'Loading moodboards…');
       loadingEl.setAttribute('aria-hidden', 'true');
       bar.listEl.append(loadingEl);
       return;
     }
     if (!items.length) {
-      bar.listEl.append(el('p', 'h3pf-preset-empty', 'No matching presets.'));
+      bar.listEl.append(el('p', 'h3pf-preset-empty', 'No matching moodboards.'));
       return;
     }
     for (const preset of items) {
@@ -687,12 +820,13 @@ export class PromptPresetsBar {
         for (const img of visible) {
           const src = img?.media_url || promptPresetMediaUrl(preset.id, img?.filename);
           if (!src) continue;
-          const imgEl = el('img', 'h3pf-preset-thumb');
-          imgEl.src = src;
-          imgEl.alt = img?.title || img?.original_filename || 'Style reference';
-          imgEl.title = imgEl.alt;
-          imgEl.loading = 'lazy';
-          thumbsEl.append(imgEl);
+          const alt = img?.title || img?.original_filename || 'Style reference';
+          thumbsEl.append(createStyleThumb({
+            src,
+            alt,
+            className: 'h3pf-preset-thumb',
+            title: alt,
+          }));
         }
         if (styleImages.length > 4) {
           thumbsEl.append(el('span', 'h3pf-preset-thumb-more', `+${styleImages.length - 4}`));
@@ -723,7 +857,7 @@ export class PromptPresetsBar {
       }
 
       const presetId = preset.id;
-      const presetName = String(preset.title ?? '').trim() || 'preset';
+      const presetName = String(preset.title ?? '').trim() || 'moodboard';
       const livePreset = () => this._presets.find(p => p.id === presetId) || preset;
       const actions = el('div', 'h3pf-preset-actions');
       const applyLabel = this._bulk ? `Apply to ${selCount}` : 'Apply';
@@ -736,12 +870,20 @@ export class PromptPresetsBar {
       applyBtn.title = readOnly
         ? 'Timeline is read-only'
         : (this._bulk
-          ? `Apply "${preset.title}" moodboard to ${selCount} selected clips`
-          : `Apply "${preset.title}" look fields to this clip`);
+          ? `Apply "${preset.title}" moodboard to ${formatClipCount(selCount)}`
+          : `Apply "${preset.title}" moodboard to this clip`);
       actions.append(applyBtn);
 
       if (!preset.builtin && !this._bulk) {
         const deleting = this._deletingIds.has(preset.id);
+        const editBtn = button('Edit', () => {
+          this.editPreset(livePreset());
+        });
+        editBtn.disabled = readOnly || deleting;
+        editBtn.setAttribute('aria-label', `Edit ${presetName}`);
+        editBtn.title = readOnly ? 'Timeline is read-only' : `Edit workspace moodboard "${preset.title}"`;
+        actions.append(editBtn);
+
         const delBtn = button(deleting ? 'Deleting…' : 'Delete', (event) => {
           const viaKeyboard = !(Number(event?.detail) > 0);
           this.deletePreset(livePreset(), {viaKeyboard, buttonEl: delBtn});
@@ -749,7 +891,7 @@ export class PromptPresetsBar {
         delBtn.disabled = readOnly || deleting;
         if (deleting) delBtn.setAttribute('aria-busy', 'true');
         delBtn.setAttribute('aria-label', `${deleting ? 'Deleting…' : 'Delete'} ${presetName}`);
-        delBtn.title = readOnly ? 'Timeline is read-only' : `Delete workspace preset "${preset.title}"`;
+        delBtn.title = readOnly ? 'Timeline is read-only' : `Delete workspace moodboard "${preset.title}"`;
         actions.append(delBtn);
       }
       row.append(info, actions);
@@ -913,7 +1055,7 @@ export class PromptPresetsBar {
   }
 
   applyPreset(preset, {shotIndex = 0, restoreFocus = false, targetBoxes = null} = {}) {
-    if (this._destroyed || this._applying) return false;
+    if (this._destroyed) return false;
     if (this._isReadOnly() || !preset) return false;
     if (!this._bulk && !targetBoxes) {
       const video = this.editor?.video?.();
@@ -924,20 +1066,61 @@ export class PromptPresetsBar {
       }
     }
 
+    const applyGen = ++this._applyGen;
     const hasStyleImages = Array.isArray(preset.style_images) && preset.style_images.length > 0;
     const fetchImpl = this._presetFetch();
     if (hasStyleImages && fetchImpl) {
-      return this._applyPresetWithMedia(preset, {shotIndex, restoreFocus, targetBoxes, fetchImpl});
+      return this._applyPresetWithMedia(preset, {shotIndex, restoreFocus, targetBoxes, fetchImpl, applyGen});
     }
 
+    const wasApplying = this._applying;
+    this._applying = false;
     const ok = this._applyFieldsAndLorasToTargets(preset, {shotIndex, targetBoxes});
     if (ok) {
       this._finalizeApply(preset, {restoreFocus});
+    } else if (wasApplying && this._open) {
+      this._renderPopover();
     }
     return ok;
   }
 
-  async _applyPresetWithMedia(preset, {shotIndex = 0, restoreFocus = false, targetBoxes = null, fetchImpl} = {}) {
+  async _applyPresetWithMedia(preset, {shotIndex = 0, restoreFocus = false, targetBoxes = null, fetchImpl, applyGen = null} = {}) {
+    const gen = applyGen ?? ++this._applyGen;
+    const stateRef = this.editor?.state ?? null;
+    const isBulkApply = Boolean(this._bulk || Array.isArray(targetBoxes));
+    const targetVideoId = isBulkApply ? null : (this.editor?.video?.()?.id ?? null);
+    const selectedIdsKey = this._bulk ? this._selectedIdsKey() : null;
+    const explicitTargetIds = Array.isArray(targetBoxes)
+      ? targetBoxes.filter(Boolean).map(b => b.id).filter(Boolean)
+      : null;
+    const wasReadOnly = this._isReadOnly();
+    const draftsWereReady = this.editor?.promptDraftsReady?.() !== false;
+
+    const getCancelReason = () => {
+      if (this._isReadOnly() || wasReadOnly) {
+        return 'Moodboard apply cancelled because the timeline became read-only.';
+      }
+      if ((this.editor?.state ?? null) !== stateRef) {
+        return 'Moodboard apply cancelled because the timeline changed.';
+      }
+      if (!isBulkApply && (!draftsWereReady || this.editor?.promptDraftsReady?.() === false)) {
+        return 'Moodboard apply cancelled because unsaved prompt drafts are open.';
+      }
+      if (!isBulkApply && (this.editor?.video?.()?.id ?? null) !== targetVideoId) {
+        return 'Moodboard apply cancelled because the active clip changed.';
+      }
+      if (this._bulk && this._selectedIdsKey() !== selectedIdsKey) {
+        return 'Moodboard apply cancelled because the clip selection changed.';
+      }
+      if (explicitTargetIds && Array.isArray(this.editor?.state?.boxes)) {
+        const liveIds = new Set(this.editor.state.boxes.map(b => b?.id));
+        if (explicitTargetIds.some(id => !liveIds.has(id))) {
+          return 'Moodboard apply cancelled because the target clips changed.';
+        }
+      }
+      return '';
+    };
+
     this._applying = true;
     this._error = '';
     this._errorKind = null;
@@ -945,9 +1128,16 @@ export class PromptPresetsBar {
     try {
       const res = await applyPromptPresetMedia(fetchImpl, {
         presetId: preset.id,
-        timeline: this.editor?.state ?? {},
+        timeline: stateRef ?? {},
       });
-      if (this._destroyed) return false;
+      if (this._destroyed || this._applyGen !== gen) return false;
+
+      const cancelReason = getCancelReason();
+      if (cancelReason) {
+        this._setWarning(cancelReason);
+        return false;
+      }
+
       const remappedFields = res?.fields && typeof res.fields === 'object'
         ? res.fields
         : remapPresetFieldsSlots(preset.fields ?? {}, res?.slot_remap);
@@ -967,56 +1157,71 @@ export class PromptPresetsBar {
       }
       return ok;
     } catch (err) {
-      if (this._destroyed) return false;
+      if (this._destroyed || this._applyGen !== gen || getCancelReason()) return false;
       this._error = formatUserError(err, 'Could not apply moodboard.');
       this._errorKind = 'apply';
       this._renderPopover();
       return false;
     } finally {
-      this._applying = false;
-      if (!this._destroyed && this._open) this._renderPopover();
+      if (this._applyGen === gen) {
+        this._applying = false;
+        if (!this._destroyed && this._open) this._renderPopover();
+      }
     }
   }
 
   async savePreset() {
     if (this._destroyed || this._saving || this._bulk) return false;
     const bar = this.els;
+    const isEdit = this._mode === 'edit' && Boolean(this._editingPresetId);
+    const recapture = isEdit && Boolean(bar?.recaptureCheck?.checked);
     const video = this.editor?.video?.();
-    if (!bar || !video || this._isReadOnly()) return false;
+    if (!bar || this._isReadOnly()) return false;
+    if ((!isEdit || recapture) && !video) return false;
     const title = bar.titleInput.value.trim();
     if (!title) {
       bar.saveStatus.setAttribute('role', 'alert');
-      setText(bar.saveStatus, 'Enter a preset name.');
+      setText(bar.saveStatus, 'Enter a moodboard name.');
       bar.saveStatus.hidden = false;
       bar.titleInput.focus?.();
       return false;
     }
-    const include = [...bar.groupChecks.entries()].filter(([, chk]) => chk.checked).map(([k]) => k);
-    const fields = extractPresetFieldsFromClip(video, {shotIndex: 0, tags: this._tags(), include});
-    const styleImages = [];
-    for (const {chk, pic} of this._saveImageChecks.values()) {
-      if (chk.checked) {
-        styleImages.push({
-          file: pic.file,
-          title: pic.title,
-          slot_hint: pic.slot_hint || pic.slot,
-        });
-      }
-    }
-    const clipLoras = bar.loraCheck.checked ? this._saveClipLoras.map(l => ({...l})) : [];
-    if (!Object.keys(fields).length && !styleImages.length && !clipLoras.length) {
-      const msg = this._hasSpec(video)
-        ? 'Fill in at least one selected Style, Lighting, Camera, or Framing field, or select a style reference image or clip LoRA first.'
-        : 'No extractable Style, Lighting, Camera, or Framing cues, style images, or clip LoRAs found on this clip.';
-      bar.saveStatus.setAttribute('role', 'alert');
-      setText(bar.saveStatus, msg);
-      bar.saveStatus.hidden = false;
-      return false;
-    }
     const category = bar.catSelect.value || 'look';
     const description = bar.descInput.value.trim();
-    const videoId = video.id;
+    const payload = {title, category, description};
+    if (isEdit) {
+      payload.id = this._editingPresetId;
+    }
+    if (!isEdit || recapture) {
+      const include = [...bar.groupChecks.entries()].filter(([, chk]) => chk.checked).map(([k]) => k);
+      const fields = extractPresetFieldsFromClip(video, {shotIndex: 0, tags: this._tags(), include});
+      const styleImages = [];
+      for (const {chk, pic} of this._saveImageChecks.values()) {
+        if (chk.checked) {
+          styleImages.push({
+            file: pic.file,
+            title: pic.title,
+            slot_hint: pic.slot_hint || pic.slot,
+          });
+        }
+      }
+      const clipLoras = bar.loraCheck.checked ? this._saveClipLoras.map(l => ({...l})) : [];
+      if (!Object.keys(fields).length && !styleImages.length && !clipLoras.length) {
+        const msg = this._hasSpec(video)
+          ? 'Fill in at least one selected Style, Lighting, Camera, or Framing field, or select a style reference image or clip LoRA first.'
+          : 'No extractable Style, Lighting, Camera, or Framing cues, style images, or clip LoRAs found on this clip.';
+        bar.saveStatus.setAttribute('role', 'alert');
+        setText(bar.saveStatus, msg);
+        bar.saveStatus.hidden = false;
+        return false;
+      }
+      payload.fields = fields;
+      if (isEdit || styleImages.length) payload.style_images = styleImages;
+      if (isEdit || clipLoras.length) payload.clip_loras = clipLoras;
+    }
+    const videoId = video?.id;
     const saveSession = this._saveSession;
+    const prevEditTitle = this._editingPresetTitle;
     this._saving = true;
     bar.confirmSaveBtn.disabled = true;
     bar.confirmSaveBtn.setAttribute?.('aria-busy', 'true');
@@ -1024,23 +1229,30 @@ export class PromptPresetsBar {
     setText(bar.saveStatus, '');
     bar.saveStatus.hidden = true;
     try {
-      const payload = {title, category, description, fields};
-      if (styleImages.length) payload.style_images = styleImages;
-      if (clipLoras.length) payload.clip_loras = clipLoras;
       const data = await savePromptPreset(this._presetFetch(), payload);
       if (this._destroyed) return false;
       this._mutationSeq++;
       const saved = data?.preset;
       if (saved) {
-        this._presets = [saved, ...this._presets.filter(p => p.id !== saved.id)];
+        if (isEdit && this._presets.some(p => p.id === saved.id)) {
+          this._presets = this._presets.map(p => (p.id === saved.id ? saved : p));
+        } else {
+          this._presets = [saved, ...this._presets.filter(p => p.id !== saved.id)];
+        }
       }
       const sameSession = this._videoId === videoId && this._saveSession === saveSession;
       if (sameSession) {
-        if (saved) this._lastPresetTitle = saved.title;
-        const switchedToBrowse = this._open && this._mode === 'save';
+        if (saved) {
+          if (!isEdit || (prevEditTitle && this._lastPresetTitle === prevEditTitle)) {
+            this._lastPresetTitle = saved.title;
+          }
+        }
+        const switchedToBrowse = this._open && (this._mode === 'save' || this._mode === 'edit');
         if (switchedToBrowse) {
           this._mode = 'browse';
-          this._scope = 'all';
+          this._editingPresetId = null;
+          this._editingPresetTitle = '';
+          if (!isEdit) this._scope = 'all';
         }
         this._error = '';
         this._errorKind = null;
@@ -1056,7 +1268,7 @@ export class PromptPresetsBar {
       if (this._destroyed) return false;
       if (this._videoId === videoId && this._saveSession === saveSession) {
         bar.saveStatus.setAttribute('role', 'alert');
-        setText(bar.saveStatus, formatUserError(err, 'Could not save prompt preset.'));
+        setText(bar.saveStatus, formatUserError(err, isEdit ? 'Could not update moodboard.' : 'Could not save moodboard.'));
         bar.saveStatus.hidden = false;
       }
       return false;
@@ -1076,7 +1288,7 @@ export class PromptPresetsBar {
     const prevIdx = rowsBefore.findIndex(r => r.dataset.presetId === preset.id);
     const result = await runAsyncAction({button: buttonEl, busyLabel: 'Deleting…'}, async () => {
       this._deletingIds.add(preset.id);
-      if (this._open && this._mode !== 'save') this._renderList();
+      if (this._open && this._mode === 'browse') this._renderList();
       try {
         await deletePromptPreset(this._presetFetch(), preset.id);
         this._deletingIds.delete(preset.id);
@@ -1092,7 +1304,7 @@ export class PromptPresetsBar {
           if (rowsAfter.length) {
             const nextRow = rowsAfter[Math.min(Math.max(0, prevIdx), rowsAfter.length - 1)];
             const actionBtns = [...(nextRow?.childNodes?.[1]?.childNodes ?? [])].filter(b => !b.disabled);
-            const focusTarget = actionBtns[1] || actionBtns[0] || this.els.searchInput;
+            const focusTarget = actionBtns[actionBtns.length - 1] || actionBtns[0] || this.els.searchInput;
             focusTarget?.focus?.();
           } else {
             this.els.searchInput?.focus?.();
@@ -1102,7 +1314,7 @@ export class PromptPresetsBar {
       } catch (err) {
         this._deletingIds.delete(preset.id);
         if (this._destroyed) return false;
-        this._error = formatUserError(err, 'Could not delete prompt preset.');
+        this._error = formatUserError(err, 'Could not delete moodboard.');
         this._errorKind = 'delete';
         this._renderPopover();
         return false;
@@ -1113,11 +1325,14 @@ export class PromptPresetsBar {
 
   destroy() {
     this._destroyed = true;
+    this._applyGen++;
     this._unbindDocumentListeners();
     this._focusManager?.deactivate({restoreFocus: false});
     this._scopeTablist?.destroy?.();
     this._scopeTablist = null;
     this._open = false;
+    this._editingPresetId = null;
+    this._editingPresetTitle = '';
     this._loading = false;
     this._error = '';
     this._errorKind = null;

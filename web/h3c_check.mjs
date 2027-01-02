@@ -1,7 +1,7 @@
 // The Box page's continuity check: Check, what the last check of the box's render found, Retake, and 1-Click Join Repair.
 // Plain DOM without ComfyUI imports; the editor's host starts a check through the linked Story.
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {JoinRepairAssistant} from './h3c_join_repair.mjs?v=7adec8c660e3';
+import {JoinRepairAssistant} from './h3c_join_repair.mjs?v=3a64094b1387';
 
 const STYLE_ID = 'h3ck-style';
 const CSS = `
@@ -205,7 +205,7 @@ export function checkState(check, numberOf = () => null) {
   return {state, lines, continuityWarnings: activeWarnings, resolvedWarnings, retake: anyIssue};
 }
 
-import {ContinuitySheetModal} from './h3c_continuity_sheet.mjs?v=1338fbbe12d1';
+import {ContinuitySheetModal} from './h3c_continuity_sheet.mjs?v=99e424d01cdc';
 
 export class CheckPanel {
   // editor: the Timeline editor, whose host.runStoryCheck / host.check starts a check and throws why it can't.
@@ -217,7 +217,10 @@ export class CheckPanel {
     this.root = el('div', 'h3ck-root');
     this.root.setAttribute('aria-label', 'Continuity check');
     this.continuitySheet = new ContinuitySheetModal(editor);
-    this.sheetButton = button('Continuity sheet', 'h3ck-sheet', () => this.continuitySheet.open(this.sheetButton));
+    this.sheetButton = button('Continuity sheet', 'h3ck-sheet', () => {
+      if (typeof editor.openContinuitySheet === 'function') editor.openContinuitySheet(this.sheetButton);
+      else this.continuitySheet.open(this.sheetButton);
+    });
     this.sheetButton.title = 'Open sequence continuity contact sheet and storyboard report';
     this.sheetButton.setAttribute('aria-haspopup', 'dialog');
     this.checkButton = button('Check', '', () => this.check());
@@ -281,7 +284,9 @@ export class CheckPanel {
     const editor = this.editor;
     const box = editor.box();
     const status = box ? editor.statusOf(box) : null;
-    this.root.hidden = !status?.video;
+    const preDiagnosis = this.repairAssistant.currentDiagnosis();
+    const manualRepairOpen = Boolean(this.repairAssistant.open && this.repairAssistant.forceOpen && preDiagnosis?.applicable);
+    this.root.hidden = !status?.video && !manualRepairOpen;
     this.onRender?.(!this.root.hidden);
     if (this.root.hidden) return;
     const boxes = editor.state.boxes;
@@ -289,9 +294,9 @@ export class CheckPanel {
       const index = boxes.findIndex((item) => item.id === id);
       return index < 0 ? null : index + 1;
     };
-    const {state, lines, retake} = checkState(status.check, numberOf);
+    const {state, lines, retake} = checkState(status?.check, numberOf);
     setText(this.stateEl, state);
-    const groups = status.check?.stale ? [] : checkGroups(status.check, editor.state.bible, box.schedule);
+    const groups = status?.check?.stale ? [] : checkGroups(status?.check, editor.state.bible, box.schedule);
     replaceChanged(this.groupsEl, groups.map(({heading, items}) => {
       const group = el('div', 'h3ck-group');
       group.append(el('div', 'h3ck-heading', heading), ...items.map((text) => el('div', 'h3ck-problem', text)));
@@ -303,23 +308,28 @@ export class CheckPanel {
         : 'h3ck-line';
       return el('div', cls, text);
     }));
-    const why = this.blocked();
+    const hasVideo = Boolean(status?.video);
+    const why = hasVideo ? this.blocked() : 'Render this clip to run continuity checks.';
     // While the status catches up the button stays as the last one left it, and a press says to wait: switching it
     // off and on for every edit restyles the whole ComfyUI page twice.
-    if (why !== STALE) this.checkButton.disabled = !!why;
+    if (!hasVideo) {
+      this.checkButton.disabled = true;
+    } else if (why !== STALE) {
+      this.checkButton.disabled = !!why;
+    }
     this.checkButton.title = why || IDLE;
     if (this.note?.text === STALE && !editor.stale) this.note = null;
     this.retakeButton.hidden = !retake;
     this.retakeButton.disabled = editor.boxRenderButton.disabled;
     this.retakeButton.title = editor.boxRenderButton.title || editor.generateTitle || '';
-    const diagnosis = this.repairAssistant.currentDiagnosis();
+    const diagnosis = preDiagnosis;
     const canFixJoin = Boolean(diagnosis?.applicable && diagnosis.hasDisconnection);
     const hasActiveRepair = this.repairAssistant.open
       && Boolean(this.repairAssistant.feedback && this.repairAssistant.feedback.boxId === box?.id);
-    if (!canFixJoin && !hasActiveRepair && this.repairAssistant.open) {
+    if (!canFixJoin && !hasActiveRepair && !manualRepairOpen && this.repairAssistant.open) {
       this.repairAssistant.open = false;
     }
-    this.fixJoinButton.hidden = !canFixJoin && !hasActiveRepair;
+    this.fixJoinButton.hidden = !canFixJoin && !hasActiveRepair && !manualRepairOpen;
     this.fixJoinButton.disabled = Boolean(editor.readOnly?.length);
     this.fixJoinButton.setAttribute('aria-expanded', String(this.repairAssistant.open && !this.fixJoinButton.hidden));
     setText(
