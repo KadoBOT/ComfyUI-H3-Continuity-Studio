@@ -9,6 +9,8 @@ import { seedValue } from './h3c_project.mjs?v=13b1a5354f5a';
 import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=8c0be844114d';
+import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
+import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;
@@ -39,11 +41,15 @@ const CSS = `
 }
 .h3ccmp-stage {
   position: relative; flex: 1 1 auto; min-width: 0; min-height: 0;
-  overflow: hidden; background: var(--h3c-media-bg);
+  overflow: hidden; background: var(--h3c-media-bg); touch-action: none;
 }
 .h3ccmp-pane {
   position: absolute; inset: 0; width: 100%; height: 100%;
   min-width: 0; min-height: 0; overflow: hidden; background: var(--h3c-media-bg);
+}
+.h3ccmp-viewport {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  transform-origin: center center; will-change: transform;
 }
 .h3ccmp-video {
   display: block; width: 100%; height: 100%;
@@ -71,6 +77,16 @@ const CSS = `
 .h3ccmp-root[data-layout="side-by-side"] .h3ccmp-pane-right { order: 2; }
 .h3ccmp-root[data-layout="side-by-side"] .h3ccmp-divider { display: none !important; }
 .h3ccmp-root[data-layout="flip"] .h3ccmp-stage { cursor: pointer; }
+.h3ccmp-root[data-layout="wipe"] .h3ccmp-stage.is-pannable,
+.h3ccmp-root[data-layout="flip"] .h3ccmp-stage.is-pannable,
+.h3ccmp-root .h3ccmp-stage.is-pannable {
+  cursor: grab;
+}
+.h3ccmp-root[data-layout="wipe"] .h3ccmp-stage.is-panning,
+.h3ccmp-root[data-layout="flip"] .h3ccmp-stage.is-panning,
+.h3ccmp-root .h3ccmp-stage.is-panning {
+  cursor: grabbing;
+}
 .h3ccmp-root[data-layout="flip"] .h3ccmp-pane {
   position: absolute; inset: 0; clip-path: none;
 }
@@ -323,6 +339,24 @@ const CSS = `
   background: var(--h3b-pressed); border-color: var(--h3b-pressed-line); color: var(--h3c-accent-text);
 }
 .h3ccmp-spacer { flex: 1 1 auto; min-width: 4px; }
+.h3ccmp-viewport-controls {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+}
+.h3ccmp-controls .h3csp-select {
+  min-height: var(--h3c-target-min, 24px); height: 24px;
+  padding: 1px 6px; border-radius: 4px;
+  border: 1px solid var(--h3c-border-control, var(--h3c-border));
+  background: var(--h3c-surface-recessed); color: var(--h3c-text);
+  font: 500 11px/1.2 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+  color-scheme: dark;
+}
+.h3ccmp-controls .h3csp-select:hover:not(:disabled) {
+  border-color: var(--h3c-border-strong, var(--h3c-border)); color: var(--h3c-text-strong);
+  background: var(--h3c-surface-hover);
+}
+.h3ccmp-controls .h3csp-select:focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset);
+}
 .h3ccmp-controls .h3ccmp-use-b,
 .h3cx-studio .h3ccmp-controls .h3ccmp-use-b:not([role=tab]) {
   background: var(--h3b-pressed); border-color: var(--h3b-accent-line); color: var(--h3c-accent-text); font-weight: 600;
@@ -346,7 +380,8 @@ const CSS = `
   .h3ccmp-time-duration { order: 3; }
   .h3ccmp-scrubber-wrap { order: 3; flex: 1 0 100%; width: 100%; }
   .h3ccmp-scrubber { height: 28px; }
-  .h3ccmp-select { min-height: 36px; height: 36px; font-size: 12px; border-radius: 8px; }
+  .h3ccmp-select,
+  .h3ccmp-controls .h3csp-select { min-height: 36px; height: 36px; font-size: 12px; border-radius: 8px; }
   .h3ccmp-controls {
     flex-direction: column; align-items: stretch; flex-wrap: nowrap;
     overflow: visible; gap: 6px; padding: 6px 8px;
@@ -429,6 +464,18 @@ function el(tag, className, text) {
   if (className) node.className = className;
   if (text != null) node.textContent = text;
   return node;
+}
+
+function isDescendantOrSelf(container, target) {
+  if (!container || !target) return false;
+  if (container === target) return true;
+  if (typeof container.contains === 'function') return Boolean(container.contains(target));
+  let cur = target.parentNode;
+  while (cur) {
+    if (cur === container) return true;
+    cur = cur.parentNode;
+  }
+  return false;
 }
 
 function clamp(value, min, max) {
@@ -869,6 +916,7 @@ export class ComparePlayer {
     leadInEnabled = false,
     range = null,
     dataset = {},
+    shortcutPrefs = null,
     onTimeChange = null,
     onStateChange = null,
     onStep = null,
@@ -880,6 +928,11 @@ export class ComparePlayer {
     onWipeChange = null,
     onCandidatesChange = null,
     onLeadInChange = null,
+    viewerZoom = 'fit',
+    viewerGuide = 'off',
+    isViewerInteractionBlocked = null,
+    onViewerTransformChange = null,
+    onViewerPrefsChange = null,
   } = {}) {
     ensureStyle();
     this._onTimeChange = onTimeChange;
@@ -893,6 +946,7 @@ export class ComparePlayer {
     this._onWipeChange = onWipeChange;
     this._onCandidatesChange = onCandidatesChange;
     this._onLeadInChange = onLeadInChange;
+    this.shortcutPrefs = resolvePrefsInput(shortcutPrefs);
 
     this._destroyed = false;
     this._rafId = null;
@@ -962,6 +1016,14 @@ export class ComparePlayer {
     this.tagA = el('span', 'h3ccmp-tag h3ccmp-tag-a', this._labelA);
     this.tagB = el('span', 'h3ccmp-tag h3ccmp-tag-b', this._labelB);
 
+    this.viewportA = el('div', 'h3ccmp-viewport h3ccmp-viewport-a');
+    this.guidesSvgA = createGuideSvgElement('h3csp-guides');
+    this.viewportA.append(this.videoA, this.leadWrapA, this.guidesSvgA);
+
+    this.viewportB = el('div', 'h3ccmp-viewport h3ccmp-viewport-b');
+    this.guidesSvgB = createGuideSvgElement('h3csp-guides');
+    this.viewportB.append(this.videoB, this.leadWrapB, this.guidesSvgB);
+
     const errA = this._createErrorOverlay('a');
     this.errorOverlayA = errA.overlay;
     this.errorTitleA = errA.titleEl;
@@ -974,8 +1036,8 @@ export class ComparePlayer {
     this.errorDetailB = errB.detailEl;
     this.errorRetryB = errB.retryBtn;
 
-    this.paneA.append(this.videoA, this.leadWrapA, this.errorOverlayA, this.tagA);
-    this.paneB.append(this.videoB, this.leadWrapB, this.errorOverlayB, this.tagB);
+    this.paneA.append(this.viewportA, this.errorOverlayA, this.tagA);
+    this.paneB.append(this.viewportB, this.errorOverlayB, this.tagB);
 
     // Keyboard-accessible split-wipe divider (role="slider")
     this.divider = el('div', 'h3ccmp-divider');
@@ -991,6 +1053,73 @@ export class ComparePlayer {
     this._bindDivider();
 
     stage.append(this.paneA, this.paneB, this.divider);
+
+    this._viewportController = new StageViewportController({
+      root: this.root,
+      stage: this.stage,
+      getTransformTargets: () => [this.viewportA, this.viewportB],
+      getGuideTargets: () => {
+        const inLead = this._leadInActive() && this._inLeadInPhase;
+        const vidA = (inLead && Number(this.leadVideoA?.videoWidth) > 0) ? this.leadVideoA : this.videoA;
+        const vidB = (inLead && this._layout === 'side-by-side' && Number(this.leadVideoB?.videoWidth) > 0)
+          ? this.leadVideoB : this.videoB;
+        const containerA = this._layout === 'side-by-side' ? this.paneA : this.stage;
+        const containerB = this._layout === 'side-by-side' ? this.paneB : this.stage;
+        return [
+          {
+            svg: this.guidesSvgA,
+            container: containerA,
+            videoWidth: Number(vidA?.videoWidth) || 0,
+            videoHeight: Number(vidA?.videoHeight) || 0,
+          },
+          {
+            svg: this.guidesSvgB,
+            container: containerB,
+            videoWidth: Number(vidB?.videoWidth) || 0,
+            videoHeight: Number(vidB?.videoHeight) || 0,
+          },
+        ];
+      },
+      measurePanBounds: () => {
+        if (this._layout === 'side-by-side') {
+          const rectA = this.paneA?.getBoundingClientRect?.();
+          if (rectA && rectA.width > 0 && rectA.height > 0) {
+            return {width: rectA.width, height: rectA.height};
+          }
+        }
+        return null;
+      },
+      getActiveVideoDims: () => {
+        const inLead = this._leadInActive() && this._inLeadInPhase;
+        const vid = inLead
+          ? (Number(this.leadVideoA?.videoWidth) > 0 ? this.leadVideoA : this.videoA)
+          : (this._layout === 'flip' && this._flipSide === 'b' ? this.videoB : this.videoA);
+        return {
+          width: Number(vid?.videoWidth) || 0,
+          height: Number(vid?.videoHeight) || 0,
+        };
+      },
+      viewerZoom,
+      viewerGuide,
+      isInteractionBlocked: isViewerInteractionBlocked,
+      shouldIgnorePointerDown: (event) => Boolean(
+        this._dragging
+        || this._scrubbing
+        || isDescendantOrSelf(this.divider, event?.target)
+        || isDescendantOrSelf(this.errorOverlayA, event?.target)
+        || isDescendantOrSelf(this.errorOverlayB, event?.target)
+      ),
+      shouldIgnoreDblClick: (event) => Boolean(
+        isDescendantOrSelf(this.divider, event?.target)
+        || isDescendantOrSelf(this.errorOverlayA, event?.target)
+        || isDescendantOrSelf(this.errorOverlayB, event?.target)
+      ),
+      onTransformChange: onViewerTransformChange,
+      onPrefsChange: onViewerPrefsChange,
+    });
+    this._zoomSelect = this._viewportController.zoomSelect;
+    this._zoomCustomOption = this._viewportController.zoomCustomOption;
+    this._guideSelect = this._viewportController.guideSelect;
 
     const makeBtn = (label, title, onClick, className = '') => {
       const node = el('button', `h3ct-button ${className}`.trim(), label);
@@ -1112,6 +1241,9 @@ export class ComparePlayer {
     this.audioMuteButton = makeBtn('Mute', 'Mute both takes (M)', () => this.setAudioSource('mute'), 'h3ccmp-audio-mute');
     audioGroup.append(this.audioAButton, this.audioBButton, this.audioMuteButton);
 
+    const viewportControls = this.viewportControls = el('div', 'h3ccmp-viewport-controls');
+    viewportControls.append(this._viewportController.zoomSelect, this._viewportController.guideSelect);
+
     const spacer = el('span', 'h3ccmp-spacer');
 
     this.useBButton = makeBtn('Use Take B', this._useBTitle, () => {
@@ -1124,10 +1256,11 @@ export class ComparePlayer {
     const primaryActions = this.primaryActions = el('div', 'h3ccmp-primary-actions');
     primaryActions.append(this.useBButton, this.exitButton);
     controlsPrimary.append(layoutGroup, spacer, primaryActions);
-    controlsSecondaryTrack.append(wipeGroup, pickersGroup, this.leadInButton, audioGroup, this.swapButton);
+    controlsSecondaryTrack.append(wipeGroup, pickersGroup, this.leadInButton, audioGroup, this.swapButton, viewportControls);
     controlsSecondary.append(controlsSecondaryTrack);
     controls.append(controlsPrimary, controlsSecondary);
     root.append(stage, scrubberBar, controls);
+    this._syncShortcutTooltips();
 
     this._bindVideoEvents();
     this._bindControlsOverflow();
@@ -1361,6 +1494,7 @@ export class ComparePlayer {
       const displayTime = this._pendingTimeA != null ? this._pendingTimeA : this.currentTime;
       this._syncScrubber(displayTime);
       this._onTimeChange?.(displayTime);
+      this._viewportController?.syncLayout();
     };
     const onMetaB = (event) => {
       if (this._destroyed) return;
@@ -1374,6 +1508,7 @@ export class ComparePlayer {
         this.videoB.currentTime = clampToDuration(target, this.videoB.duration);
       }
       this._syncScrubber(this._pendingTimeA != null ? this._pendingTimeA : this.currentTime);
+      this._viewportController?.syncLayout();
     };
     const onTimeA = () => {
       if (this._destroyed || this._inLeadInPhase) return;
@@ -1443,6 +1578,7 @@ export class ComparePlayer {
         }
       }
       this._syncScrubber(this.virtualTime);
+      this._viewportController?.syncLayout();
     };
     const onCanPlay = (key) => () => {
       if (this._destroyed) return;
@@ -1611,13 +1747,50 @@ export class ComparePlayer {
     return { startSec: 0, endSec: total, isSubRange: false };
   }
 
+  setShortcutPrefs(prefs = undefined) {
+    this.shortcutPrefs = resolvePrefsInput(prefs ?? this.shortcutPrefs);
+    this._syncShortcutTooltips();
+    return this.shortcutPrefs;
+  }
+
+  _syncShortcutTooltips() {
+    const prefs = this.shortcutPrefs ?? resolvePrefsInput('single');
+    this._syncPlayButton();
+    if (this.stepBackButton) {
+      this.stepBackButton.title = formatLabelWithShortcut('Previous frame (-1f)', 'tcStepPrevFrame', prefs);
+    }
+    if (this.stepForwardButton) {
+      this.stepForwardButton.title = formatLabelWithShortcut('Next frame (+1f)', 'tcStepNextFrame', prefs);
+    }
+    if (this.sideBySideButton) {
+      this.sideBySideButton.title = formatLabelWithShortcut('Equal-width side-by-side comparison', 'tcModeSide', prefs);
+    }
+    if (this.wipeButton) {
+      this.wipeButton.title = formatLabelWithShortcut('Split-wipe overlay with draggable divider', 'tcModeWipe', prefs);
+    }
+    if (this.flipButton) {
+      const flipKey = formatShortcutHint('tcFlipAB', prefs);
+      const flipBase = flipKey
+        ? `Full-frame Rapid A/B Flip — click stage or press ${flipKey} to toggle`
+        : 'Full-frame Rapid A/B Flip — click stage to toggle';
+      this.flipButton.title = formatLabelWithShortcut(flipBase, 'tcModeFlip', prefs);
+    }
+    if (this.swapButton) {
+      this.swapButton.title = formatLabelWithShortcut('Swap left and right takes', 'tcSwapAB', prefs);
+    }
+    if (this.audioMuteButton) {
+      this.audioMuteButton.title = formatLabelWithShortcut('Mute both takes', 'tcToggleMute', prefs);
+    }
+    this._syncLeadInControls();
+  }
+
   _syncPlayButton() {
     if (!this.playButton) return;
     const playing = !this.paused;
     syncToggleButton(this.playButton, {
       pressed: playing,
       label: 'Play',
-      title: playing ? 'Pause (Space)' : 'Play (Space)',
+      title: formatLabelWithShortcut(playing ? 'Pause' : 'Play', 'tcTogglePlay', this.shortcutPrefs ?? 'single'),
       iconKey: playing ? 'pause' : 'play',
       createIcon: icon,
     });
@@ -1730,6 +1903,7 @@ export class ComparePlayer {
     };
 
     const onStageClick = (event) => {
+      if (this._viewportController?.consumeSuppressedStageClick?.()) return;
       if (this._suppressStageClickUntil > 0) {
         const suppressed = Date.now() <= this._suppressStageClickUntil;
         this._suppressStageClickUntil = 0;
@@ -1832,6 +2006,7 @@ export class ComparePlayer {
     }
     this._syncTags();
     this._syncLeadOverlay();
+    this._viewportController?.syncLayout();
     this._syncErrorOverlays();
     this._scheduleSecondaryOverflowSync();
   }
@@ -1861,7 +2036,11 @@ export class ComparePlayer {
     this.leadInButton.disabled = !available;
     this.leadInButton.setAttribute('aria-pressed', String(this._leadInActive()));
     this.leadInButton.title = available
-      ? `Play last ${(this._leadIn.durationSec ?? DEFAULT_LEAD_IN_SEC).toFixed(1)}s of Clip ${this._leadIn.clipNumber} into both takes across the cut (P)`
+      ? formatLabelWithShortcut(
+        `Play last ${(this._leadIn.durationSec ?? DEFAULT_LEAD_IN_SEC).toFixed(1)}s of Clip ${this._leadIn.clipNumber} into both takes across the cut`,
+        'tcToggleLeadIn',
+        this.shortcutPrefs ?? 'single',
+      )
       : (this._leadIn?.reason || 'No preceding clip available for lead-in');
   }
 
@@ -2673,8 +2852,35 @@ export class ComparePlayer {
     this._onStateChange?.();
   }
 
+  get viewerZoom() { return this._viewportController?.viewerZoom ?? 'fit'; }
+  get viewerGuide() { return this._viewportController?.viewerGuide ?? 'off'; }
+  get panX() { return this._viewportController?.panX ?? 0; }
+  get panY() { return this._viewportController?.panY ?? 0; }
+
+  getGuideRect() {
+    return this._viewportController?.getGuideRect() ?? {left: 0, top: 0, width: 0, height: 0};
+  }
+
+  setViewerZoom(zoom, opts) {
+    this._viewportController?.setViewerZoom(zoom, opts);
+  }
+
+  resetViewerZoom(opts) {
+    return this._viewportController?.resetViewerZoom(opts) ?? false;
+  }
+
+  setViewerGuide(guide, opts) {
+    this._viewportController?.setViewerGuide(guide, opts);
+  }
+
+  syncViewerLayout() {
+    this._viewportController?.syncLayout();
+  }
+
   // Releases all <video> elements so Windows never holds file locks during take move/delete.
   release() {
+    this._viewportController?.cancelPanDrag();
+    this._viewportController?.clearStageClickSuppression();
     this._stopSyncLoop();
     this._stopLeadInPlayback();
     this._pendingTimeA = null;
@@ -2735,5 +2941,7 @@ export class ComparePlayer {
     this._dividerListeners = [];
     this._scrubberListeners = [];
     this._overflowListeners = [];
+    this._viewportController?.destroy();
+    this._viewportController = null;
   }
 }

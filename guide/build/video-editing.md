@@ -36,7 +36,15 @@ Press ++enter++ to seek to the entered position (values outside the Timeline are
 
 ### Keyboard shortcuts and mouse gestures
 
-Plain-key shortcuts stay active across Studio whenever focus is outside text inputs, textareas, selects, and dialogs.
+Plain-key shortcuts stay active across Studio whenever focus is outside text inputs, textareas, selects, and dialogs. Press ++?++ or ++ctrl+slash++ to open the **Keyboard Shortcuts & Command Palette** modal, where you can:
+
+- **Switch NLE keymap presets:** Choose **H3 Default**, **DaVinci Resolve**, **Premiere Pro**, or **Final Cut Pro** from the **Keymap preset** selector. Presets update live key dispatch, keycap badges, and button tooltips across Studio immediately.
+- **Remap any action inline:** Switch between the **Studio** and **Take Compare** scope tabs, click any keycap button, and press a new key or modifier combination. Press ++esc++ to cancel capture without closing the dialog, or ++backspace++ to unbind an action. Customized rows show a per-row **Reset** button, and **Reset to preset** restores all bindings to the active preset. (`Esc` and `Ctrl+/` remain reserved so dialogs and the shortcut modal are always reachable.)
+- **Resolve conflicts safely:** Binding a key already used in the same scope shows an inline conflict banner with **Swap**, **Reassign**, and **Cancel** options. **Studio** and **Take Compare** scopes are isolated so each workspace can reuse keys without conflicting.
+- **Adjust character shortcut mode:** Choose **Single key**, **Require Alt+Shift**, or **Off** (WCAG 2.2 SC 2.1.4). All four NLE presets and custom single-character bindings honor the active shortcut mode.
+- **Back up or share keymaps:** Use **Export JSON** and **Import JSON** in the modal header to save or load your preset, shortcut mode, and custom overrides.
+
+The table below lists the **H3 Default** keymap:
 
 | Shortcut or gesture | Action |
 | --- | --- |
@@ -86,7 +94,7 @@ All structural edits below run without copying MP4 or `.safetensors` files and w
 | **Branch clip** | Click **Branch clip** while parked inside a rendered clip | Trims `trim_out` to the playhead (snapping to a zero-VAE carry boundary when needed) and inserts a fresh **Continue** clip anchored directly to the kept prefix—no re-render or flattening required. |
 | **Freeze frame** | Click **Freeze frame** at the playhead | Splits (if mid-clip) and inserts a lightweight 1-second (`24f`, trimmable) CPU hold clip repeating that exact frame, with zero GPU render. |
 | **Speed & reverse** | Open **Speed & reverse** in the clip inspector | Slows (`0.25×`–`0.75×`), speeds up (`1.25×`–`4×`), or reverses a clip on CPU without re-rendering H3 latents. Toggle **Preserve pitch** for `atempo` time-stretching vs tape varispeed. Exports natively as FCPXML `<timeMap>` and EDL `M2`. |
-| **Generative Extend** (`+Head` / `+Tail`) | Click **`+Head`** / **`+Tail`** in the clip inspector, drag a rendered clip edge past its bounds, or use the clip context menu / end-cap | Reveals trimmed `trim_in`/`trim_out` handles first with zero GPU work, or schedules bidirectional H3 generation before frame 0 or after the clip end—see [Bidirectional Generative Extend](#bidirectional-generative-extend). |
+| **Generative Extend** (`+Head` / `+Tail`) | Click **`+Head`** / **`+Tail`** in the Clip Inspector card, **Extend** on a Storyboard card, right-click a rendered clip in Classic or Expanded Timeline, drag a rendered clip edge past its bounds in Expanded Timeline, or run **Extend Clip Head...** / **Extend Clip Tail...** from the Command Palette | Reveals trimmed `trim_in`/`trim_out` handles first with zero GPU work, or schedules bidirectional H3 generation before frame 0 or after the clip end in the shared **Generative Extend** dialog—see [Bidirectional Generative Extend](#bidirectional-generative-extend). |
 
 ### Reversible soft seam warnings
 
@@ -104,10 +112,14 @@ When a rendered clip needs extra frames at the beginning or end—without splitt
 
 ### Entry points
 
-- **Clip inspector (`+Head` / `+Tail` chips):** Select a rendered main clip and click **`+Head`** or **`+Tail`** in the clip inspector chips row to open the **Generative Extend** popover. Blocked directions stay disabled with an explanatory tooltip.
-- **Expanded Timeline edge drag:** Drag a rendered clip's left or right edge inward to trim (`trim_in` / `trim_out`), or drag outward to uncover hidden handles first. Continue dragging past the rendered bounds to enter a dashed preview zone (`+Nf Head` / `+Nf Tail`) snapped to 17-frame H3 grid increments; release to open the popover pre-filled with that frame count.
-- **Clip context menu & timeline end-cap:** Right-click a rendered clip and pick **Extend Head…** or **Extend Tail…**, or click the timeline tail **`+`** end-cap and choose **Extend last clip…**.
-- **Pending badges & Batch Render:** Clips with a queued extension display a clickable **`Extend Head +Nf`** or **`Extend Tail +Nf`** badge on the clip card (click to adjust or render) and a matching badge in the **Batch Render** dialog (noting **`· full render`** if prior latents are unavailable).
+Every primary Studio surface opens the same **Generative Extend** dialog (or anchored popover in Expanded Timeline), automatically disabling blocked directions, unrendered clips, read-only timelines, and locked tracks with an explanatory tooltip:
+
+- **Clip Inspector (`Generative Extend` card):** Select any rendered clip to see the **Generative Extend** card directly under **Exact length** with **`+Head`**, **`+Tail`**, and a clickable pending **`Extend Head +Nf`** / **`Extend Tail +Nf`** status badge.
+- **Classic Timeline (context menu & pending badges):** Right-click any rendered clip bar (single-track or multi-track) and choose **Extend Head…** or **Extend Tail…**, or click an amber **`Extend Head +Nf`** / **`Extend Tail +Nf`** badge directly on the clip bar.
+- **Storyboard (`Extend` button & header badge):** Click **Extend** on any rendered Storyboard card (or click its **`Extend Head +Nf`** / **`Extend Tail +Nf`** header badge) to open the shared **Generative Extend** modal without leaving Storyboard view.
+- **Expanded Timeline (chips, edge drag, context menu & end-cap):** Click **`+Head`** / **`+Tail`** in the clip inspector chips row, right-click a rendered clip for **Extend Head…** / **Extend Tail…**, click the timeline tail **`+`** end-cap (**Extend last clip…**), or drag a rendered clip's left or right edge outward past its rendered bounds to enter a dashed preview zone (`+Nf Head` / `+Nf Tail`) snapped to 17-frame H3 grid increments and release to open the popover pre-filled with that frame count.
+- **Command Palette (`Editing & Patches`):** Open the Shortcuts / Command Palette modal and run **Extend Clip Head...** or **Extend Clip Tail...** to open the shared **Generative Extend** modal directly over whichever Studio view is active.
+- **Pending badges & Batch Render:** Clips with a staged extension display a clickable **`Extend Head +Nf`** or **`Extend Tail +Nf`** badge across Clip Inspector, Classic Timeline, Storyboard, and Expanded Timeline. Clicking a pending badge opens the dialog in pending-render mode (**Render pending (+Nf)**) so you can queue the render directly without double-extending, and **Batch Render** shows a matching badge (noting **`· full render`** if prior latents are unavailable).
 - **Compact Timeline, API & MCP:** Compact Timeline and attached projects share the same extend planner and `clip-edits-1` state (`box.generative_extend`). Automation workflows can trigger the exact same operation via `h3_timeline_edit` (`extend_clip`)—see [MCP for AI agents](../automation/mcp.md)—or `POST /h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend`—see [Timeline HTTP API](../automation/api.md).
 
 ### Head vs. tail behavior
