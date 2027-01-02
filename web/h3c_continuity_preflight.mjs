@@ -26,6 +26,9 @@ const FP_NOVELTY_WEIGHT = 0.55;
 const FP_ENTITY_WEIGHT = 0.65;
 const FP_RECENCY_WEIGHT = 0.25;
 const FP_PIN_BONUS = 1.0;
+const FP_RECENCY_TABLE = Float64Array.from({length: 2049}, (_, d) => (
+  FP_RECENCY_FLOOR + (1.0 - FP_RECENCY_FLOOR) * (2.0 ** (-(Math.max(1, d) - 1.0) / FP_RECENCY_HALF_LIFE))
+));
 
 const REVEAL_CAMERA_MOVEMENT_IDS = new Set([
   'move-lateral-reveal',
@@ -1071,11 +1074,26 @@ function boxMentionedImages(box) {
   return mentioned;
 }
 
-function shownByPicture(box, indexById, index, ent, scope = null) {
-  const {chosenLook} = activeLookInfo(ent, indexById, index, scope);
-  const own = chosenLook ? (chosenLook.pictures ?? []) : (ent.base_pictures ?? []);
+function shownByPicture(box, indexById, index, ent, scope = null, mentionedCache = null) {
+  let own;
+  if (Array.isArray(ent.looks) && ent.looks.length > 0) {
+    const {chosenLook} = activeLookInfo(ent, indexById, index, scope);
+    own = chosenLook ? (chosenLook.pictures ?? []) : (ent.base_pictures ?? []);
+  } else {
+    own = ent.base_pictures ?? [];
+  }
   if (!own.length) return false;
-  const mentioned = boxMentionedImages(box);
+  let mentioned;
+  if (mentionedCache != null) {
+    mentioned = mentionedCache[index];
+    if (mentioned == null) {
+      mentioned = boxMentionedImages(box);
+      mentionedCache[index] = mentioned;
+    }
+  } else {
+    mentioned = boxMentionedImages(box);
+  }
+  if (mentioned.size === 0) return false;
   return own.some((slot) => mentioned.has(slot));
 }
 
@@ -1088,7 +1106,204 @@ function effectiveSourceFrames(norm, layout, source) {
   return sourceRetimed ? layout.visible[source] : layout.played[source];
 }
 
-function memorySourceDependencies(norm, layout, index, plan = null) {
+function bisectLeft(arr, target, lo = 0, hi = arr.length) {
+  let l = lo;
+  let r = hi;
+  while (l < r) {
+    const mid = (l + r) >>> 1;
+    if (arr[mid] < target) l = mid + 1;
+    else r = mid;
+  }
+  return l;
+}
+
+function entitySignature(ents) {
+  if (ents.size === 0) return '[]';
+  if (ents.size === 1) {
+    for (const eid of ents) return JSON.stringify([eid]);
+  }
+  return JSON.stringify([...ents].sort());
+}
+
+function finalizeEntityBuckets(rawBuckets) {
+  const result = [];
+  for (const entry of rawBuckets.values()) {
+    const {entities, sources, positions} = entry;
+    let isMonotonic = true;
+    for (let i = 1; i < sources.length; i += 1) {
+      if (sources[i] <= sources[i - 1]) {
+        isMonotonic = false;
+        break;
+      }
+    }
+    if (isMonotonic) {
+      result.push({entities, sources, positions, isMonotonic: true});
+    } else {
+      sources.sort((a, b) => a - b);
+      result.push({entities, sources, positions: null, isMonotonic: false});
+    }
+  }
+  return result;
+}
+
+const EMPTY_ENTITY_SET = new Set();
+
+function buildScanIndex(norm, layout) {
+  const {boxes} = norm;
+  const n = boxes.length;
+  const {isTracks, starts} = layout;
+  const trackScope = layoutTrackScope(norm, layout);
+
+  const effectiveFrames = new Array(n);
+  const midFrames = new Array(n);
+  const boxEntities = new Array(n);
+  const boxEntitySigs = new Array(n);
+  const boxTrack = isTracks ? new Array(n) : null;
+  const boxPlace = new Array(n);
+
+  for (let i = 0; i < n; i += 1) {
+    const f = effectiveSourceFrames(norm, layout, i);
+    effectiveFrames[i] = f;
+    midFrames[i] = Math.max(0, Math.min(Math.max(0, f - 5), Math.floor(f / 2)));
+    const ents = framepackBoxEntities(norm, i);
+    boxEntities[i] = ents;
+    boxEntitySigs[i] = entitySignature(ents);
+    if (isTracks) boxTrack[i] = boxes[i].track || 'v1';
+    const sched = boxes[i].schedule;
+    boxPlace[i] = isRecord(sched) && typeof sched.place === 'string' && sched.place ? sched.place : null;
+  }
+
+  const sceneStart = new Array(n).fill(0);
+  const sceneStartPos = new Array(n).fill(0);
+  const sceneEntBefore = new Array(n).fill(EMPTY_ENTITY_SET);
+  const sceneBuckets = new Map();
+  const trackPlaceClips = new Map();
+  const trackPlaceBuckets = new Map();
+  const trackCharClips = new Map();
+
+  for (const [trackKey, group] of layout.trackGroups.entries()) {
+    if (!group.length) continue;
+    const pClips = new Map();
+    const pRawBuckets = new Map();
+    const cClips = new Map();
+
+    let curSceneStart = group[0];
+    let curScenePos = 0;
+    let runningEnt = EMPTY_ENTITY_SET;
+    let curSceneRaw = new Map();
+
+    for (let pos = 0; pos < group.length; pos += 1) {
+      const idx = group[pos];
+      const b = boxes[idx];
+      if (pos > 0 && ((b.cut && b.new_scene) || b.plate_changes.length > 0)) {
+        sceneBuckets.set(curSceneStart, finalizeEntityBuckets(curSceneRaw));
+        curSceneStart = idx;
+        curScenePos = pos;
+        runningEnt = EMPTY_ENTITY_SET;
+        curSceneRaw = new Map();
+      } else if (pos === 0 && ((b.cut && b.new_scene) || b.plate_changes.length > 0)) {
+        curSceneStart = idx;
+        curScenePos = 0;
+      }
+
+      sceneStart[idx] = curSceneStart;
+      sceneStartPos[idx] = curScenePos;
+      sceneEntBefore[idx] = runningEnt;
+
+      const ents = boxEntities[idx];
+      const sig = boxEntitySigs[idx];
+      if (ents.size > 0) {
+        let needsUpdate = false;
+        for (const eid of ents) {
+          if (!runningEnt.has(eid)) {
+            needsUpdate = true;
+            break;
+          }
+        }
+        if (needsUpdate) {
+          const next = new Set(runningEnt);
+          for (const eid of ents) next.add(eid);
+          runningEnt = next;
+        }
+      }
+
+      let bucketEntry = curSceneRaw.get(sig);
+      if (!bucketEntry) {
+        bucketEntry = {entities: ents, sources: [idx], positions: [pos]};
+        curSceneRaw.set(sig, bucketEntry);
+      } else {
+        bucketEntry.sources.push(idx);
+        bucketEntry.positions.push(pos);
+      }
+
+      const placeId = boxPlace[idx];
+      if (placeId != null) {
+        let pl = pClips.get(placeId);
+        if (!pl) {
+          pl = {sources: [idx], positions: [pos], starts: [starts[idx]]};
+          pClips.set(placeId, pl);
+        } else {
+          pl.sources.push(idx);
+          pl.positions.push(pos);
+          pl.starts.push(starts[idx]);
+        }
+
+        let pb = pRawBuckets.get(placeId);
+        if (!pb) {
+          pb = new Map();
+          pRawBuckets.set(placeId, pb);
+        }
+        let pbe = pb.get(sig);
+        if (!pbe) {
+          pbe = {entities: ents, sources: [idx], positions: [pos]};
+          pb.set(sig, pbe);
+        } else {
+          pbe.sources.push(idx);
+          pbe.positions.push(pos);
+        }
+      }
+
+      for (const eid of ents) {
+        let cl = cClips.get(eid);
+        if (!cl) {
+          cl = {sources: [idx], positions: [pos]};
+          cClips.set(eid, cl);
+        } else {
+          cl.sources.push(idx);
+          cl.positions.push(pos);
+        }
+      }
+    }
+
+    sceneBuckets.set(curSceneStart, finalizeEntityBuckets(curSceneRaw));
+    trackPlaceClips.set(trackKey, pClips);
+    const finalizedPlaceBuckets = new Map();
+    for (const [pid, rawB] of pRawBuckets.entries()) {
+      finalizedPlaceBuckets.set(pid, finalizeEntityBuckets(rawB));
+    }
+    trackPlaceBuckets.set(trackKey, finalizedPlaceBuckets);
+    trackCharClips.set(trackKey, cClips);
+  }
+
+  return {
+    trackScope,
+    effectiveFrames,
+    midFrames,
+    boxEntities,
+    mentionedImages: new Array(n).fill(null),
+    boxTrack,
+    boxPlace,
+    sceneStart,
+    sceneStartPos,
+    sceneEntBefore,
+    sceneBuckets,
+    trackPlaceClips,
+    trackPlaceBuckets,
+    trackCharClips,
+  };
+}
+
+function memorySourceDependencies(norm, layout, index, plan = null, scanIndex = null) {
   const {boxes} = norm;
   const box = boxes[index];
   const deps = [];
@@ -1100,14 +1315,13 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
     deps.push([srcIdx, kind]);
   };
 
-  const trackSlice = trackSliceFor(norm, layout, index);
-  let sceneStart = trackSlice[0];
-  for (const idxInTrack of trackSlice) {
-    const b = boxes[idxInTrack];
-    if ((b.cut && b.new_scene) || b.plate_changes.length > 0) {
-      sceneStart = idxInTrack;
-    }
-  }
+  const idxCache = scanIndex ?? buildScanIndex(norm, layout);
+  const {isTracks} = layout;
+  const trackKey = isTracks ? (box.track || 'v1') : 'legacy';
+  const group = layout.trackGroups.get(trackKey) ?? [];
+  const pos = layout.posInTrack[index];
+  const sceneStart = idxCache.sceneStart[index];
+  const scenePos = idxCache.sceneStartPos[index];
   const prevAny = layout.prevAny[index];
 
   const mem = box.memory;
@@ -1128,7 +1342,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
   } else if (mem === 'cast') {
     const sched = box.schedule;
     if (norm.bible_entities.size > 0 && isRecord(sched)) {
-      const scope = layoutTrackScope(norm, layout);
+      const scope = idxCache.trackScope;
       const {indexById, played} = layout;
       for (const entId of sched.entities ?? []) {
         const ent = norm.bible_entities.get(entId);
@@ -1139,7 +1353,8 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
         if (bestPin != null) {
           addDep(bestPin[1], 'memory');
         } else {
-          for (const cand of trackSlice.slice(0, -1)) {
+          for (let p = 0; p < pos; p += 1) {
+            const cand = group[p];
             if (!inLookWindow(cand, index, lookStart, scope)) continue;
             const cSched = boxes[cand].schedule;
             if (isRecord(cSched) && (cSched.entities ?? []).includes(entId)) {
@@ -1150,16 +1365,18 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
         }
       }
       const placeId = sched.place;
-      if (placeId) {
+      if (typeof placeId === 'string' && placeId) {
         const placeEnt = norm.bible_entities.get(placeId);
         const placeStart = placeEnt ? activeLookInfo(placeEnt, indexById, index, scope).lookStart : null;
-        for (let p = trackSlice.length - 2; p >= 0; p -= 1) {
-          const cand = trackSlice[p];
-          if (!inLookWindow(cand, index, placeStart, scope)) continue;
-          const cSched = boxes[cand].schedule;
-          if (isRecord(cSched) && cSched.place === placeId) {
-            addDep(cand, 'memory');
-            break;
+        const plEntry = idxCache.trackPlaceClips.get(trackKey)?.get(placeId);
+        if (plEntry) {
+          const hi = bisectLeft(plEntry.positions, pos);
+          for (let k = hi - 1; k >= 0; k -= 1) {
+            const cand = plEntry.sources[k];
+            if (inLookWindow(cand, index, placeStart, scope)) {
+              addDep(cand, 'memory');
+              break;
+            }
           }
         }
       }
@@ -1170,22 +1387,30 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
     }
   } else if (mem === 'framepack') {
     const byId = norm.bible_entities;
-    const {indexById, isTracks, starts} = layout;
-    const effectiveFrames = boxes.map((_, i) => effectiveSourceFrames(norm, layout, i));
-    const scope = layoutTrackScope(norm, layout);
+    const {indexById, starts, posInTrack} = layout;
+    const {
+      effectiveFrames,
+      midFrames,
+      boxEntities,
+      mentionedImages,
+      boxTrack,
+      boxPlace,
+      trackScope: scope,
+    } = idxCache;
     const isNewSceneCut = Boolean(box.cut && box.new_scene);
+    const n = boxes.length;
 
     let tier0 = null;
     let tier2 = null;
-    const poolMap = new Map();
-    const poolKey = (src, frame) => `${src}:${frame}`;
+    let placeId = null;
+    let placeLookStart = null;
+    const activeBuckets = [];
+    let entitiesInActivePlace = EMPTY_ENTITY_SET;
 
     if (!isNewSceneCut) {
-      const scenePos = trackSlice.indexOf(sceneStart);
-      const earlier = trackSlice.slice(scenePos, -1);
-      if (earlier.length > 0) {
+      if (pos > scenePos) {
         tier0 = [sceneStart, 0];
-        const prevScene = earlier[earlier.length - 1];
+        const prevScene = group[pos - 1];
         const prevPlayed = effectiveFrames[prevScene];
         if (box.cut) {
           tier2 = [prevScene, Math.max(0, prevPlayed - 5)];
@@ -1195,96 +1420,153 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
             tier2 = [prevScene, Math.max(0, preCarryEnd - 5)];
           }
         }
-        for (const src of earlier) {
-          const srcPlayed = effectiveFrames[src];
-          const midFrame = Math.max(0, Math.min(Math.max(0, srcPlayed - 5), Math.floor(srcPlayed / 2)));
-          poolMap.set(poolKey(src, midFrame), {
-            source: src,
-            frame: midFrame,
-            entities: framepackBoxEntities(norm, src),
-            pinned: false,
-          });
-        }
-      }
-    } else {
-      const sched = box.schedule;
-      const placeId = isRecord(sched) && typeof sched.place === 'string' && sched.place ? sched.place : null;
-      if (placeId) {
-        const placeEnt = byId.get(placeId);
-        const placeLookStart = placeEnt ? activeLookInfo(placeEnt, indexById, index, scope).lookStart : null;
-        const placeMatches = [];
-        for (const src of trackSlice.slice(0, -1)) {
-          if (!inLookWindow(src, index, placeLookStart, scope)) continue;
-          const srcSched = boxes[src].schedule;
-          if (isRecord(srcSched) && srcSched.place === placeId) {
-            placeMatches.push(src);
-          }
-        }
-        if (placeMatches.length > 0) {
-          tier0 = [placeMatches[0], 0];
-          for (let k = 1; k < placeMatches.length; k += 1) {
-            const src = placeMatches[k];
-            const srcPlayed = effectiveFrames[src];
-            const midFrame = Math.max(0, Math.min(Math.max(0, srcPlayed - 5), Math.floor(srcPlayed / 2)));
-            poolMap.set(poolKey(src, midFrame), {
-              source: src,
-              frame: midFrame,
-              entities: framepackBoxEntities(norm, src),
-              pinned: false,
+        entitiesInActivePlace = idxCache.sceneEntBefore[index];
+        for (const bucket of idxCache.sceneBuckets.get(sceneStart) ?? []) {
+          if (bucket.isMonotonic && bucket.positions != null) {
+            const bHi = bisectLeft(bucket.positions, pos);
+            if (bHi > 0) {
+              activeBuckets.push({
+                entities: bucket.entities,
+                sources: bucket.sources,
+                bHi,
+                isMonotonic: true,
+              });
+            }
+          } else {
+            activeBuckets.push({
+              entities: bucket.entities,
+              sources: bucket.sources,
+              bHi: bucket.sources.length,
+              isMonotonic: false,
             });
           }
         }
       }
+    } else {
+      placeId = boxPlace[index];
+      if (placeId != null) {
+        const placeEnt = byId.get(placeId);
+        placeLookStart = (placeEnt && Array.isArray(placeEnt.looks) && placeEnt.looks.length > 0)
+          ? activeLookInfo(placeEnt, indexById, index, scope).lookStart
+          : null;
+        const plEntry = idxCache.trackPlaceClips.get(trackKey)?.get(placeId);
+        if (plEntry) {
+          const hi = bisectLeft(plEntry.positions, pos);
+          let lo;
+          if (placeLookStart == null) {
+            lo = 0;
+          } else if (!isTracks) {
+            lo = bisectLeft(plEntry.sources, placeLookStart, 0, hi);
+          } else if (placeLookStart >= 0 && placeLookStart < n) {
+            lo = bisectLeft(plEntry.starts, starts[placeLookStart], 0, hi);
+          } else {
+            lo = hi;
+          }
+          if (lo < hi && inLookWindow(plEntry.sources[lo], index, placeLookStart, scope)) {
+            tier0 = [plEntry.sources[lo], 0];
+            const activePlaceEnts = new Set(boxEntities[tier0[0]]);
+            const placeBucketList = idxCache.trackPlaceBuckets.get(trackKey)?.get(placeId) ?? [];
+            for (const bucket of placeBucketList) {
+              const bHi = (bucket.isMonotonic && bucket.positions != null)
+                ? bisectLeft(bucket.positions, pos)
+                : bucket.sources.length;
+              let hasValid = false;
+              for (let k = bHi - 1; k >= 0; k -= 1) {
+                const src = bucket.sources[k];
+                if (!bucket.isMonotonic && posInTrack[src] >= pos) continue;
+                if (!inLookWindow(src, index, placeLookStart, scope)) {
+                  if (bucket.isMonotonic && placeLookStart != null) {
+                    if (!isTracks && src < placeLookStart) break;
+                    if (isTracks && placeLookStart >= 0 && placeLookStart < n && starts[src] < starts[placeLookStart]) break;
+                  }
+                  continue;
+                }
+                if (src === tier0[0]) continue;
+                hasValid = true;
+                break;
+              }
+              if (hasValid) {
+                activeBuckets.push({
+                  entities: bucket.entities,
+                  sources: bucket.sources,
+                  bHi,
+                  isMonotonic: bucket.isMonotonic,
+                });
+                for (const eid of bucket.entities) activePlaceEnts.add(eid);
+              }
+            }
+            entitiesInActivePlace = activePlaceEnts;
+          }
+        }
+      }
     }
 
-    const entitiesInActivePlace = new Set();
-    if (tier0 != null) {
-      for (const eid of framepackBoxEntities(norm, tier0[0])) entitiesInActivePlace.add(eid);
-    }
-    for (const existingItem of poolMap.values()) {
-      for (const eid of existingItem.entities) entitiesInActivePlace.add(eid);
-    }
-
-    const targetEntities = framepackBoxEntities(norm, index);
+    const targetEntities = boxEntities[index];
     const unshownTargetList = [...targetEntities]
-      .filter((eid) => !byId.has(eid) || !shownByPicture(box, indexById, index, byId.get(eid), scope))
+      .filter((eid) => !byId.has(eid) || !shownByPicture(box, indexById, index, byId.get(eid), scope, mentionedImages))
       .sort();
     const unshownTargetSet = new Set(unshownTargetList);
+    const extraUnpinned = new Map();
     if (unshownTargetList.length > 0 && byId.size > 0) {
-      const trackBefore = trackSlice.slice(0, -1).filter((src) => (
-        !isTracks ? src < index : starts[src] < starts[index]
-      ));
+      const charClipsForTrack = idxCache.trackCharClips.get(trackKey);
       for (const eid of unshownTargetList) {
         const ent = byId.get(eid);
         if (!ent) continue;
-        const {lookStart} = activeLookInfo(ent, indexById, index, scope);
-        const bestPin = bestEntityPin(validEntityPins(ent, indexById, index, {scope, lookStart, played: effectiveFrames}));
+        const hasPins = Array.isArray(ent.pins) && ent.pins.length > 0;
+        if (!hasPins && entitiesInActivePlace.has(eid)) continue;
+        const lookStart = (Array.isArray(ent.looks) && ent.looks.length > 0)
+          ? activeLookInfo(ent, indexById, index, scope).lookStart
+          : null;
         let chosenSrcFrame = null;
-        if (bestPin != null) {
-          chosenSrcFrame = [bestPin[1], bestPin[3]];
-        } else if (!entitiesInActivePlace.has(eid)) {
-          for (let p = trackBefore.length - 1; p >= 0; p -= 1) {
-            const src = trackBefore[p];
-            if (!inLookWindow(src, index, lookStart, scope)) continue;
-            if (framepackBoxEntities(norm, src).has(eid)) {
-              chosenSrcFrame = [src, Math.max(0, effectiveFrames[src] - 5)];
-              break;
+        if (hasPins) {
+          const bestPin = bestEntityPin(validEntityPins(ent, indexById, index, {scope, lookStart, played: effectiveFrames}));
+          if (bestPin != null) chosenSrcFrame = [bestPin[1], bestPin[3]];
+        }
+        if (chosenSrcFrame == null && !entitiesInActivePlace.has(eid)) {
+          const clEntry = charClipsForTrack?.get(eid);
+          if (clEntry) {
+            const hi = bisectLeft(clEntry.positions, pos);
+            for (let k = hi - 1; k >= 0; k -= 1) {
+              const src = clEntry.sources[k];
+              if (!isTracks) {
+                if (src >= index) continue;
+                if (lookStart != null && src < lookStart) break;
+              } else {
+                if (starts[src] >= starts[index]) continue;
+                if (lookStart != null && (lookStart < 0 || lookStart >= n || starts[src] < starts[lookStart])) break;
+              }
+              if (inLookWindow(src, index, lookStart, scope)) {
+                chosenSrcFrame = [src, Math.max(0, effectiveFrames[src] - 5)];
+                break;
+              }
             }
           }
         }
         if (chosenSrcFrame != null) {
           const [cSrc, cFrame] = chosenSrcFrame;
-          let hasSource = false;
-          for (const existingItem of poolMap.values()) {
-            if (existingItem.source === cSrc) {
-              hasSource = true;
-              break;
+          if (extraUnpinned.has(cSrc)) continue;
+          let inBase = false;
+          if (!isNewSceneCut) {
+            if (pos > scenePos) {
+              const sameTrack = !isTracks || (boxTrack != null && boxTrack[cSrc] === trackKey);
+              if (sameTrack && posInTrack[cSrc] >= scenePos && posInTrack[cSrc] < pos) {
+                inBase = true;
+              }
             }
+          } else if (
+            tier0 != null
+            && cSrc !== tier0[0]
+            && boxPlace[cSrc] === placeId
+            && (!isTracks || (boxTrack != null && boxTrack[cSrc] === trackKey))
+            && posInTrack[cSrc] < pos
+            && inLookWindow(cSrc, index, placeLookStart, scope)
+          ) {
+            inBase = true;
           }
-          if (!hasSource) {
-            const ents = framepackBoxEntities(norm, cSrc);
+          if (!inBase) {
+            const ents = new Set(boxEntities[cSrc]);
             ents.add(eid);
-            poolMap.set(poolKey(cSrc, cFrame), {
+            extraUnpinned.set(cSrc, {
               source: cSrc,
               frame: cFrame,
               entities: ents,
@@ -1295,6 +1577,8 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       }
     }
 
+    const pinnedMap = new Map();
+    const overwrittenUnpinned = new Set();
     for (const item of box.memories) {
       const pIdx = indexById.get(item.box);
       if (pIdx == null) continue;
@@ -1305,99 +1589,264 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
         if (starts[pIdx] + pFrame >= starts[index]) continue;
       }
       if (pFrame >= 0 && pFrame < effectiveFrames[pIdx]) {
-        poolMap.set(poolKey(pIdx, pFrame), {
+        pinnedMap.set(`${pIdx}:${pFrame}`, {
           source: pIdx,
           frame: pFrame,
-          entities: framepackBoxEntities(norm, pIdx),
+          entities: boxEntities[pIdx],
           pinned: true,
         });
+        if (pFrame === midFrames[pIdx]) overwrittenUnpinned.add(pIdx);
+        const ex = extraUnpinned.get(pIdx);
+        if (ex && ex.frame === pFrame) extraUnpinned.delete(pIdx);
       }
     }
-
-    const pool = [...poolMap.values()].sort((a, b) => compareOrderKey(a.source, b.source, scope) || (a.frame - b.frame));
 
     const coveredBoxes = new Set();
     const coveredEnt = new Set();
     if (tier0 != null) {
       coveredBoxes.add(tier0[0]);
-      for (const eid of framepackBoxEntities(norm, tier0[0])) coveredEnt.add(eid);
+      for (const eid of boxEntities[tier0[0]]) coveredEnt.add(eid);
     }
     if (tier2 != null) {
       if (tier0 != null && tier2[0] === tier0[0] && Math.abs(tier2[1] - tier0[1]) < GRID) {
         tier2 = null;
       } else {
         coveredBoxes.add(tier2[0]);
-        for (const eid of framepackBoxEntities(norm, tier2[0])) coveredEnt.add(eid);
+        for (const eid of boxEntities[tier2[0]]) coveredEnt.add(eid);
       }
     }
 
-    const midCandidates = [];
-    for (const item of pool) {
+    const pinnedCandidates = [];
+    for (const item of pinnedMap.values()) {
       const src = item.source;
-      if (!item.pinned && coveredBoxes.has(src)) continue;
       if (tier0 != null && src === tier0[0] && Math.abs(item.frame - tier0[1]) < GRID) continue;
       if (tier2 != null && src === tier2[0] && Math.abs(item.frame - tier2[1]) < GRID) continue;
-      midCandidates.push(item);
+      pinnedCandidates.push(item);
+    }
+    if (pinnedCandidates.length > 1) {
+      pinnedCandidates.sort((a, b) => compareOrderKey(a.source, b.source, scope) || (a.frame - b.frame));
     }
 
-    let chosenMid = [];
-    if (midCandidates.length > 0) {
-      const allSceneEnt = new Set([...coveredEnt, ...unshownTargetSet]);
-      for (const cand of midCandidates) {
+    const extraCandidates = [];
+    for (const item of extraUnpinned.values()) {
+      if (coveredBoxes.has(item.source)) continue;
+      extraCandidates.push(item);
+    }
+
+    const chosenMid = [];
+    if (activeBuckets.length > 0 || pinnedCandidates.length > 0 || extraCandidates.length > 0) {
+      const allSceneEnt = new Set([...coveredEnt, ...unshownTargetSet, ...entitiesInActivePlace]);
+      for (const cand of pinnedCandidates) {
         for (const eid of cand.entities) allSceneEnt.add(eid);
       }
+      for (const cand of extraCandidates) {
+        for (const eid of cand.entities) allSceneEnt.add(eid);
+      }
+      const allSceneEntCount = allSceneEnt.size;
       let secondaryCount = 0;
       for (const eid of allSceneEnt) {
         if (!unshownTargetSet.has(eid)) secondaryCount += 1;
       }
       const entDenom = Math.max(1.0, unshownTargetSet.size + 0.35 * secondaryCount);
       const covered = new Set(coveredEnt);
-      const selectedPositions = [];
-      const remaining = new Set(midCandidates.map((_, p) => p));
-      const limit = Math.min(FP_MAX_TIER1_LANDMARKS, midCandidates.length);
-      for (let step = 0; step < limit; step += 1) {
-        let bestPos = null;
+      const selectedSources = [];
+      const selectedPinned = new Set();
+      const selectedExtra = new Set();
+      const excludedBucketSources = new Set(coveredBoxes);
+      for (const src of overwrittenUnpinned) excludedBucketSources.add(src);
+      const recTableLen = FP_RECENCY_TABLE.length;
+
+      for (let step = 0; step < FP_MAX_TIER1_LANDMARKS; step += 1) {
         let bestScore = -1e18;
-        let bestClipIdx = -1;
-        for (const pos of remaining) {
-          const cand = midCandidates[pos];
+        let bestSrc = -1;
+        let bestKind = null;
+        let bestPayload = null;
+        const hasSelected = selectedSources.length > 0;
+        const allCovered = covered.size >= allSceneEntCount;
+
+        // 1. Evaluate all remaining pinned candidates (sorted by orderKey, frame)
+        for (let pI = 0; pI < pinnedCandidates.length; pI += 1) {
+          if (selectedPinned.has(pI)) continue;
+          const cand = pinnedCandidates[pI];
+          const src = cand.source;
           let nov;
-          if (selectedPositions.length === 0) {
+          if (!hasSelected) {
             nov = 0.5;
           } else {
-            let minGap = Infinity;
-            for (const p of selectedPositions) {
-              const gap = Math.abs(cand.source - midCandidates[p].source);
-              if (gap < minGap) minGap = gap;
+            let minGap = 4;
+            for (let j = 0; j < selectedSources.length; j += 1) {
+              let g = src - selectedSources[j];
+              if (g < 0) g = -g;
+              if (g < minGap) {
+                minGap = g;
+                if (minGap === 0) break;
+              }
             }
-            nov = Math.min(1.0, minGap / 4.0);
+            nov = minGap * 0.25;
           }
-          let newTarget = 0;
-          let newSecondary = 0;
-          for (const eid of cand.entities) {
-            if (covered.has(eid)) continue;
-            if (unshownTargetSet.has(eid)) newTarget += 1;
-            else newSecondary += 1;
+          let entGain = 0.0;
+          if (!allCovered && cand.entities.size > 0) {
+            let newTarget = 0;
+            let newSecondary = 0;
+            for (const eid of cand.entities) {
+              if (covered.has(eid)) continue;
+              if (unshownTargetSet.has(eid)) newTarget += 1;
+              else newSecondary += 1;
+            }
+            if (newTarget > 0 || newSecondary > 0) {
+              entGain = (newTarget + 0.35 * newSecondary) / entDenom;
+            }
           }
-          const entGain = (newTarget + 0.35 * newSecondary) / entDenom;
-          const dist = Math.max(1, index - cand.source);
-          const rec = FP_RECENCY_FLOOR + (1.0 - FP_RECENCY_FLOOR) * (2.0 ** (-(dist - 1.0) / FP_RECENCY_HALF_LIFE));
-          const pinBonus = cand.pinned ? FP_PIN_BONUS : 0.0;
-          const score = FP_NOVELTY_WEIGHT * nov + FP_ENTITY_WEIGHT * entGain + FP_RECENCY_WEIGHT * rec + pinBonus;
-          if (score > bestScore || (score === bestScore && cand.source > bestClipIdx)) {
+          const dist = index - src > 1 ? index - src : 1;
+          const rec = dist < recTableLen
+            ? FP_RECENCY_TABLE[dist]
+            : FP_RECENCY_FLOOR + (1.0 - FP_RECENCY_FLOOR) * (2.0 ** (-(dist - 1.0) / FP_RECENCY_HALF_LIFE));
+          const score = FP_NOVELTY_WEIGHT * nov + FP_ENTITY_WEIGHT * entGain + FP_RECENCY_WEIGHT * rec + FP_PIN_BONUS;
+          if (score > bestScore || (score === bestScore && src > bestSrc)) {
             bestScore = score;
-            bestClipIdx = cand.source;
-            bestPos = pos;
+            bestSrc = src;
+            bestKind = 'pinned';
+            bestPayload = pI;
           }
         }
-        if (bestPos == null) break;
-        remaining.delete(bestPos);
-        selectedPositions.push(bestPos);
-        for (const eid of midCandidates[bestPos].entities) covered.add(eid);
+
+        // 2. Evaluate all remaining extra unpinned candidates
+        for (let eI = 0; eI < extraCandidates.length; eI += 1) {
+          if (selectedExtra.has(eI)) continue;
+          const cand = extraCandidates[eI];
+          const src = cand.source;
+          let nov;
+          if (!hasSelected) {
+            nov = 0.5;
+          } else {
+            let minGap = 4;
+            for (let j = 0; j < selectedSources.length; j += 1) {
+              let g = src - selectedSources[j];
+              if (g < 0) g = -g;
+              if (g < minGap) {
+                minGap = g;
+                if (minGap === 0) break;
+              }
+            }
+            nov = minGap * 0.25;
+          }
+          let entGain = 0.0;
+          if (!allCovered && cand.entities.size > 0) {
+            let newTarget = 0;
+            let newSecondary = 0;
+            for (const eid of cand.entities) {
+              if (covered.has(eid)) continue;
+              if (unshownTargetSet.has(eid)) newTarget += 1;
+              else newSecondary += 1;
+            }
+            if (newTarget > 0 || newSecondary > 0) {
+              entGain = (newTarget + 0.35 * newSecondary) / entDenom;
+            }
+          }
+          const dist = index - src > 1 ? index - src : 1;
+          const rec = dist < recTableLen
+            ? FP_RECENCY_TABLE[dist]
+            : FP_RECENCY_FLOOR + (1.0 - FP_RECENCY_FLOOR) * (2.0 ** (-(dist - 1.0) / FP_RECENCY_HALF_LIFE));
+          const score = FP_NOVELTY_WEIGHT * nov + FP_ENTITY_WEIGHT * entGain + FP_RECENCY_WEIGHT * rec;
+          if (score > bestScore || (score === bestScore && src > bestSrc)) {
+            bestScore = score;
+            bestSrc = src;
+            bestKind = 'extra';
+            bestPayload = eI;
+          }
+        }
+
+        // 3. Reverse-scan each entity-signature bucket
+        for (let bi = 0; bi < activeBuckets.length; bi += 1) {
+          const bucket = activeBuckets[bi];
+          let entTerm = 0.0;
+          if (!allCovered && bucket.entities.size > 0) {
+            let newTarget = 0;
+            let newSecondary = 0;
+            for (const eid of bucket.entities) {
+              if (covered.has(eid)) continue;
+              if (unshownTargetSet.has(eid)) newTarget += 1;
+              else newSecondary += 1;
+            }
+            if (newTarget > 0 || newSecondary > 0) {
+              entTerm = FP_ENTITY_WEIGHT * ((newTarget + 0.35 * newSecondary) / entDenom);
+            }
+          }
+          const maxBase = FP_NOVELTY_WEIGHT + entTerm;
+          const {sources, bHi, isMonotonic} = bucket;
+          for (let k = bHi - 1; k >= 0; k -= 1) {
+            const src = sources[k];
+            if (excludedBucketSources.has(src)) continue;
+            if (!isMonotonic && posInTrack[src] >= pos) continue;
+            if (isNewSceneCut && !inLookWindow(src, index, placeLookStart, scope)) {
+              if (isMonotonic && placeLookStart != null) {
+                if (!isTracks && src < placeLookStart) break;
+                if (isTracks && placeLookStart >= 0 && placeLookStart < n && starts[src] < starts[placeLookStart]) break;
+              }
+              continue;
+            }
+            const dist = index - src > 1 ? index - src : 1;
+            const rec = dist < recTableLen
+              ? FP_RECENCY_TABLE[dist]
+              : FP_RECENCY_FLOOR + (1.0 - FP_RECENCY_FLOOR) * (2.0 ** (-(dist - 1.0) / FP_RECENCY_HALF_LIFE));
+            const recTerm = FP_RECENCY_WEIGHT * rec;
+            if (maxBase + recTerm < bestScore) break;
+            let nov;
+            if (!hasSelected) {
+              nov = 0.5;
+            } else {
+              let minGap = 4;
+              for (let j = 0; j < selectedSources.length; j += 1) {
+                let g = src - selectedSources[j];
+                if (g < 0) g = -g;
+                if (g < minGap) {
+                  minGap = g;
+                  if (minGap === 0) break;
+                }
+              }
+              nov = minGap * 0.25;
+            }
+            const score = FP_NOVELTY_WEIGHT * nov + entTerm + recTerm;
+            if (score > bestScore || (score === bestScore && src > bestSrc)) {
+              bestScore = score;
+              bestSrc = src;
+              bestKind = 'bucket';
+              bestPayload = [src, bucket.entities];
+            }
+            if (!hasSelected || nov >= 1.0) break;
+          }
+        }
+
+        if (bestKind == null) break;
+        if (bestKind === 'pinned') {
+          selectedPinned.add(bestPayload);
+          const cand = pinnedCandidates[bestPayload];
+          chosenMid.push(cand);
+          selectedSources.push(cand.source);
+          for (const eid of cand.entities) covered.add(eid);
+        } else if (bestKind === 'extra') {
+          selectedExtra.add(bestPayload);
+          const cand = extraCandidates[bestPayload];
+          chosenMid.push(cand);
+          selectedSources.push(cand.source);
+          for (const eid of cand.entities) covered.add(eid);
+        } else {
+          const [src, bEnts] = bestPayload;
+          excludedBucketSources.add(src);
+          chosenMid.push({
+            source: src,
+            frame: midFrames[src],
+            entities: bEnts,
+            pinned: false,
+          });
+          selectedSources.push(src);
+          for (const eid of bEnts) covered.add(eid);
+        }
       }
-      chosenMid = selectedPositions
-        .map((p) => midCandidates[p])
-        .sort((a, b) => compareOrderKey(a.source, b.source, scope) || (a.frame - b.frame));
+
+      if (chosenMid.length > 1) {
+        chosenMid.sort((a, b) => compareOrderKey(a.source, b.source, scope) || (a.frame - b.frame));
+      }
     }
 
     if (tier0 != null) addDep(tier0[0], 'memory');
@@ -1633,6 +2082,17 @@ export function runContinuityPreflight(
   };
 
   const subjectsByIdx = boxes.map((_, i) => extractClipSubjects(norm, i));
+  let hasUnqueuedBlocking = false;
+  for (const b of boxes) {
+    if (!queuedIds.has(b.id)) {
+      const st = statuses.get(b.id) ?? 'done';
+      if (st === 'pending' || st === 'outdated') {
+        hasUnqueuedBlocking = true;
+        break;
+      }
+    }
+  }
+  let scanIndex = null;
 
   for (const group of layout.trackGroups.values()) {
     let activePlace = null;
@@ -1763,38 +2223,41 @@ export function runContinuityPreflight(
           }
         }
 
-        for (const [srcIdx, depKind] of memorySourceDependencies(norm, layout, idx, plan)) {
-          const upBox = boxes[srcIdx];
-          if (seenUpstreamForBox.has(upBox.id)) continue;
-          const upStatus = statuses.get(upBox.id) ?? 'done';
-          if ((upStatus === 'pending' || upStatus === 'outdated') && !queuedIds.has(upBox.id)) {
-            seenUpstreamForBox.add(upBox.id);
-            const canInclude = !isExcluded(upBox);
-            const isPending = upStatus === 'pending';
-            const depLabel = depKind === 'loop' ? 'loop-to-start anchor' : 'visual memory source';
-            push({
-              id: `upstream_prerequisite_missing:${box.id}<-${upBox.id}`,
-              kind: 'upstream_prerequisite_missing',
-              severity: isPending ? 'error' : 'warning',
-              box_id: box.id,
-              box_number: box.number,
-              prev_box_id: upBox.id,
-              prev_box_number: upBox.number,
-              title: isPending
-                ? `Unrendered upstream ${depLabel}`
-                : `Outdated upstream ${depLabel} skipped`,
-              message: `Clip ${box.number} references Clip ${upBox.number} (${depLabel}), which is ${isPending ? 'unrendered' : 'outdated'} and not included in this batch.`,
-              suggestion: `Include Clip ${upBox.number} in this batch so Clip ${box.number} uses current frames.`,
-              auto_fixable: canInclude,
-              fix_action: canInclude ? 'include_upstream_box' : null,
-              fix_target: {
-                box_id: upBox.id,
-                box_number: upBox.number,
-                key: `box:${upBox.id}`,
-                dependency_kind: depKind,
-                upstream_status: upStatus,
-              },
-            });
+        if (hasUnqueuedBlocking) {
+          if (scanIndex == null) scanIndex = buildScanIndex(norm, layout);
+          for (const [srcIdx, depKind] of memorySourceDependencies(norm, layout, idx, plan, scanIndex)) {
+            const upBox = boxes[srcIdx];
+            if (seenUpstreamForBox.has(upBox.id)) continue;
+            const upStatus = statuses.get(upBox.id) ?? 'done';
+            if ((upStatus === 'pending' || upStatus === 'outdated') && !queuedIds.has(upBox.id)) {
+              seenUpstreamForBox.add(upBox.id);
+              const canInclude = !isExcluded(upBox);
+              const isPending = upStatus === 'pending';
+              const depLabel = depKind === 'loop' ? 'loop-to-start anchor' : 'visual memory source';
+              push({
+                id: `upstream_prerequisite_missing:${box.id}<-${upBox.id}`,
+                kind: 'upstream_prerequisite_missing',
+                severity: isPending ? 'error' : 'warning',
+                box_id: box.id,
+                box_number: box.number,
+                prev_box_id: upBox.id,
+                prev_box_number: upBox.number,
+                title: isPending
+                  ? `Unrendered upstream ${depLabel}`
+                  : `Outdated upstream ${depLabel} skipped`,
+                message: `Clip ${box.number} references Clip ${upBox.number} (${depLabel}), which is ${isPending ? 'unrendered' : 'outdated'} and not included in this batch.`,
+                suggestion: `Include Clip ${upBox.number} in this batch so Clip ${box.number} uses current frames.`,
+                auto_fixable: canInclude,
+                fix_action: canInclude ? 'include_upstream_box' : null,
+                fix_target: {
+                  box_id: upBox.id,
+                  box_number: upBox.number,
+                  key: `box:${upBox.id}`,
+                  dependency_kind: depKind,
+                  upstream_status: upStatus,
+                },
+              });
+            }
           }
         }
 

@@ -2023,3 +2023,133 @@ test('Apply Safe Fixes + Cancel preserves applied fixes and leaves uncommitted c
   assert.equal(caseEdit.editor.state.boxes[1].frames, 150, 'uncommitted frames must remain unbaked');
   assert.equal(caseEdit.editor.state.boxes[1].trim_out, 75, 'uncommitted trim_out must remain unbaked');
 });
+
+test('bucketed FramePack selector matches Python 1:1 across multi-scene, pinned memories, non-monotonic tracks, and tie-breaking', () => {
+  // 1) Multi-scene + returning places + exact mid_frame pin override + duplicate-box pins + plate_changes
+  const bible = makeBible();
+  bible.entities.push({
+    id: 'e5',
+    kind: 'character',
+    name: 'Carol',
+    description: 'Journalist',
+    pictures: ['image5'],
+  });
+  bible.entities[0].looks = [{from: 'b9', description: 'Alice coat', pictures: ['image6']}];
+  bible.entities[0].pins = [{box: 'b2', frame: 10}, {box: 'b10', frame: 14}];
+
+  const multiSceneBoxes = [];
+  for (let i = 0; i < 16; i += 1) {
+    const isNewScene = i === 0 || i === 6 || i === 10 || i === 13;
+    const place = (i >= 6 && i < 10) ? 'e4' : 'e3';
+    const ents = [['e1'], ['e2'], ['e1', 'e5'], ['e2', 'e5']][i % 4];
+    const b = {
+      id: `b${i + 1}`,
+      frames: i % 5 === 0 ? 39 : 56,
+      prompt: `Shot ${i + 1}${i === 14 ? ' with @image6' : ''}.`,
+      seed: i + 1,
+      cut: i % 3 !== 2,
+      new_scene: isNewScene,
+      memory: i === 0 ? 'off' : 'framepack',
+      plate_changes: i === 4 ? ['lighting'] : [],
+      schedule: {entities: ents, place},
+    };
+    if (i === 15) {
+      // Pin at exact mid_frame of b14 (28), two pins on same box b12 (tie-break by smaller frame),
+      // and a pin on tier0 box b14 within GRID and outside GRID
+      b.memories = [
+        {box: 'b12', frame: 30},
+        {box: 'b12', frame: 12},
+        {box: 'b14', frame: 28},
+        {box: 'b14', frame: 4},
+        {box: 'b3', frame: 20},
+      ];
+    }
+    multiSceneBoxes.push(b);
+  }
+  const multiSceneTimeline = {version: 1, bible, boxes: multiSceneBoxes};
+  const multiSteps = multiSceneBoxes
+    .filter((_, i) => i % 2 === 1)
+    .map((b, k) => ({kind: 'box', id: b.id, number: k * 2 + 2}));
+  const multiStatuses = Object.fromEntries(multiSceneBoxes.map((b, i) => [b.id, i % 3 === 0 ? 'outdated' : 'pending']));
+  assertPythonJsParity({
+    timeline: multiSceneTimeline,
+    steps: multiSteps,
+    box_statuses: multiStatuses,
+    context_frames: 39,
+  });
+
+  // 2) Tracks mode with non-monotonic box array indices (higher array index at earlier track start)
+  const nonMonotonicStarts = [504, 168, 0, 392, 56, 448, 224, 112, 336, 280];
+  const nonMonoBoxes = nonMonotonicStarts.map((start, i) => ({
+    id: `t${i + 1}`,
+    track: 'v1',
+    start,
+    frames: 56,
+    prompt: `Track shot ${i + 1}.`,
+    seed: i + 1,
+    cut: true,
+    new_scene: start === 0 || start === 336,
+    memory: start === 0 ? 'off' : 'framepack',
+    schedule: {entities: [['e1'], ['e2'], ['e1', 'e5']][i % 3], place: start >= 336 ? 'e4' : 'e3'},
+    memories: start === 504 ? [{box: 't3', frame: 28}, {box: 't5', frame: 10}, {box: 't5', frame: 22}] : [],
+  }));
+  const nonMonoTimeline = {
+    version: 1,
+    bible,
+    tracks: [{id: 'v1', type: 'video'}],
+    boxes: nonMonoBoxes,
+  };
+  assertPythonJsParity({
+    timeline: nonMonoTimeline,
+    steps: [{kind: 'box', id: 't1', number: 1}, {kind: 'box', id: 't4', number: 4}, {kind: 'box', id: 't6', number: 6}],
+    box_statuses: Object.fromEntries(nonMonoBoxes.map((b) => [b.id, 'pending'])),
+    context_frames: 39,
+  });
+});
+
+test('500-clip FramePack preflight scales near-linearly and stays under budget for full and 50% partial batches', () => {
+  const bible = {
+    next: 6,
+    entities: [
+      {id: 'e1', kind: 'character', name: 'Alice', description: 'Detective', pictures: ['image1']},
+      {id: 'e2', kind: 'character', name: 'Bob', description: 'Barista', pictures: ['image2']},
+      {id: 'e3', kind: 'character', name: 'Carol', description: 'Journalist', pictures: ['image3']},
+      {id: 'e4', kind: 'place', name: 'Cafe', description: 'Coffee shop', pictures: ['image4']},
+      {id: 'e5', kind: 'place', name: 'Rooftop', description: 'Roof', pictures: ['image5']},
+    ],
+  };
+  const n = 500;
+  const boxes = [];
+  const steps = [];
+  const boxStatuses = {};
+  for (let i = 0; i < n; i += 1) {
+    const ents = [['e1'], ['e2'], ['e1', 'e3']][i % 3];
+    const id = `b${i + 1}`;
+    boxes.push({
+      id,
+      frames: 56,
+      prompt: `Shot ${i + 1} at the cafe.`,
+      seed: i + 1,
+      cut: true,
+      new_scene: i === 0,
+      memory: i === 0 ? 'off' : 'framepack',
+      schedule: {entities: ents, place: 'e4'},
+    });
+    boxStatuses[id] = 'pending';
+    if (i % 2 === 1) steps.push({kind: 'box', id, number: i + 1});
+  }
+  const timeline = {version: 1, bible, boxes};
+
+  // Warmup
+  runContinuityPreflight(timeline);
+  runContinuityPreflight(timeline, {steps, boxStatuses});
+
+  // Scenario 1: all clips queued (Rule 3 fast-path)
+  const repAll = assertPythonJsParity({timeline, context_frames: 39});
+  assert.ok(repAll.elapsed_ms < 100, `Expected 500-clip all-queued JS preflight < 100ms, got ${repAll.elapsed_ms}ms`);
+
+  // Scenario 2: 50% partial batch (even clips unqueued & pending, odd clips queued)
+  const repPartial = assertPythonJsParity({timeline, steps, box_statuses: boxStatuses, context_frames: 39});
+  assert.ok(repPartial.elapsed_ms < 100, `Expected 500-clip 50% partial JS preflight < 100ms, got ${repPartial.elapsed_ms}ms`);
+});
+
