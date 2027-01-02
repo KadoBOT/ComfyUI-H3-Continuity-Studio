@@ -2084,11 +2084,13 @@ class DatasetExportTest(unittest.TestCase):
         by_stem = {r["stem"]: r for r in self._read_jsonl(res["manifest_path"])}
 
         # Active layer without timeline dict resolves layer prompt & parent box trims
+        self.assertIsNone(by_stem["layer_l1"]["index"])
         self.assertEqual(by_stem["layer_l1"]["prompt"], "Layer L1 prompt.")
         self.assertEqual(by_stem["layer_l1"]["trim_in"], 6)
         self.assertEqual(by_stem["layer_l1"]["trim_out"], 64)
 
         # Active bridge uses tl["bridge"] fallback for box_id, does NOT inherit before-box prompt or trims
+        self.assertIsNone(by_stem["bridge@b1"]["index"])
         self.assertEqual(by_stem["bridge@b1"]["box_id"], "b1")
         self.assertEqual(by_stem["bridge@b1"]["prompt"], "")
         self.assertNotIn("trim_in", by_stem["bridge@b1"])
@@ -2103,6 +2105,80 @@ class DatasetExportTest(unittest.TestCase):
         self.assertTrue(by_stem["patch_p_full"]["latent_is_full_clip"])
         self.assertEqual(by_stem["patch_p_full"]["trim_in"], 6)
         self.assertEqual(by_stem["patch_p_full"]["trim_out"], 64)
+
+    def test_exported_manifest_normalizes_non_int_bool_container_and_missing_index(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "normalize_index_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        cases = [
+            ("seg_neg", -1, -1, "2026-11-06T15:00:00"),
+            ("seg_zero", 0, 0, "2026-11-06T15:01:00"),
+            ("seg_pos", 2, 2, "2026-11-06T15:02:00"),
+            ("seg_str_bad", "seg_0", None, "2026-11-06T15:03:00"),
+            ("seg_str_num", "5", None, "2026-11-06T15:04:00"),
+            ("seg_bool_true", True, None, "2026-11-06T15:05:00"),
+            ("seg_bool_false", False, None, "2026-11-06T15:06:00"),
+            ("seg_float", 1.5, None, "2026-11-06T15:07:00"),
+            ("seg_list", [1], None, "2026-11-06T15:08:00"),
+            ("seg_dict", {"i": 1}, None, "2026-11-06T15:09:00"),
+            ("seg_null", None, None, "2026-11-06T15:10:00"),
+        ]
+        segments = []
+        for stem, raw_idx, _expected, created in cases:
+            segments.append(
+                {
+                    "index": raw_idx,
+                    "stem": stem,
+                    "frames": 81,
+                    "context_frames": 0,
+                    "played": 81,
+                    "created": created,
+                }
+            )
+        # Also include an entry with the "index" key omitted altogether
+        segments.append(
+            {
+                "stem": "seg_missing",
+                "frames": 81,
+                "context_frames": 0,
+                "played": 81,
+                "created": "2026-11-06T15:11:00",
+            }
+        )
+
+        manifest = {
+            "version": 1,
+            "name": "normalize_index_seq",
+            "segments": segments,
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for entry in segments:
+            _write_fake_safetensors(os.path.join(seq_dir, f"{entry['stem']}.safetensors"), entry)
+
+        res = dataset_export.export_sequence_dataset(
+            seq_dir,
+            os.path.join(self.tmp.name, "exports", "normalize_index"),
+            active_only=True,
+        )
+        self.assertEqual(res["sample_count"], len(segments))
+        records = self._read_jsonl(res["manifest_path"])
+        by_stem = {r["stem"]: r for r in records}
+
+        for stem, _raw_idx, expected, _created in cases:
+            actual = by_stem[stem]["index"]
+            if expected is None:
+                self.assertIsNone(actual, f"Expected None for {stem}, got {actual!r}")
+            else:
+                self.assertIs(type(actual), int, f"Expected exact int for {stem}, got {type(actual)}")
+                self.assertEqual(actual, expected)
+        self.assertIsNone(by_stem["seg_missing"]["index"])
+
+        # Exact int sorting preserved: -1 first, 0/fallback group in the middle, 2 last
+        stems_in_order = [r["stem"] for r in records]
+        self.assertEqual(stems_in_order[0], "seg_neg")
+        self.assertEqual(stems_in_order[-1], "seg_pos")
 
     def test_trim_metadata_fields_exported_from_active_box_and_entries(self):
         seq_dir = os.path.join(self.tmp.name, "h3_sequences", "trim_seq")
