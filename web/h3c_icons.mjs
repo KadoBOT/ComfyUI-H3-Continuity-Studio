@@ -41,6 +41,7 @@ const paths={
  lock:'M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4 M12 15v2',
  unlock:'M5 11h14v10H5z M8 11V7a4 4 0 0 1 7.4-2.1 M12 15v2',
  color:'M12 4a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9 M8 11a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9 M16 11a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9',
+ scopes:'M3 5h18v14H3z M7 15v-3 M10 15V9 M14 15v-5 M17 15v-2',
 };
 export function icon(name) {
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');

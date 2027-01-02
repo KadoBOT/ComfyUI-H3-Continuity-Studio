@@ -1,6 +1,6 @@
 // Per-clip primary color grading, 3D LUT picker, and sequence Look LUT inspector panel.
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import * as model from './h3c_timeline_model.mjs?v=a14979b6f635';
+import * as model from './h3c_timeline_model.mjs?v=515faf85b279';
 import {
   DEFAULT_COLOR_GRADE,
   COLOR_GRADE_SCALAR_RANGES,
@@ -11,7 +11,7 @@ import {
   isLookLutActive,
 } from './h3c_color_grade.mjs?v=d78c37bd4682';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { icon } from './h3c_icons.mjs?v=6ff8fe04aa7e';
+import { icon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 
 const STYLE_ID = 'h3c-color-inspector-style';
 const LUT_LIST_ENDPOINT = '/h3c/api/v1/luts';
