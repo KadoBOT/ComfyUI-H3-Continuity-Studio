@@ -16,6 +16,7 @@ import time
 import unicodedata
 import uuid
 from pathlib import Path
+from typing import Any
 
 import folder_paths
 
@@ -129,6 +130,11 @@ def _compute_disk_sig(
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _timeline_box_count(timeline) -> int:
+    boxes = timeline.get("boxes") if isinstance(timeline, dict) else None
+    return len(boxes) if isinstance(boxes, list) else 0
 
 
 def _project_metrics(timeline: dict) -> tuple[int, float]:
@@ -1163,9 +1169,152 @@ def find_project_by_sequence(sequence: str) -> str | None:
         return None
 
 
-def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
+CHECKPOINT_KINDS = ("manual", "auto", "pre_destructive")
+BACKUP_SETTINGS_KEY = "backup_settings"
+DEFAULT_MAX_PRE_DESTRUCTIVE_BACKUPS = 10
+DEFAULT_BACKUP_SETTINGS = {
+    "enabled": True,
+    "interval_minutes": 5,
+    "max_auto_backups": 10,
+    "pre_destructive_enabled": True,
+}
+_MIN_BACKUP_INTERVAL_MINUTES = 1
+_MAX_BACKUP_INTERVAL_MINUTES = 120
+_MIN_MAX_AUTO_BACKUPS = 1
+_MAX_MAX_AUTO_BACKUPS = 100
+
+
+def _normalize_checkpoint_kind(kind) -> str:
+    if kind is None or kind == "":
+        return "manual"
+    if not isinstance(kind, str):
+        raise ValueError("Checkpoint kind must be 'manual', 'auto', or 'pre_destructive'.")
+    cleaned = kind.strip().lower()
+    if cleaned not in CHECKPOINT_KINDS:
+        raise ValueError("Checkpoint kind must be 'manual', 'auto', or 'pre_destructive'.")
+    return cleaned
+
+
+def normalize_backup_settings(raw=None, *, base: dict | None = None, strict: bool = False) -> dict:
+    current = dict(DEFAULT_BACKUP_SETTINGS)
+    if isinstance(base, dict):
+        for key in DEFAULT_BACKUP_SETTINGS:
+            if key in base:
+                current[key] = base[key]
+    if raw is None:
+        return current
+    if not isinstance(raw, dict):
+        if strict:
+            raise ValueError("Backup settings must be a JSON object.")
+        return current
+
+    if "enabled" in raw and raw["enabled"] is not None:
+        val = raw["enabled"]
+        if isinstance(val, bool):
+            current["enabled"] = val
+        elif strict:
+            raise ValueError("enabled must be a boolean.")
+        else:
+            current["enabled"] = bool(val)
+
+    if "pre_destructive_enabled" in raw and raw["pre_destructive_enabled"] is not None:
+        val = raw["pre_destructive_enabled"]
+        if isinstance(val, bool):
+            current["pre_destructive_enabled"] = val
+        elif strict:
+            raise ValueError("pre_destructive_enabled must be a boolean.")
+        else:
+            current["pre_destructive_enabled"] = bool(val)
+
+    if "interval_minutes" in raw and raw["interval_minutes"] is not None:
+        val = raw["interval_minutes"]
+        if isinstance(val, bool) or not isinstance(val, int):
+            if strict:
+                raise ValueError(
+                    f"interval_minutes must be an integer between {_MIN_BACKUP_INTERVAL_MINUTES} and {_MAX_BACKUP_INTERVAL_MINUTES}."
+                )
+        elif _MIN_BACKUP_INTERVAL_MINUTES <= val <= _MAX_BACKUP_INTERVAL_MINUTES:
+            current["interval_minutes"] = val
+        elif strict:
+            raise ValueError(
+                f"interval_minutes must be between {_MIN_BACKUP_INTERVAL_MINUTES} and {_MAX_BACKUP_INTERVAL_MINUTES}."
+            )
+        else:
+            current["interval_minutes"] = max(
+                _MIN_BACKUP_INTERVAL_MINUTES, min(_MAX_BACKUP_INTERVAL_MINUTES, val)
+            )
+
+    if "max_auto_backups" in raw and raw["max_auto_backups"] is not None:
+        val = raw["max_auto_backups"]
+        if isinstance(val, bool) or not isinstance(val, int):
+            if strict:
+                raise ValueError(
+                    f"max_auto_backups must be an integer between {_MIN_MAX_AUTO_BACKUPS} and {_MAX_MAX_AUTO_BACKUPS}."
+                )
+        elif _MIN_MAX_AUTO_BACKUPS <= val <= _MAX_MAX_AUTO_BACKUPS:
+            current["max_auto_backups"] = val
+        elif strict:
+            raise ValueError(
+                f"max_auto_backups must be between {_MIN_MAX_AUTO_BACKUPS} and {_MAX_MAX_AUTO_BACKUPS}."
+            )
+        else:
+            current["max_auto_backups"] = max(
+                _MIN_MAX_AUTO_BACKUPS, min(_MAX_MAX_AUTO_BACKUPS, val)
+            )
+
+    return current
+
+
+def load_backup_settings() -> dict:
+    """Load persisted global backup preferences from SQLite studio_settings."""
+    with LOCK:
+        stored = studio_db.setting_get(BACKUP_SETTINGS_KEY)
+        return normalize_backup_settings(stored, strict=False)
+
+
+def save_backup_settings(updates: dict) -> dict:
+    """Validate and persist global backup preferences to SQLite studio_settings."""
+    if not isinstance(updates, dict):
+        raise ValueError("Backup settings must be a JSON object.")
+    with LOCK:
+        current = normalize_backup_settings(studio_db.setting_get(BACKUP_SETTINGS_KEY), strict=False)
+        updated = normalize_backup_settings(updates, base=current, strict=True)
+        studio_db.setting_set(BACKUP_SETTINGS_KEY, updated)
+        return updated
+
+
+def _prune_checkpoints_in_tx(db, project_id: str, kind: str, keep_limit: int) -> list[str]:
+    """Delete oldest checkpoints of `kind` beyond `keep_limit` and clean their take refs. Never prunes manual."""
+    if kind not in ("auto", "pre_destructive") or keep_limit < 0:
+        return []
+    stale_rows = db.execute(
+        """
+        SELECT id FROM project_checkpoints
+        WHERE project_id = ? AND kind = ?
+        ORDER BY created DESC, id DESC
+        LIMIT -1 OFFSET ?
+        """,
+        (project_id, kind, int(keep_limit)),
+    ).fetchall()
+    pruned_ids = [row["id"] for row in stale_rows]
+    for stale_id in pruned_ids:
+        db.execute(
+            "DELETE FROM project_checkpoints WHERE id = ? AND project_id = ?",
+            (stale_id, project_id),
+        )
+        db.execute(
+            "DELETE FROM project_take_refs WHERE owner_kind = 'checkpoint' AND owner_id = ?",
+            (stale_id,),
+        )
+    return pruned_ids
+
+
+def save_checkpoint(project_id, name, *, timeline, sequence, kind: str = "manual") -> dict:
     """Save a lightweight checkpoint in SQLite with ZERO file moves on active takes."""
     pid = _validate_id(project_id, "project_id")
+    clean_kind = _normalize_checkpoint_kind(kind)
+    if name is None and clean_kind == "auto":
+        name = "Auto backup"
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= _MAX_TITLE:
         raise ValueError("Checkpoint name must be 1-120 characters.")
     clean_name = name.strip()
@@ -1174,17 +1323,62 @@ def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
     folder = store.sequence_dir(nodes.sequences_root(), seq)
 
     with nodes.sequence_lock(folder), LOCK:
+        backup_settings = normalize_backup_settings(
+            studio_db.setting_get(BACKUP_SETTINGS_KEY), strict=False
+        )
         manifest = store.load_manifest(folder) if os.path.isdir(folder) else store.empty_manifest(seq)
         active_takes = {}
         for _, key, entry in _manifest_entries(manifest):
             created = entry.get("created")
             if isinstance(created, str) and created:
                 active_takes[key] = created
+        tl_json = _encode_json(tl)
+        active_takes_json = _encode_json(active_takes)
         checkpoint_id = f"cp_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
         created_ts = time.time()
         created_iso = _format_checkpoint_ts(created_ts)
 
         with studio_db.transaction() as db:
+            if clean_kind == "auto":
+                latest = db.execute(
+                    """
+                    SELECT id, project_id, name, kind, sequence, timeline_json, active_takes_json, created
+                    FROM project_checkpoints
+                    WHERE project_id = ?
+                    ORDER BY created DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (pid,),
+                ).fetchone()
+                if latest is not None and (latest["sequence"] or "") == seq:
+                    try:
+                        latest_tl = json.loads(latest["timeline_json"] or "{}")
+                    except ValueError:
+                        latest_tl = None
+                    try:
+                        raw_latest_active = latest["active_takes_json"]
+                        latest_active = json.loads(raw_latest_active) if raw_latest_active else {}
+                    except ValueError:
+                        latest_active = None
+                    if (
+                        isinstance(latest_tl, dict)
+                        and isinstance(latest_active, dict)
+                        and _canonical_json(latest_tl) == _canonical_json(tl)
+                        and _canonical_json(latest_active) == _canonical_json(active_takes)
+                    ):
+                        return {
+                            "version": 1,
+                            "id": latest["id"],
+                            "project_id": latest["project_id"],
+                            "name": latest["name"] or "Checkpoint",
+                            "kind": latest["kind"] or "manual",
+                            "created": _format_checkpoint_ts(latest["created"]),
+                            "sequence": latest["sequence"] or "",
+                            "timeline": latest_tl,
+                            "active_takes": latest_active,
+                            "skipped": True,
+                        }
+
             db.execute(
                 """
                 INSERT OR IGNORE INTO projects
@@ -1197,16 +1391,18 @@ def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
             db.execute(
                 """
                 INSERT INTO project_checkpoints
-                    (id, project_id, name, sequence, timeline_json, active_takes_json, created)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (id, project_id, name, kind, sequence, box_count, timeline_json, active_takes_json, created)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     checkpoint_id,
                     pid,
                     clean_name,
+                    clean_kind,
                     seq,
-                    _encode_json(tl),
-                    _encode_json(active_takes),
+                    _timeline_box_count(tl),
+                    tl_json,
+                    active_takes_json,
                     created_ts,
                 ),
             )
@@ -1218,12 +1414,17 @@ def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
                 timeline=tl,
                 active_takes=active_takes,
             )
+            if clean_kind == "auto":
+                _prune_checkpoints_in_tx(db, pid, "auto", backup_settings["max_auto_backups"])
+            elif clean_kind == "pre_destructive":
+                _prune_checkpoints_in_tx(db, pid, "pre_destructive", DEFAULT_MAX_PRE_DESTRUCTIVE_BACKUPS)
 
         return {
             "version": 1,
             "id": checkpoint_id,
             "project_id": pid,
             "name": clean_name,
+            "kind": clean_kind,
             "created": created_iso,
             "sequence": seq,
             "timeline": tl,
@@ -1240,7 +1441,7 @@ def list_checkpoints(project_id) -> list[dict]:
     with LOCK, studio_db.connect() as db:
         rows = db.execute(
             """
-            SELECT id, project_id, name, sequence, timeline_json, active_takes_json, created
+            SELECT id, project_id, name, kind, sequence, box_count, active_takes_json, created
             FROM project_checkpoints
             WHERE project_id = ?
             ORDER BY created DESC, id DESC
@@ -1249,12 +1450,6 @@ def list_checkpoints(project_id) -> list[dict]:
         ).fetchall()
         items = []
         for row in rows:
-            try:
-                tl = json.loads(row["timeline_json"] or "{}")
-                if not isinstance(tl, dict):
-                    tl = {}
-            except ValueError:
-                tl = {}
             try:
                 raw_active = row["active_takes_json"]
                 if raw_active is None or raw_active == "":
@@ -1265,15 +1460,15 @@ def list_checkpoints(project_id) -> list[dict]:
                     active = {}
             except ValueError:
                 active = {}
-            boxes = tl.get("boxes") if isinstance(tl.get("boxes"), list) else []
             items.append({
                 "id": row["id"],
                 "project_id": row["project_id"],
                 "name": row["name"] or "Checkpoint",
+                "kind": row["kind"] or "manual",
                 "created": _format_checkpoint_ts(row["created"]),
                 "sequence": row["sequence"] or "",
-                "active_takes": copy.deepcopy(active),
-                "boxes": len(boxes),
+                "active_takes": active,
+                "boxes": int(row["box_count"] or 0),
             })
         return items
 
@@ -1282,7 +1477,7 @@ def _load_checkpoint_row(project_id: str, checkpoint_id: str) -> dict | None:
     with studio_db.connect() as db:
         row = db.execute(
             """
-            SELECT id, project_id, name, sequence, timeline_json, active_takes_json, created
+            SELECT id, project_id, name, kind, sequence, timeline_json, active_takes_json, created
             FROM project_checkpoints
             WHERE id = ? AND project_id = ?
             """,
@@ -1299,6 +1494,7 @@ def _load_checkpoint_row(project_id: str, checkpoint_id: str) -> dict | None:
             "id": row["id"],
             "project_id": row["project_id"],
             "name": row["name"],
+            "kind": row["kind"] or "manual",
             "sequence": row["sequence"],
             "timeline": json.loads(row["timeline_json"] or "{}"),
             "active_takes": active_takes,
@@ -1320,6 +1516,7 @@ def get_checkpoint(project_id, checkpoint_id) -> dict:
         "id": cp["id"],
         "project_id": cp["project_id"],
         "name": cp.get("name") or "Checkpoint",
+        "kind": cp.get("kind") or "manual",
         "sequence": cp.get("sequence") or "",
         "timeline": timeline,
         "active_takes": copy.deepcopy(cp.get("active_takes")),
@@ -1492,7 +1689,13 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
                 displaced_by_stem = {entry["stem"]: (kind, entry) for kind, _, entry in displaced if entry.get("stem")}
 
             # Phase 1 succeeded: capture safety checkpoint right before Phase 2/3 mutations.
-            safety_checkpoint = save_checkpoint(pid, "Before restore", timeline=safety_timeline, sequence=safety_seq)
+            safety_checkpoint = save_checkpoint(
+                pid,
+                "Before restore",
+                timeline=safety_timeline,
+                sequence=safety_seq,
+                kind="pre_destructive",
+            )
 
             # Unified Phase 2 + Phase 3 rollback block under sequence_lock and LOCK.
             all_moves = []
@@ -1931,17 +2134,19 @@ def _stage_media_deletion(media_target: str) -> str:
     return staged_path
 
 
-def _clear_pending_media_deletes(staged_names: list[str] | set[str]) -> None:
+def _clear_pending_media_deletes(staged_names: list[str] | set[str], *, chunk_size: int = 400) -> None:
     if not staged_names:
         return
     names = list(staged_names)
     try:
         with studio_db.transaction() as db:
-            placeholders = ",".join("?" for _ in names)
-            db.execute(
-                f"DELETE FROM pending_media_deletes WHERE staged_name IN ({placeholders})",
-                names,
-            )
+            for idx in range(0, len(names), chunk_size):
+                chunk = names[idx : idx + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                db.execute(
+                    f"DELETE FROM pending_media_deletes WHERE staged_name IN ({placeholders})",
+                    chunk,
+                )
     except Exception:
         logger.debug(
             "project_store: failed to clear pending_media_deletes rows %r",
@@ -2028,7 +2233,7 @@ def _restore_unconfirmed_staged_dir(
         return False
 
 
-def cleanup_stale_deleting_media(*, exclude: str | None = None) -> int:
+def cleanup_stale_deleting_media(*, exclude: str | list[str] | set[str] | None = None) -> int:
     """Best-effort cleanup of confirmed `.deleting_*` folders recorded in `pending_media_deletes`.
 
     Unconfirmed `.deleting_*` folders (e.g. from a pre-commit crash or failed rollback) are NEVER
@@ -2052,7 +2257,14 @@ def cleanup_stale_deleting_media(*, exclude: str | None = None) -> int:
 
     pending_names = {row["staged_name"] for row in pending_rows if isinstance(row["staged_name"], str)}
 
-    exclude_norm = _normalize_staged_path(exclude) if exclude else None
+    exclude_norms: set[str] = set()
+    if isinstance(exclude, str):
+        if exclude:
+            exclude_norms.add(_normalize_staged_path(exclude))
+    elif exclude:
+        for item in exclude:
+            if isinstance(item, str) and item:
+                exclude_norms.add(_normalize_staged_path(item))
     removed = 0
     seen_names: set[str] = set()
     cleared_pending: set[str] = set()
@@ -2075,7 +2287,7 @@ def cleanup_stale_deleting_media(*, exclude: str | None = None) -> int:
         if real_entry is None:
             continue
         entry_norm = os.path.normcase(real_entry)
-        if exclude_norm and entry_norm == exclude_norm:
+        if entry_norm in exclude_norms:
             continue
         with LOCK:
             if entry_norm in _ACTIVE_STAGED_DELETES:
@@ -2106,7 +2318,7 @@ def cleanup_stale_deleting_media(*, exclude: str | None = None) -> int:
         if pending_name in seen_names:
             continue
         candidate_norm = _normalize_staged_path(os.path.join(seq_root, pending_name))
-        if exclude_norm and candidate_norm == exclude_norm:
+        if candidate_norm in exclude_norms:
             continue
         with LOCK:
             if candidate_norm in _ACTIVE_STAGED_DELETES:
@@ -2280,6 +2492,470 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
     if delete_media and not media_deleted and media_kept_reason:
         result["media_kept_reason"] = media_kept_reason
     return result
+
+
+def _fetch_project_delete_rows(db, project_ids: list[str], *, chunk_size: int = 400) -> dict[str, Any]:
+    rows_by_id: dict[str, Any] = {}
+    if not project_ids:
+        return rows_by_id
+    for idx in range(0, len(project_ids), chunk_size):
+        chunk = project_ids[idx : idx + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = db.execute(
+            f"SELECT id, sequence, revision, workflow_snapshot_json FROM projects WHERE id IN ({placeholders})",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            if int(row["revision"]) == 0 and not row["workflow_snapshot_json"]:
+                continue
+            rows_by_id[row["id"]] = row
+    return rows_by_id
+
+
+def _restore_staged_deletions(staged_entries: list[tuple[str, str, str]]) -> None:
+    for staged_path, media_target, _seq in staged_entries:
+        restored = False
+        try:
+            if media_target and os.path.exists(staged_path):
+                _rename_with_retry(staged_path, media_target)
+            restored = True
+        except OSError:
+            logger.exception(
+                "project_store: failed to restore staged media folder %r -> %r after SQLite error; preserving staged folder",
+                staged_path,
+                media_target,
+            )
+        if restored:
+            _untrack_staged_deletion(staged_path)
+
+
+def _evaluate_media_deletions_batch(
+    db,
+    deletable_ids: list[str],
+    seq_by_pid: dict[str, str],
+    error_by_id: dict[str, str],
+    seq_root_raw: str,
+) -> tuple[list[str], list[tuple[str, str, str, list[str]]], dict[str, set[str]]]:
+    """Evaluate which sequence folders in a bulk delete batch can be safely staged for deletion.
+
+    Returns `(surviving_deletable_ids, media_candidates, seqs_by_owner)` where each candidate is
+    `(real_seq, raw_seq_name, target_norm, referencing_pids)`.
+    """
+    from .timeline_api.contracts import APIError
+    from .timeline_api.service import authorize_sequence
+
+    pids_by_norm: dict[str, list[str]] = {}
+    validated_by_norm: dict[str, str] = {}
+    raw_seq_by_norm: dict[str, str] = {}
+    for pid in deletable_ids:
+        seq = seq_by_pid.get(pid, "")
+        if not seq or not seq.strip():
+            continue
+        try:
+            validated = store.validate_name(seq)
+        except ValueError:
+            continue
+        target_norm = os.path.normcase(validated)
+        if target_norm not in pids_by_norm:
+            pids_by_norm[target_norm] = []
+            validated_by_norm[target_norm] = validated
+            raw_seq_by_norm[target_norm] = seq
+        pids_by_norm[target_norm].append(pid)
+
+    if not pids_by_norm:
+        return deletable_ids, [], {}
+
+    excluded_pids: set[str] = set()
+    seq_root = os.path.realpath(seq_root_raw)
+    contained_by_norm: dict[str, str] = {}
+
+    # 1. Authorize and validate containment + busy state per unique sequence.
+    for target_norm, validated in validated_by_norm.items():
+        ref_pids = pids_by_norm[target_norm]
+        try:
+            authorize_sequence(validated, None, "take_delete")
+        except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+            for pid in ref_pids:
+                error_by_id[pid] = str(error)
+                excluded_pids.add(pid)
+            continue
+
+        raw_seq = os.path.join(seq_root, validated)
+        if os.path.islink(raw_seq) or _is_junction(raw_seq):
+            continue
+        real_seq = os.path.realpath(raw_seq)
+        if (
+            os.path.normcase(os.path.dirname(real_seq)) != os.path.normcase(seq_root)
+            or os.path.normcase(os.path.abspath(raw_seq)) != os.path.normcase(real_seq)
+        ):
+            continue
+        if not os.path.isdir(real_seq):
+            continue
+        if _has_unsafe_descendant(real_seq):
+            continue
+        if takes.busy(real_seq):
+            for pid in ref_pids:
+                error_by_id[pid] = takes.BUSY
+                excluded_pids.add(pid)
+            continue
+        contained_by_norm[target_norm] = real_seq
+
+    if excluded_pids:
+        deletable_ids = [pid for pid in deletable_ids if pid not in excluded_pids]
+    if not deletable_ids or not contained_by_norm:
+        return deletable_ids, [], {}
+
+    deletable_id_set = set(deletable_ids)
+
+    # 2. Query remaining live sequences outside the deletable batch ONCE.
+    live_rows = db.execute(
+        """
+        SELECT id AS owner_id, sequence FROM projects WHERE revision > 0 AND sequence != ''
+        UNION ALL
+        SELECT project_id AS owner_id, sequence FROM project_checkpoints WHERE sequence != ''
+        """
+    ).fetchall()
+    other_live_seqs_norm: set[str] = set()
+    seqs_by_owner: dict[str, set[str]] = {}
+    for row in live_rows:
+        owner_id = row["owner_id"]
+        other_seq = row["sequence"]
+        if not isinstance(other_seq, str) or not other_seq.strip():
+            continue
+        try:
+            other_norm = os.path.normcase(store.validate_name(other_seq))
+        except ValueError:
+            other_norm = os.path.normcase(other_seq.strip())
+        if owner_id in deletable_id_set:
+            seqs_by_owner.setdefault(owner_id, set()).add(other_norm)
+        else:
+            other_live_seqs_norm.add(other_norm)
+
+    # 3. Scan saved native workflows ONCE.
+    native_seqs, unreadable = _native_workflow_sequences()
+    if unreadable is not None:
+        return deletable_ids, [], seqs_by_owner
+
+    media_candidates: list[tuple[str, str, str, list[str]]] = []
+    for target_norm, real_seq in contained_by_norm.items():
+        if target_norm in other_live_seqs_norm or target_norm in native_seqs:
+            continue
+        ref_pids = [pid for pid in pids_by_norm[target_norm] if pid in deletable_id_set]
+        if not ref_pids:
+            continue
+        media_candidates.append((real_seq, raw_seq_by_norm[target_norm], target_norm, ref_pids))
+
+    return deletable_ids, media_candidates, seqs_by_owner
+
+
+def delete_projects(project_ids, *, delete_media: bool = False) -> dict:
+    """Delete multiple projects in a single SQLite write transaction.
+
+    Preserves the `{"ok": True, "succeeded": [...], "failed": [...]}` response contract,
+    deduplicated ID order, partial-failure semantics, sequence-lock ordering, and media
+    safety guarantees of `delete_project`.
+    """
+    seen: set[str] = set()
+    ordered_ids: list[str] = []
+    for raw_id in project_ids:
+        pid = str(raw_id)
+        if pid not in seen:
+            seen.add(pid)
+            ordered_ids.append(pid)
+
+    if not ordered_ids:
+        return {"ok": True, "succeeded": [], "failed": []}
+
+    error_by_id: dict[str, str] = {}
+    valid_ids: list[str] = []
+    for pid in ordered_ids:
+        try:
+            _validate_id(pid, "project_id")
+        except ValueError as error:
+            error_by_id[pid] = str(error)
+        else:
+            valid_ids.append(pid)
+
+    if not valid_ids:
+        failed = [{"id": pid, "error": error_by_id[pid]} for pid in ordered_ids]
+        return {"ok": True, "succeeded": [], "failed": failed}
+
+    staged_entries: list[tuple[str, str, str]] = []
+    cancelled_batch_summaries: list[dict] = []
+    remaining_ids = list(valid_ids)
+    chunk_size = 400
+
+    while remaining_ids:
+        with LOCK, studio_db.connect() as db:
+            peek_rows = _fetch_project_delete_rows(db, remaining_ids, chunk_size=chunk_size)
+
+        candidate_ids: list[str] = []
+        peek_seq_by_pid: dict[str, str] = {}
+        for pid in remaining_ids:
+            row = peek_rows.get(pid)
+            if row is None:
+                error_by_id[pid] = f"Project {pid!r} not found."
+            else:
+                candidate_ids.append(pid)
+                peek_seq_by_pid[pid] = row["sequence"] or ""
+
+        if not candidate_ids:
+            break
+
+        seq_root_raw = nodes.sequences_root()
+        folder_by_pid: dict[str, str | None] = {}
+        unique_lock_folders: dict[str, str] = {}
+        for pid in candidate_ids:
+            peek_seq = peek_seq_by_pid[pid]
+            folder = None
+            if peek_seq:
+                try:
+                    folder = store.sequence_dir(seq_root_raw, peek_seq)
+                except ValueError:
+                    folder = None
+            folder_by_pid[pid] = folder
+            if folder:
+                norm_key = os.path.normcase(os.path.abspath(folder))
+                unique_lock_folders.setdefault(norm_key, folder)
+
+        sorted_lock_folders = [unique_lock_folders[key] for key in sorted(unique_lock_folders)]
+
+        with contextlib.ExitStack() as stack:
+            for folder in sorted_lock_folders:
+                stack.enter_context(nodes.sequence_lock(folder))
+            stack.enter_context(LOCK)
+
+            with studio_db.connect() as db:
+                verified_rows = _fetch_project_delete_rows(db, candidate_ids, chunk_size=chunk_size)
+
+                surviving_ids: list[str] = []
+                seq_by_pid: dict[str, str] = {}
+                sequence_changed = False
+                for pid in candidate_ids:
+                    row = verified_rows.get(pid)
+                    if row is None:
+                        error_by_id[pid] = f"Project {pid!r} not found."
+                        continue
+                    seq = row["sequence"] or ""
+                    surviving_ids.append(pid)
+                    seq_by_pid[pid] = seq
+                    if seq != peek_seq_by_pid[pid]:
+                        sequence_changed = True
+
+                if sequence_changed:
+                    remaining_ids = surviving_ids
+                    continue
+
+                if not surviving_ids:
+                    break
+
+                busy_cache: dict[str, bool] = {}
+                deletable_ids: list[str] = []
+                for pid in surviving_ids:
+                    folder = folder_by_pid.get(pid)
+                    if folder:
+                        is_busy = busy_cache.get(folder)
+                        if is_busy is None:
+                            is_busy = bool(takes.busy(folder))
+                            busy_cache[folder] = is_busy
+                        if is_busy:
+                            error_by_id[pid] = takes.BUSY
+                            continue
+                    deletable_ids.append(pid)
+
+                if not deletable_ids:
+                    break
+
+                media_candidates: list[tuple[str, str, str, list[str]]] = []
+                seqs_by_owner: dict[str, set[str]] = {}
+                if delete_media:
+                    deletable_ids, media_candidates, seqs_by_owner = _evaluate_media_deletions_batch(
+                        db,
+                        deletable_ids,
+                        seq_by_pid,
+                        error_by_id,
+                        seq_root_raw,
+                    )
+
+            if not deletable_ids:
+                break
+
+            staged_entries = []
+            staged_with_norm: list[tuple[str, str, str, str]] = []
+            staging_failed_pids: set[str] = set()
+            if delete_media and media_candidates:
+                try:
+                    for media_target, seq_name, target_norm, ref_pids in media_candidates:
+                        if not os.path.isdir(media_target):
+                            continue
+                        try:
+                            staged_path = _stage_media_deletion(media_target)
+                        except OSError as exc:
+                            for pid in ref_pids:
+                                error_by_id[pid] = str(exc)
+                                staging_failed_pids.add(pid)
+                            continue
+                        staged_entries.append((staged_path, media_target, seq_name))
+                        staged_with_norm.append((staged_path, media_target, seq_name, target_norm))
+                except BaseException:
+                    _restore_staged_deletions(staged_entries)
+                    raise
+
+                if staging_failed_pids:
+                    deletable_ids = [pid for pid in deletable_ids if pid not in staging_failed_pids]
+                    # If a project that failed media staging also references another staged sequence
+                    # (e.g. via a checkpoint), restore that sequence so we never delete referenced media.
+                    retained_norms: set[str] = set()
+                    for pid in staging_failed_pids:
+                        retained_norms.update(seqs_by_owner.get(pid, ()))
+                    if retained_norms and staged_with_norm:
+                        keep_entries: list[tuple[str, str, str]] = []
+                        restore_entries: list[tuple[str, str, str]] = []
+                        for staged_path, media_target, seq_name, target_norm in staged_with_norm:
+                            if target_norm in retained_norms:
+                                restore_entries.append((staged_path, media_target, seq_name))
+                            else:
+                                keep_entries.append((staged_path, media_target, seq_name))
+                        if restore_entries:
+                            _restore_staged_deletions(restore_entries)
+                        staged_entries = keep_entries
+
+            if not deletable_ids:
+                if staged_entries:
+                    _restore_staged_deletions(staged_entries)
+                    staged_entries = []
+                break
+
+            cancelled_batch_summaries = []
+            try:
+                with studio_db.transaction() as db:
+                    for idx in range(0, len(deletable_ids), chunk_size):
+                        chunk = deletable_ids[idx : idx + chunk_size]
+                        placeholders = ",".join("?" for _ in chunk)
+                        cp_rows = db.execute(
+                            f"SELECT id FROM project_checkpoints WHERE project_id IN ({placeholders})",
+                            chunk,
+                        ).fetchall()
+                        cp_ids = [r["id"] for r in cp_rows]
+                        db.execute(
+                            f"DELETE FROM project_take_refs WHERE owner_kind = 'project' AND owner_id IN ({placeholders})",
+                            chunk,
+                        )
+                        for cp_idx in range(0, len(cp_ids), chunk_size):
+                            cp_chunk = cp_ids[cp_idx : cp_idx + chunk_size]
+                            cp_placeholders = ",".join("?" for _ in cp_chunk)
+                            db.execute(
+                                f"DELETE FROM project_take_refs WHERE owner_kind = 'checkpoint' AND owner_id IN ({cp_placeholders})",
+                                cp_chunk,
+                            )
+                        db.execute(
+                            f"DELETE FROM projects WHERE id IN ({placeholders})",
+                            chunk,
+                        )
+                        db.execute(
+                            f"DELETE FROM library_meta WHERE project_key IN ({placeholders})",
+                            chunk,
+                        )
+                        studio_db.fts_delete_many_in_tx(db, chunk, chunk_size=chunk_size)
+
+                    if staged_entries:
+                        now = time.time()
+                        db.executemany(
+                            "INSERT OR REPLACE INTO pending_media_deletes (staged_name, sequence, created) VALUES (?, ?, ?)",
+                            [
+                                (os.path.basename(staged_path), seq_name, now)
+                                for staged_path, _media_target, seq_name in staged_entries
+                            ],
+                        )
+
+                    deleted_seqs: list[str] = []
+                    seen_seqs: set[str] = set()
+                    for pid in deletable_ids:
+                        seq = seq_by_pid.get(pid, "")
+                        if seq and seq not in seen_seqs:
+                            seen_seqs.add(seq)
+                            deleted_seqs.append(seq)
+
+                    still_shared_seqs: set[str] = set()
+                    for idx in range(0, len(deleted_seqs), chunk_size):
+                        seq_chunk = deleted_seqs[idx : idx + chunk_size]
+                        seq_placeholders = ",".join("?" for _ in seq_chunk)
+                        shared_rows = db.execute(
+                            f"SELECT DISTINCT sequence FROM projects WHERE revision > 0 AND sequence IN ({seq_placeholders})",
+                            seq_chunk,
+                        ).fetchall()
+                        for row in shared_rows:
+                            still_shared_seqs.add(row["sequence"])
+
+                    unshared_seqs = [seq for seq in deleted_seqs if seq not in still_shared_seqs]
+                    if unshared_seqs:
+                        from . import studio_batches
+
+                        for seq in unshared_seqs:
+                            _, batch_summaries = studio_batches.cancel_paused_for_sequence_in_tx(db, seq)
+                            if batch_summaries:
+                                cancelled_batch_summaries.extend(batch_summaries)
+            except BaseException:
+                if staged_entries:
+                    _restore_staged_deletions(staged_entries)
+                raise
+
+            break
+
+    # All sequence_lock(folder) and project_store.LOCK locks are now released before cache
+    # invalidation, rmtree, WS updates, pending_media_deletes cleanup, and stale folder cleanup.
+    if staged_entries:
+        try:
+            from . import library_service
+
+            for _staged_path, media_target, _seq_name in staged_entries:
+                library_service.invalidate_disk_bytes_cache(media_target)
+        except Exception:
+            pass
+
+    if cancelled_batch_summaries:
+        try:
+            from . import studio_batches
+
+            studio_batches.emit_batch_updates(cancelled_batch_summaries, step_completed=False)
+        except Exception:
+            logger.debug("project_store: failed to emit cancelled batch updates", exc_info=True)
+
+    if staged_entries:
+        cleared_pending_names: list[str] = []
+        failed_staged_paths: list[str] = []
+        untracked_paths: set[str] = set()
+        try:
+            for staged_path, _media_target, _seq_name in staged_entries:
+                rmtree_failed = False
+                try:
+                    shutil.rmtree(staged_path)
+                except OSError:
+                    rmtree_failed = True
+                    logger.warning(
+                        "project_store: failed to remove staged media folder %r after SQLite delete; will retry cleanup later",
+                        staged_path,
+                        exc_info=True,
+                    )
+                finally:
+                    _untrack_staged_deletion(staged_path)
+                    untracked_paths.add(staged_path)
+                if rmtree_failed:
+                    failed_staged_paths.append(staged_path)
+                else:
+                    cleared_pending_names.append(os.path.basename(staged_path))
+        finally:
+            for staged_path, _media_target, _seq_name in staged_entries:
+                if staged_path not in untracked_paths:
+                    _untrack_staged_deletion(staged_path)
+
+        if cleared_pending_names:
+            _clear_pending_media_deletes(cleared_pending_names)
+        cleanup_stale_deleting_media(exclude=failed_staged_paths or None)
+
+    succeeded = [pid for pid in ordered_ids if pid not in error_by_id]
+    failed = [{"id": pid, "error": error_by_id[pid]} for pid in ordered_ids if pid in error_by_id]
+    return {"ok": True, "succeeded": succeeded, "failed": failed}
 
 
 def duplicate_project(project_id, new_title=None) -> dict:
@@ -3058,14 +3734,15 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                             cur = db.execute(
                                 """
                                 INSERT OR IGNORE INTO project_checkpoints
-                                    (id, project_id, name, sequence, timeline_json, active_takes_json, created)
-                                VALUES (?, ?, ?, ?, ?, ?, ?)
+                                    (id, project_id, name, sequence, box_count, timeline_json, active_takes_json, created)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                                 """,
                                 (
                                     cid,
                                     pid,
                                     cp_label,
                                     cp_seq,
+                                    _timeline_box_count(cp_tl),
                                     _encode_json(cp_tl),
                                     _encode_json(active_takes),
                                     cp_created,
@@ -3310,14 +3987,15 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                         cur = db.execute(
                             """
                             INSERT OR IGNORE INTO project_checkpoints
-                                (id, project_id, name, sequence, timeline_json, active_takes_json, created)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                                (id, project_id, name, sequence, box_count, timeline_json, active_takes_json, created)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 cid,
                                 parent_pid,
                                 cp_name,
                                 sequence,
+                                _timeline_box_count(timeline),
                                 _encode_json(timeline),
                                 "null",
                                 ts,
@@ -3689,14 +4367,15 @@ def import_legacy_h3c_state() -> list[dict]:
                         cur = db.execute(
                             """
                             INSERT OR IGNORE INTO project_checkpoints
-                                (id, project_id, name, sequence, timeline_json, active_takes_json, created)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                                (id, project_id, name, sequence, box_count, timeline_json, active_takes_json, created)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 cid,
                                 parent_pid,
                                 cp_name,
                                 sequence,
+                                _timeline_box_count(timeline),
                                 _encode_json(timeline),
                                 "null",
                                 ts or time.time(),

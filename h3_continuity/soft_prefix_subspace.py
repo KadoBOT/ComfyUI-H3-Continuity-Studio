@@ -22,6 +22,7 @@ Addresses exponential 15-50+ clip autoregressive error accumulation from two com
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import math
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
@@ -32,6 +33,7 @@ import torch.nn.functional as F
 WHO = "H3 Soft-Prefix & Subspace Damper"
 METHOD = "h3c_soft_prefix_subspace"
 SOFT_PREFIX_META_KEY = "_h3c_soft_prefix"
+SOFT_PREFIX_CARRIED_KEY = "_h3c_soft_prefix_carried_video"
 
 DEFAULT_SOFT_PREFIX_SIGMA = 0.0
 MAX_SOFT_PREFIX_SIGMA = 0.08
@@ -106,6 +108,7 @@ class _ForwardMaskState:
     ctx_tok: int | None = None
     clean_ctx_tok: int | None = None
     end_tok: int = 0
+    total_tokens: int | None = None
     run_epoch: int = 0
 
 
@@ -326,6 +329,7 @@ def build_soft_prefix_latent(
     out["samples"] = comfy.nested_tensor.NestedTensor((video_out, audio.clone()))
     out["noise_mask"] = comfy.nested_tensor.NestedTensor((video_mask, audio_mask))
     out[SOFT_PREFIX_META_KEY] = cfg
+    out[SOFT_PREFIX_CARRIED_KEY] = base_prefix.detach().cpu().clone()
     return out, cfg
 
 
@@ -593,7 +597,7 @@ def project_subspace_residual(
     return parallel.reshape(orig_shape), perp.reshape(orig_shape)
 
 
-def damp_orthogonal_residual(
+def _damp_orthogonal_residual_with_parts(
     delta_h: torch.Tensor,
     subspace: AnchorSubspace,
     *,
@@ -603,23 +607,13 @@ def damp_orthogonal_residual(
     lf_ratio: float = DEFAULT_SUBSPACE_LF_RATIO,
     envelope_sigma: float = DEFAULT_SUBSPACE_ENVELOPE_SIGMA,
     h_in_gen: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """Softly damp out-of-subspace residual spikes `P_{U_r^perp} delta_h` in FP32.
-
-    - Leaves `P_{U_r} delta_h` at 100% full rank (`(delta_damped - delta_h) @ U_r == 0` to machine precision).
-    - When spatial grid `(hp, wp)` (`hp >= 2, wp >= 2`) divides `M`, separates `delta_perp` into
-      3x3 spatial low-frequency (`LF`) and high-frequency (`HF`) bands. Because the 3x3 spatial average
-      uses channel-uniform scalar weights across `(h, w)`, both `LF` and `HF` remain strictly inside
-      `U_r^perp` (`LF @ U_r == 0` and `HF @ U_r == 0`)!
-    - Boosts per-token scalar damping toward `min(0.95, 1.35 * damping)` on tokens whose standardized
-      out-of-subspace deviation exceeds `envelope_sigma * subspace.std` (keeping a per-token scalar
-      multiplier so orthogonality to `U_r` stays exact).
-    """
+) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+    """Internal helper returning `(delta_damped, perp, damped_perp)` in FP32."""
     damp = float(damping)
     if not math.isfinite(damp) or not (0.0 <= damp <= 1.0):
         raise ValueError(f"{WHO}: damping must be between 0.0 and 1.0, got {damping!r}.")
     if damp == 0.0:
-        return delta_h.to(torch.float32)
+        return delta_h.to(torch.float32), None, None
 
     lf_r = max(0.0, min(1.0, float(lf_ratio)))
     env_k = max(0.5, float(envelope_sigma))
@@ -629,7 +623,7 @@ def damp_orthogonal_residual(
     flat = delta_h.to(torch.float32).reshape(-1, d_dim)
     m_tokens = int(flat.shape[0])
     if m_tokens == 0:
-        return flat.reshape(orig_shape)
+        return flat.reshape(orig_shape), None, None
 
     parallel, perp = project_subspace_residual(flat, subspace)
 
@@ -664,7 +658,42 @@ def damp_orthogonal_residual(
     else:
         damped_perp = (1.0 - hf_alpha) * perp
 
-    return (parallel + damped_perp).reshape(orig_shape)
+    return (parallel + damped_perp).reshape(orig_shape), perp, damped_perp
+
+
+def damp_orthogonal_residual(
+    delta_h: torch.Tensor,
+    subspace: AnchorSubspace,
+    *,
+    damping: float = DEFAULT_SUBSPACE_DAMPING,
+    hp: int | None = None,
+    wp: int | None = None,
+    lf_ratio: float = DEFAULT_SUBSPACE_LF_RATIO,
+    envelope_sigma: float = DEFAULT_SUBSPACE_ENVELOPE_SIGMA,
+    h_in_gen: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Softly damp out-of-subspace residual spikes `P_{U_r^perp} delta_h` in FP32.
+
+    - Leaves `P_{U_r} delta_h` at 100% full rank (`(delta_damped - delta_h) @ U_r == 0` to machine precision).
+    - When spatial grid `(hp, wp)` (`hp >= 2, wp >= 2`) divides `M`, separates `delta_perp` into
+      3x3 spatial low-frequency (`LF`) and high-frequency (`HF`) bands. Because the 3x3 spatial average
+      uses channel-uniform scalar weights across `(h, w)`, both `LF` and `HF` remain strictly inside
+      `U_r^perp` (`LF @ U_r == 0` and `HF @ U_r == 0`)!
+    - Boosts per-token scalar damping toward `min(0.95, 1.35 * damping)` on tokens whose standardized
+      out-of-subspace deviation exceeds `envelope_sigma * subspace.std` (keeping a per-token scalar
+      multiplier so orthogonality to `U_r` stays exact).
+    """
+    delta_damped, _, _ = _damp_orthogonal_residual_with_parts(
+        delta_h,
+        subspace,
+        damping=damping,
+        hp=hp,
+        wp=wp,
+        lf_ratio=lf_ratio,
+        envelope_sigma=envelope_sigma,
+        h_in_gen=h_in_gen,
+    )
+    return delta_damped
 
 
 def _infer_video_spans_from_mod_segments(
@@ -711,13 +740,59 @@ def _infer_video_spans_from_mod_segments(
     return ctx_tok, clean_ctx_tok, end_tok
 
 
+def _pause_malloc_graph():
+    """Pause ComfyUI's aimdo allocation graph when caching persistent device tensors inside forward hooks."""
+    try:
+        import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
+        pause_fn = getattr(cmp, "pause_malloc_graph", None)
+        if callable(pause_fn):
+            return pause_fn()
+    except Exception:
+        pass
+    return nullcontext()
+
+
 def _anchor_probe(tokens_2d: torch.Tensor) -> tuple[int, int, float, float, float]:
     """Fast O(1) probe fingerprint detecting whether anchor inputs changed across standalone forward calls."""
     n, d = int(tokens_2d.shape[0]), int(tokens_2d.shape[1])
-    first = float(tokens_2d[0, 0].detach().float().item())
-    mid = float(tokens_2d[n // 2, d // 2].detach().float().item())
-    last = float(tokens_2d[-1, -1].detach().float().item())
-    return (n, d, round(first, 5), round(mid, 5), round(last, 5))
+    probe = torch.stack(
+        (tokens_2d[0, 0], tokens_2d[n // 2, d // 2], tokens_2d[-1, -1])
+    ).detach().float().cpu().tolist()
+    return (n, d, round(float(probe[0]), 5), round(float(probe[1]), 5), round(float(probe[2]), 5))
+
+
+def _validate_context_window_indices(context_window, window_t: int) -> list[int] | None:
+    """Return validated global frame indices `[gp_0, ...]`, or `None` if `context_window` is invalid."""
+    if getattr(context_window, "causal_anchor_index", None) is not None:
+        return None
+    idx_list = getattr(context_window, "index_list", None)
+    if not isinstance(idx_list, (list, tuple)) or len(idx_list) != int(window_t):
+        return None
+    indices: list[int] = []
+    for global_idx in idx_list:
+        if not isinstance(global_idx, int) or isinstance(global_idx, bool) or global_idx < 0:
+            return None
+        indices.append(global_idx)
+    return indices
+
+
+def _frames_to_token_ranges(frame_indices: Sequence[int], va: int, frame_tokens: int) -> list[tuple[int, int]]:
+    """Coalesce sorted local frame indices into contiguous token row ranges `(start, end)`."""
+    if not frame_indices:
+        return []
+    ranges: list[tuple[int, int]] = []
+    run_start = int(frame_indices[0])
+    run_prev = run_start
+    for lp_raw in frame_indices[1:]:
+        lp = int(lp_raw)
+        if lp == run_prev + 1:
+            run_prev = lp
+        else:
+            ranges.append((va + run_start * frame_tokens, va + (run_prev + 1) * frame_tokens))
+            run_start = lp
+            run_prev = lp
+    ranges.append((va + run_start * frame_tokens, va + (run_prev + 1) * frame_tokens))
+    return ranges
 
 
 class SubspaceDriftDamper:
@@ -725,9 +800,9 @@ class SubspaceDriftDamper:
 
     CRITICAL IN-PLACE SAFETY (`#82`):
     Real `MiniMaxH3Model` `DiTBlock.forward` (`_mod_gate`) mutates `args["img"]` in place via
-    `x[a:b].addcmul_(...)`. This hook ALWAYS clones pre-block anchor and generated slices BEFORE
-    invoking `previous` / `original_block`, so `delta_gen = h_out[s_gen0:s_gen1] - gen_in` is exact
-    and non-zero, and `:ctx_tok` / `ref_img` / `cond` / `audio` / `text` remain bit-identical.
+    `x[a:b].addcmul_(...)`. This hook ALWAYS clones pre-block generated slices BEFORE
+    invoking `previous` / `original_block`, so `delta_gen = gen_out - gen_in` is exact
+    and non-zero, and held prefix / ending / `ref_img` / `cond` / `audio` / `text` remain bit-identical.
     """
 
     _h3c_subspace_damper = True
@@ -741,9 +816,11 @@ class SubspaceDriftDamper:
         prefix_tokens: int | None = None,
         clean_prefix_tokens: int | None = None,
         ending_tokens: int = 0,
+        total_tokens: int | None = None,
         lf_ratio: float = DEFAULT_SUBSPACE_LF_RATIO,
         envelope_sigma: float = DEFAULT_SUBSPACE_ENVELOPE_SIGMA,
         cache_across_steps: bool = True,
+        collect_diagnostics: bool = False,
         receipt: SubspaceDamperReceipt | None = None,
         previous=None,
         _mask_state: _ForwardMaskState | None = None,
@@ -753,25 +830,33 @@ class SubspaceDriftDamper:
         damp = float(damping)
         if not math.isfinite(damp) or not (0.0 <= damp <= 1.0):
             raise ValueError(f"{WHO}: damping must be between 0.0 and 1.0, got {damping!r}.")
+        if total_tokens is not None and (isinstance(total_tokens, bool) or not isinstance(total_tokens, int) or total_tokens < 1):
+            raise ValueError(f"{WHO}: total_tokens must be a positive integer, got {total_tokens!r}.")
         self.block_index = int(block_index)
         self.rank = int(rank)
         self.damping = damp
         self.prefix_tokens = None if prefix_tokens is None else int(prefix_tokens)
         self.clean_prefix_tokens = None if clean_prefix_tokens is None else int(clean_prefix_tokens)
         self.ending_tokens = max(0, int(ending_tokens))
+        self.total_tokens = None if total_tokens is None else int(total_tokens)
         self.lf_ratio = float(lf_ratio)
         self.envelope_sigma = float(envelope_sigma)
         self.cache_across_steps = bool(cache_across_steps)
+        self.collect_diagnostics = bool(collect_diagnostics)
         self.receipt = receipt if receipt is not None else SubspaceDamperReceipt()
         self.previous = previous
         self._mask_state = _mask_state
         self._cached_subspace: AnchorSubspace | None = None
         self._cached_key: tuple | None = None
+        self._cached_epoch: int | None = None
+        self._cached_pinned: bool = False
         self._last_sigma: float | None = None
 
     def clear_cache(self) -> None:
         self._cached_subspace = None
         self._cached_key = None
+        self._cached_epoch = None
+        self._cached_pinned = False
         self._last_sigma = None
 
     def _call_inner(self, args: dict, extra_args: dict) -> dict:
@@ -779,7 +864,7 @@ class SubspaceDriftDamper:
             return self.previous(args, extra_args)
         return extra_args["original_block"](args)
 
-    def _resolve_spans(self, layout, mod_segments, seq_len: int):
+    def _resolve_spans(self, layout, mod_segments, seq_len: int, *, context_window=None):
         sig = getattr(layout, "signature", None)
         segs = getattr(layout, "segments", None)
         if not sig or len(sig) < 4 or not segs:
@@ -796,6 +881,91 @@ class SubspaceDriftDamper:
         if vb - va != latent_t * frame_tokens or va < 0 or vb > seq_len:
             return None
 
+        non_video_anchors: list[tuple[int, int]] = []
+        for sa, sb, kind in segs:
+            if kind in ("cond", "ref_img") and 0 <= int(sa) < int(sb) <= seq_len:
+                non_video_anchors.append((int(sa), int(sb)))
+
+        if context_window is not None:
+            index_list = _validate_context_window_indices(context_window, latent_t)
+            if index_list is None:
+                return None
+
+            eff_total_tokens = self.total_tokens
+            if eff_total_tokens is None and self._mask_state is not None:
+                eff_total_tokens = self._mask_state.total_tokens
+            if eff_total_tokens is not None and (
+                eff_total_tokens <= 0 or any(gp >= eff_total_tokens for gp in index_list)
+            ):
+                return None
+
+            clean_anchor_frames: list[int] = []
+            gen_frames: list[int] = []
+            has_clean_video_prefix = False
+
+            if self.prefix_tokens is not None:
+                ctx_tok = max(0, self.prefix_tokens)
+                clean_ctx_tok = (
+                    min(max(0, self.clean_prefix_tokens), ctx_tok)
+                    if self.clean_prefix_tokens is not None
+                    else ctx_tok
+                )
+                end_tok = self.ending_tokens
+                if end_tok > 0 and eff_total_tokens is None:
+                    return None
+                if eff_total_tokens is not None:
+                    ctx_tok = min(ctx_tok, eff_total_tokens)
+                    clean_ctx_tok = min(clean_ctx_tok, ctx_tok)
+                    end_tok = min(end_tok, max(0, eff_total_tokens - ctx_tok))
+                eff_clean_ctx = clean_ctx_tok if clean_ctx_tok > 0 else ctx_tok
+                end_start = (
+                    max(ctx_tok, eff_total_tokens - end_tok)
+                    if (end_tok > 0 and eff_total_tokens is not None)
+                    else None
+                )
+                for lp, gp in enumerate(index_list):
+                    if 0 <= gp < eff_clean_ctx:
+                        clean_anchor_frames.append(lp)
+                        has_clean_video_prefix = True
+                    elif end_start is not None and gp >= end_start:
+                        clean_anchor_frames.append(lp)
+                    elif eff_clean_ctx <= gp < ctx_tok:
+                        pass  # Held non-clean prefix frame: neither anchor nor generated.
+                    else:
+                        gen_frames.append(lp)
+            else:
+                if any(index_list[i] != index_list[0] + i for i in range(1, len(index_list))):
+                    return None
+                if self._mask_state is not None and self._mask_state.active and self._mask_state.ctx_tok is not None:
+                    ctx_tok = min(max(0, int(self._mask_state.ctx_tok)), latent_t)
+                    clean_raw = self._mask_state.clean_ctx_tok
+                    clean_ctx_tok = min(max(0, int(clean_raw if clean_raw is not None else ctx_tok)), ctx_tok)
+                    end_tok = min(max(0, int(self._mask_state.end_tok)), max(0, latent_t - ctx_tok))
+                else:
+                    ctx_tok, clean_ctx_tok, end_tok = _infer_video_spans_from_mod_segments(
+                        mod_segments, va, vb, latent_t, frame_tokens
+                    )
+                end_start_local = latent_t - end_tok
+                for lp in range(latent_t):
+                    if lp < clean_ctx_tok:
+                        clean_anchor_frames.append(lp)
+                        has_clean_video_prefix = True
+                    elif lp < ctx_tok:
+                        pass  # Held non-clean prefix frame.
+                    elif end_tok > 0 and lp >= end_start_local:
+                        clean_anchor_frames.append(lp)
+                    else:
+                        gen_frames.append(lp)
+
+            if not gen_frames:
+                return None
+
+            gen_ranges = _frames_to_token_ranges(gen_frames, va, frame_tokens)
+            anchor_ranges = list(non_video_anchors)
+            anchor_ranges.extend(_frames_to_token_ranges(clean_anchor_frames, va, frame_tokens))
+            return (sig, hp, wp, frame_tokens, va, vb, gen_ranges, anchor_ranges, has_clean_video_prefix)
+
+        # Non-windowed single-clip path (bit-identical to legacy behavior).
         if self.prefix_tokens is not None:
             ctx_tok = min(max(0, self.prefix_tokens), latent_t)
             clean_ctx_tok = (
@@ -820,10 +990,7 @@ class SubspaceDriftDamper:
             return None
 
         # Collect clean anchor row ranges: cond, ref_img, clean prefix (:clean_ctx_tok, fallback :ctx_tok), ending.
-        anchor_ranges: list[tuple[int, int]] = []
-        for sa, sb, kind in segs:
-            if kind in ("cond", "ref_img") and 0 <= int(sa) < int(sb) <= seq_len:
-                anchor_ranges.append((int(sa), int(sb)))
+        anchor_ranges = list(non_video_anchors)
         eff_clean_ctx = clean_ctx_tok if clean_ctx_tok > 0 else ctx_tok
         if eff_clean_ctx > 0:
             anchor_ranges.append((va, va + eff_clean_ctx * frame_tokens))
@@ -832,7 +999,7 @@ class SubspaceDriftDamper:
         if not anchor_ranges:
             return None
 
-        return (sig, hp, wp, frame_tokens, va, vb, s_gen0, s_gen1, anchor_ranges)
+        return (sig, hp, wp, frame_tokens, va, vb, [(s_gen0, s_gen1)], anchor_ranges, eff_clean_ctx > 0)
 
     def __call__(self, args: dict, extra_args: dict) -> dict:
         if self.damping <= 0.0:
@@ -848,18 +1015,71 @@ class SubspaceDriftDamper:
             return self._call_inner(args, extra_args)
         seq_len = int(h_in.shape[1] if is_3d else h_in.shape[0])
 
-        spans = self._resolve_spans(layout, args.get("mod_segments"), seq_len)
+        topts = args.get("transformer_options")
+        context_window = topts.get("context_window") if isinstance(topts, dict) else None
+
+        spans = self._resolve_spans(layout, args.get("mod_segments"), seq_len, context_window=context_window)
         if spans is None:
             return self._call_inner(args, extra_args)
 
-        sig, hp, wp, _ft, _va, _vb, s_gen0, s_gen1, anchor_ranges = spans
+        sig, hp, wp, _ft, _va, _vb, gen_ranges, anchor_ranges, has_clean_video_prefix = spans
+
+        cur_sigma = self._mask_state.sigma if (self._mask_state is not None and self._mask_state.active) else None
+        cur_epoch = self._mask_state.run_epoch if self._mask_state is not None else 0
+        sigma_reset = (
+            cur_sigma is not None
+            and self._last_sigma is not None
+            and cur_sigma > self._last_sigma + 1e-7
+        )
+
+        # In windowed mode, if this window has no anchors and there is no valid cached basis for this run,
+        # skip damping cleanly without snapshotting or building from generated tokens.
+        if context_window is not None and not anchor_ranges:
+            if self._cached_subspace is None or self._cached_epoch != cur_epoch or sigma_reset:
+                if sigma_reset:
+                    self.clear_cache()
+                if cur_sigma is not None:
+                    self._last_sigma = cur_sigma
+                return self._call_inner(args, extra_args)
 
         # CRITICAL (#82): `DiTBlock.forward` (`_mod_gate`) mutates `args["img"]` IN PLACE via `addcmul_`.
-        # Snapshot pre-block `gen_in` (and `anc_in` probe) BEFORE calling `_call_inner`!
+        # Snapshot pre-block `gen_in` (and `anc_in` probe when needed) BEFORE calling `_call_inner`!
+        cache_prefix = (cur_epoch, tuple(sig), tuple(anchor_ranges))
+        if context_window is not None:
+            window_needs_probe = (
+                cur_sigma is None
+                and bool(anchor_ranges)
+                and (
+                    self._cached_subspace is None
+                    or self._cached_epoch != cur_epoch
+                    or sigma_reset
+                    or (not self._cached_pinned and has_clean_video_prefix)
+                    or (not self.cache_across_steps and (has_clean_video_prefix or not self._cached_pinned))
+                )
+            )
+            skip_probe = not window_needs_probe
+        else:
+            skip_probe = (
+                self.cache_across_steps
+                and self._cached_subspace is not None
+                and cur_sigma is not None
+                and self._last_sigma is not None
+                and cur_sigma < self._last_sigma - 1e-7
+                and self._cached_key is not None
+                and self._cached_key[:3] == cache_prefix
+            )
+
         h_view_in = h_in[0] if is_3d else h_in
-        gen_in = h_view_in[s_gen0:s_gen1].detach().clone()
-        first_anc_a, first_anc_b = anchor_ranges[0]
-        pre_probe = _anchor_probe(h_view_in[first_anc_a:first_anc_b])
+        if len(gen_ranges) == 1:
+            g0, g1 = gen_ranges[0]
+            gen_in = h_view_in[g0:g1].detach().clone()
+        else:
+            gen_in = torch.cat([h_view_in[a:b].detach().clone() for a, b in gen_ranges], dim=0)
+        if skip_probe or not anchor_ranges:
+            pre_probe = None
+        else:
+            first_anc_a, first_anc_b = anchor_ranges[0]
+            pre_probe = _anchor_probe(h_view_in[first_anc_a:first_anc_b])
 
         res = self._call_inner(args, extra_args)
         h_out = res.get("img")
@@ -868,39 +1088,76 @@ class SubspaceDriftDamper:
 
         with torch.no_grad():
             h_view_out = h_out[0] if is_3d else h_out
-            cur_sigma = self._mask_state.sigma if (self._mask_state is not None and self._mask_state.active) else None
-            cur_epoch = self._mask_state.run_epoch if self._mask_state is not None else 0
 
-            # Refresh subspace on Step 0, on new run/epoch, on non-decreasing sigma, or on changed anchor signature.
-            need_rebuild = (not self.cache_across_steps) or (self._cached_subspace is None)
-            if not need_rebuild:
-                if cur_sigma is not None and self._last_sigma is not None and cur_sigma >= self._last_sigma - 1e-7:
-                    # Same or higher sigma -> new step-0 run (unless part of identical multi-branch eval with same probe)
-                    if self._cached_key != (cur_epoch, tuple(sig), tuple(anchor_ranges), pre_probe):
-                        need_rebuild = True
-                elif cur_sigma is None:
-                    # Direct diffusion_model.forward without active sigma schedule: key by exact pre-block probe
-                    if self._cached_key != (cur_epoch, tuple(sig), tuple(anchor_ranges), pre_probe):
-                        need_rebuild = True
-                elif self._cached_key is None or self._cached_key[:3] != (cur_epoch, tuple(sig), tuple(anchor_ranges)):
-                    need_rebuild = True
+            if context_window is not None:
+                # Windowed caching: pin clean-prefix basis per run_epoch; upgrade fallback when clean prefix runs.
+                if self._cached_epoch != cur_epoch or sigma_reset:
+                    self._cached_subspace = None
+                    self._cached_key = None
+                    self._cached_epoch = None
+                    self._cached_pinned = False
 
-            if need_rebuild:
-                anc_chunks = [h_view_out[a:b].detach() for a, b in anchor_ranges]
-                anc_tokens = anc_chunks[0] if len(anc_chunks) == 1 else torch.cat(anc_chunks, dim=0)
-                subspace = compute_anchor_subspace(anc_tokens, rank=self.rank)
-                self._cached_subspace = subspace
-                self._cached_key = (cur_epoch, tuple(sig), tuple(anchor_ranges), pre_probe)
-                if subspace is not None:
-                    self.receipt.subspace_builds += 1
-                    self.receipt.captured_ranks[self.block_index] = subspace.rank
+                need_rebuild = False
+                if anchor_ranges:
+                    if self._cached_subspace is None:
+                        need_rebuild = True
+                    elif not self._cached_pinned and has_clean_video_prefix:
+                        need_rebuild = True
+                    elif not self.cache_across_steps:
+                        if has_clean_video_prefix or not self._cached_pinned:
+                            need_rebuild = True
+
+                if need_rebuild:
+                    with _pause_malloc_graph():
+                        anc_chunks = [h_view_out[a:b].detach() for a, b in anchor_ranges]
+                        anc_tokens = anc_chunks[0] if len(anc_chunks) == 1 else torch.cat(anc_chunks, dim=0)
+                        subspace = compute_anchor_subspace(anc_tokens, rank=self.rank)
+                    if subspace is not None:
+                        self._cached_subspace = subspace
+                        self._cached_key = (*cache_prefix, pre_probe)
+                        self._cached_epoch = cur_epoch
+                        self._cached_pinned = bool(has_clean_video_prefix)
+                        self.receipt.subspace_builds += 1
+                        self.receipt.captured_ranks[self.block_index] = subspace.rank
+            else:
+                # Non-windowed single-clip caching: refresh on Step 0, new epoch, non-decreasing sigma, or changed anchors.
+                if skip_probe:
+                    need_rebuild = False
+                else:
+                    need_rebuild = (not self.cache_across_steps) or (self._cached_subspace is None)
+                    if not need_rebuild:
+                        if cur_sigma is not None and self._last_sigma is not None and cur_sigma >= self._last_sigma - 1e-7:
+                            # Same or higher sigma -> new step-0 run (unless part of identical multi-branch eval with same probe)
+                            if self._cached_key != (*cache_prefix, pre_probe):
+                                need_rebuild = True
+                        elif cur_sigma is None:
+                            # Direct diffusion_model.forward without active sigma schedule: key by exact pre-block probe
+                            if self._cached_key != (*cache_prefix, pre_probe):
+                                need_rebuild = True
+                        elif self._cached_key is None or self._cached_key[:3] != cache_prefix:
+                            need_rebuild = True
+
+                if need_rebuild:
+                    with _pause_malloc_graph():
+                        anc_chunks = [h_view_out[a:b].detach() for a, b in anchor_ranges]
+                        anc_tokens = anc_chunks[0] if len(anc_chunks) == 1 else torch.cat(anc_chunks, dim=0)
+                        subspace = compute_anchor_subspace(anc_tokens, rank=self.rank)
+                    self._cached_subspace = subspace
+                    self._cached_key = (*cache_prefix, pre_probe)
+                    self._cached_epoch = cur_epoch
+                    self._cached_pinned = bool(subspace is not None and has_clean_video_prefix)
+                    if subspace is not None:
+                        self.receipt.subspace_builds += 1
+                        self.receipt.captured_ranks[self.block_index] = subspace.rank
 
             if cur_sigma is not None:
                 self._last_sigma = cur_sigma
 
             subspace = self._cached_subspace
-            if subspace is None or subspace.basis.device != h_view_out.device:
-                if subspace is not None:
+            if subspace is None:
+                return res
+            if subspace.basis.device != h_view_out.device:
+                with _pause_malloc_graph():
                     subspace = AnchorSubspace(
                         basis=subspace.basis.to(device=h_view_out.device),
                         mean=subspace.mean.to(device=h_view_out.device),
@@ -908,52 +1165,81 @@ class SubspaceDriftDamper:
                         singular_values=subspace.singular_values.to(device=h_view_out.device),
                         anchor_count=subspace.anchor_count,
                     )
-                    self._cached_subspace = subspace
-                else:
-                    return res
+                self._cached_subspace = subspace
+            if subspace.dim != int(h_view_out.shape[1]):
+                return res
 
-            gen_out_f = h_view_out[s_gen0:s_gen1].to(torch.float32)
+            if len(gen_ranges) == 1:
+                g0, g1 = gen_ranges[0]
+                gen_out_f = h_view_out[g0:g1].to(torch.float32)
+            else:
+                gen_out_f = torch.cat([h_view_out[a:b].to(torch.float32) for a, b in gen_ranges], dim=0)
             gen_in_f = gen_in.to(torch.float32)
             delta_gen = gen_out_f - gen_in_f
 
-            delta_damped = damp_orthogonal_residual(
-                delta_gen,
-                subspace,
-                damping=self.damping,
-                hp=hp,
-                wp=wp,
-                lf_ratio=self.lf_ratio,
-                envelope_sigma=self.envelope_sigma,
-                h_in_gen=gen_in_f,
-            )
+            if self.collect_diagnostics:
+                delta_damped, perp_before, perp_after = _damp_orthogonal_residual_with_parts(
+                    delta_gen,
+                    subspace,
+                    damping=self.damping,
+                    hp=hp,
+                    wp=wp,
+                    lf_ratio=self.lf_ratio,
+                    envelope_sigma=self.envelope_sigma,
+                    h_in_gen=gen_in_f,
+                )
+                # Opt-in telemetry: reuse `perp` & `damped_perp` intermediates without re-projecting.
+                u_r = subspace.basis
+                in_err = float(((delta_damped - delta_gen) @ u_r).abs().max().item())
+                if perp_before is not None and perp_after is not None:
+                    norm_before = float(perp_before.norm().item())
+                    norm_after = float(perp_after.norm().item())
+                    perp_ratio = (norm_after / norm_before) if norm_before > 1e-8 else 1.0
+                else:
+                    perp_ratio = 1.0
+                self.receipt.last_in_subspace_error = in_err
+                self.receipt.last_perp_ratio = perp_ratio
+            else:
+                delta_damped = damp_orthogonal_residual(
+                    delta_gen,
+                    subspace,
+                    damping=self.damping,
+                    hp=hp,
+                    wp=wp,
+                    lf_ratio=self.lf_ratio,
+                    envelope_sigma=self.envelope_sigma,
+                    h_in_gen=gen_in_f,
+                )
 
-            # Telemetry: verify in-subspace preservation & out-of-subspace energy reduction
-            u_r = subspace.basis
-            in_err = float(((delta_damped - delta_gen) @ u_r).abs().max().item())
-            _, perp_before = project_subspace_residual(delta_gen, subspace)
-            _, perp_after = project_subspace_residual(delta_damped, subspace)
-            norm_before = float(perp_before.norm().item())
-            norm_after = float(perp_after.norm().item())
-            self.receipt.last_in_subspace_error = in_err
-            self.receipt.last_perp_ratio = (norm_after / norm_before) if norm_before > 1e-8 else 1.0
             self.receipt.block_calls += 1
             self.receipt.damped_blocks.add(self.block_index)
 
             updated_gen = (gen_in_f + delta_damped).to(dtype=h_out.dtype)
             if h_out.requires_grad:
                 out_copy = h_out.clone()
-                if is_3d:
-                    out_copy[0, s_gen0:s_gen1] = updated_gen
+                out_view = out_copy[0] if is_3d else out_copy
+                if len(gen_ranges) == 1:
+                    g0, g1 = gen_ranges[0]
+                    out_view[g0:g1] = updated_gen
                 else:
-                    out_copy[s_gen0:s_gen1] = updated_gen
+                    offset = 0
+                    for a, b in gen_ranges:
+                        n = b - a
+                        out_view[a:b] = updated_gen[offset : offset + n]
+                        offset += n
                 return dict(res, img=out_copy)
 
-            # Modify ONLY generated rows [s_gen0:s_gen1]; [:s_gen0] (:ctx_tok, ref_img, cond, audio, text)
-            # and [s_gen1:] (ending tokens) remain 100% bit-identical to `original_block`!
-            if is_3d:
-                h_out[0, s_gen0:s_gen1].copy_(updated_gen)
+            # Modify ONLY generated rows in `gen_ranges`; held prefix, ending, ref_img, cond, audio, and text
+            # remain 100% bit-identical to `original_block`!
+            if len(gen_ranges) == 1:
+                g0, g1 = gen_ranges[0]
+                h_view_out[g0:g1].copy_(updated_gen)
             else:
-                h_out[s_gen0:s_gen1].copy_(updated_gen)
+                offset = 0
+                for a, b in gen_ranges:
+                    n = b - a
+                    h_view_out[a:b].copy_(updated_gen[offset : offset + n])
+                    offset += n
             return res
 
 
@@ -997,9 +1283,11 @@ def apply_subspace_drift_damper(
     prefix_tokens: int | None = None,
     clean_prefix_tokens: int | None = None,
     ending_tokens: int = 0,
+    total_tokens: int | None = None,
     lf_ratio: float = DEFAULT_SUBSPACE_LF_RATIO,
     envelope_sigma: float = DEFAULT_SUBSPACE_ENVELOPE_SIGMA,
     cache_across_steps: bool = True,
+    collect_diagnostics: bool = False,
     carried_video: torch.Tensor | None = None,
     carried_audio: torch.Tensor | None = None,
     audio_start: int = 0,
@@ -1020,6 +1308,8 @@ def apply_subspace_drift_damper(
     damp = float(damping)
     if not math.isfinite(damp) or not (0.0 <= damp <= 1.0):
         raise ValueError(f"{WHO}: damping must be between 0.0 and 1.0, got {damping!r}.")
+    if total_tokens is not None and (isinstance(total_tokens, bool) or not isinstance(total_tokens, int) or total_tokens < 1):
+        raise ValueError(f"{WHO}: total_tokens must be a positive integer, got {total_tokens!r}.")
 
     core = getattr(model, "model", None)
     dm = getattr(core, "diffusion_model", None)
@@ -1070,9 +1360,11 @@ def apply_subspace_drift_damper(
                 prefix_tokens=prefix_tokens,
                 clean_prefix_tokens=clean_prefix_tokens,
                 ending_tokens=ending_tokens,
+                total_tokens=total_tokens,
                 lf_ratio=lf_ratio,
                 envelope_sigma=envelope_sigma,
                 cache_across_steps=cache_across_steps,
+                collect_diagnostics=collect_diagnostics,
                 receipt=receipt,
                 previous=prev,
                 _mask_state=mask_state,
@@ -1127,10 +1419,10 @@ def apply_subspace_drift_damper(
 
     needs_restore = any(t is not None for t in (carried_video, carried_audio, ending_video, ending_audio))
     if needs_restore or installed_patches:
-        c_vid = carried_video.detach().clone() if carried_video is not None else None
-        c_aud = carried_audio.detach().clone() if carried_audio is not None else None
-        e_vid = ending_video.detach().clone() if ending_video is not None else None
-        e_aud = ending_audio.detach().clone() if ending_audio is not None else None
+        c_vid = carried_video.detach().cpu().clone() if carried_video is not None else None
+        c_aud = carried_audio.detach().cpu().clone() if carried_audio is not None else None
+        e_vid = ending_video.detach().cpu().clone() if ending_video is not None else None
+        e_aud = ending_audio.detach().cpu().clone() if ending_audio is not None else None
         a_start = int(audio_start)
 
         def _outer_sample_wrapper(
@@ -1149,6 +1441,16 @@ def apply_subspace_drift_damper(
             for patch in installed_patches:
                 patch.clear_cache()
 
+            outer_total_tokens = None
+            if latent_shapes and len(latent_shapes) > 0 and len(latent_shapes[0]) >= 3:
+                outer_total_tokens = int(latent_shapes[0][2])
+            elif getattr(latent_image, "is_nested", False) and getattr(latent_image, "tensors", None):
+                v_t = latent_image.tensors[0]
+                if torch.is_tensor(v_t) and v_t.ndim >= 3:
+                    outer_total_tokens = int(v_t.shape[2])
+            elif torch.is_tensor(latent_image) and latent_image.ndim == 5:
+                outer_total_tokens = int(latent_image.shape[2])
+
             wrapped_cb = callback
             if needs_restore and callback is not None:
                 def _restored_cb(step, x0, x, total):
@@ -1166,34 +1468,70 @@ def apply_subspace_drift_damper(
                     callback(step, restored_x0, x, total)
                 wrapped_cb = _restored_cb
 
-            result = executor(
-                noise,
-                latent_image,
-                sampler,
-                sigmas,
-                denoise_mask,
-                wrapped_cb,
-                disable_pbar,
-                seed,
-                latent_shapes=latent_shapes,
-            )
-            if needs_restore:
-                result = restore_exact_carried_prefix(
-                    result,
-                    c_vid,
-                    c_aud,
-                    audio_start=a_start,
-                    ending_video=e_vid,
-                    ending_audio=e_aud,
+            prev_total_tokens = mask_state.total_tokens
+            if outer_total_tokens is not None:
+                mask_state.total_tokens = outer_total_tokens
+            try:
+                result = executor(
+                    noise,
+                    latent_image,
+                    sampler,
+                    sigmas,
+                    denoise_mask,
+                    wrapped_cb,
+                    disable_pbar,
+                    seed,
                     latent_shapes=latent_shapes,
-                    core=core,
-                    internal=False,
                 )
-                receipt.restored_samples += 1
-            return result
+                if needs_restore:
+                    result = restore_exact_carried_prefix(
+                        result,
+                        c_vid,
+                        c_aud,
+                        audio_start=a_start,
+                        ending_video=e_vid,
+                        ending_audio=e_aud,
+                        latent_shapes=latent_shapes,
+                        core=core,
+                        internal=False,
+                    )
+                    receipt.restored_samples += 1
+                return result
+            finally:
+                mask_state.total_tokens = prev_total_tokens
+                for patch in installed_patches:
+                    patch.clear_cache()
 
         pe.add_wrapper_with_key(
             pe.WrappersMP.OUTER_SAMPLE, METHOD, _outer_sample_wrapper, m.model_options, is_model_options=True
         )
 
     return m, receipt
+
+
+def attach_soft_prefix_restorer(
+    model,
+    *,
+    carried_video: torch.Tensor | None = None,
+    carried_audio: torch.Tensor | None = None,
+    audio_start: int = 0,
+    ending_video: torch.Tensor | None = None,
+    ending_audio: torch.Tensor | None = None,
+) -> tuple[object, SubspaceDamperReceipt]:
+    """Attach only the lightweight `OUTER_SAMPLE` exact carried-prefix restoration wrapper to a cloned model.
+
+    Installs zero `double_block` patches and zero `DIFFUSION_MODEL` wrappers, so it adds no per-step
+    overhead while guaranteeing `carryErr == 0.0` immediately after sampling and before `VAEDecode`.
+    Uses the same `METHOD` wrapper key as `apply_subspace_drift_damper`, so downstream
+    `H3C_ContinuityProtection` cleanly replaces it without stacking duplicate wrappers.
+    """
+    return apply_subspace_drift_damper(
+        model,
+        damping=0.0,
+        blocks=(),
+        carried_video=carried_video,
+        carried_audio=carried_audio,
+        audio_start=audio_start,
+        ending_video=ending_video,
+        ending_audio=ending_audio,
+    )

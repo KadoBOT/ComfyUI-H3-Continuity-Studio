@@ -261,7 +261,9 @@ def _replace_with_retry(src, dst, retries=8):
 
 
 def save_segment(folder, entry, video, audio, waveform):
-    tensors = {"video": video.contiguous().cpu(), "audio": audio.contiguous().cpu()}
+    tensors = {"video": video.contiguous().cpu()}
+    if audio is not None:
+        tensors["audio"] = audio.contiguous().cpu()
     if waveform is not None:
         tensors["waveform"] = waveform.float().contiguous().cpu()
     # A crash mid-write must not leave a truncated file where a finished segment is expected.
@@ -319,7 +321,8 @@ def _open_segment(folder, entry):
 def load_segment_latents(folder, entry):
     # clones, so no tensor keeps the file mapped and the segment can still be moved to takes/ on Windows
     with _open_segment(folder, entry) as f:
-        return f.get_tensor("video").clone(), f.get_tensor("audio").clone()
+        audio = f.get_tensor("audio").clone() if "audio" in f.keys() else None
+        return f.get_tensor("video").clone(), audio
 
 
 def load_waveform(folder, entry):
@@ -357,9 +360,15 @@ def video_latent_shape(folder, entry):
 
 
 def audio_latent_shape(folder, entry):
-    """Shape `(B, C, S, T_audio)` of saved segment `entry`'s audio latent without loading tensor data."""
+    """Shape `(B, C, S, T_audio)` of saved segment `entry`'s audio latent without loading tensor data, or None if absent."""
     with _open_segment(folder, entry) as f:
-        return tuple(f.get_slice("audio").get_shape())
+        return tuple(f.get_slice("audio").get_shape()) if "audio" in f.keys() else None
+
+
+def has_audio_latent(folder, entry) -> bool:
+    """Return True if saved segment `entry` contains an `"audio"` latent tensor (header-only, no tensor payload I/O)."""
+    with _open_segment(folder, entry) as f:
+        return "audio" in f.keys()
 
 
 def latent_stamp(folder, entry):
@@ -458,6 +467,49 @@ def archive_from(folder, manifest, index, now, only=False):
 
 def _stem_files(folder, stem):
     return [name for name in os.listdir(folder) if name.startswith((stem + ".", stem + "_"))]
+
+
+def remove_stem_files(folder, stem):
+    """Best-effort removal of every file belonging to `stem` in `folder`."""
+    if not stem or not os.path.isdir(folder):
+        return
+    for name in _stem_files(folder, stem):
+        try:
+            os.remove(os.path.join(folder, name))
+        except OSError:
+            pass
+
+
+def restore_takes(folder, relatives):
+    """Best-effort rollback of takes moved into `takes/` folders `relatives` during a failed commit."""
+    for relative in reversed(relatives):
+        if not relative:
+            continue
+        take_dir = os.path.join(folder, relative)
+        if not os.path.isdir(take_dir):
+            continue
+        try:
+            for name in list(os.listdir(take_dir)):
+                src = os.path.join(take_dir, name)
+                dst = os.path.join(folder, name)
+                if os.path.exists(dst):
+                    try:
+                        os.remove(src)
+                    except OSError:
+                        pass
+                else:
+                    shutil.move(src, dst)
+            if not os.listdir(take_dir):
+                os.rmdir(take_dir)
+        except OSError:
+            pass
+    takes_root = os.path.join(folder, "takes")
+    if os.path.isdir(takes_root):
+        try:
+            if not os.listdir(takes_root):
+                os.rmdir(takes_root)
+        except OSError:
+            pass
 
 
 def _take_folder(folder, stem, now):

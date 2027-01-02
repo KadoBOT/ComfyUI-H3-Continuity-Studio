@@ -15,6 +15,7 @@ import unittest
 import weakref
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 import torch
@@ -1306,7 +1307,7 @@ class LearnedContinuityTests(unittest.TestCase):
             )
             runner = hooked._sidecar
             self.assertEqual(len(runner._targets), 16)
-            tracked_ids = {id(t[3]) for t in runner._targets} | {id(t[4]) for t in runner._targets}
+            tracked_ids = {id(t[2]) for t in runner._targets} | {id(t[3]) for t in runner._targets}
 
             orig_to = torch.Tensor.to
             orig_extract = lc._extract_leading_frozen_tokens
@@ -1376,12 +1377,12 @@ class LearnedContinuityTests(unittest.TestCase):
                 self.assertEqual(set(hooked_meta._sidecar._dev_cache.keys()), {"meta"})
 
                 # Source CPU tensors remain immutable on CPU
-                for _, _, _, down_cpu, up_cpu, _ in hooked_meta._sidecar._targets:
+                for _, _, down_cpu, up_cpu, _ in hooked_meta._sidecar._targets:
                     self.assertEqual(down_cpu.device, torch.device("cpu"))
                     self.assertEqual(up_cpu.device, torch.device("cpu"))
 
                 # Eviction on same runner when device changes cpu -> meta -> meta
-                meta_tracked = {id(t[3]) for t in hooked_meta._sidecar._targets} | {id(t[4]) for t in hooked_meta._sidecar._targets}
+                meta_tracked = {id(t[2]) for t in hooked_meta._sidecar._targets} | {id(t[3]) for t in hooked_meta._sidecar._targets}
                 tracked_ids.update(meta_tracked)
                 transfers_before_meta_repeat = counts["transfers"]
                 _ = hooked_meta(
@@ -1476,7 +1477,7 @@ class LearnedContinuityTests(unittest.TestCase):
             hooked = lc.apply_seam_continuity_lora(
                 dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=8
             )
-            tracked_ids = {id(t[3]) for t in hooked._sidecar._targets} | {id(t[4]) for t in hooked._sidecar._targets}
+            tracked_ids = {id(t[2]) for t in hooked._sidecar._targets} | {id(t[3]) for t in hooked._sidecar._targets}
             orig_to = torch.Tensor.to
             orig_build = lc._build_seam_weights
             after_counts = {"weight_transfers": 0, "mask_builds": 0}
@@ -1811,6 +1812,95 @@ class LearnedContinuityTests(unittest.TestCase):
         self.assertEqual(float((out_aud[..., :16] - audio[..., :16]).abs().max().item()), 0.0)
         self.assertIn(content_digest(out_latent["samples"]), receipt.accepted)
         self.assertIn("carryErr=0.0", info)
+
+    def test_seam_polish_restores_soft_prefix_before_stages_and_reports_measured_carry_err(self):
+        """H3C_SeamLatentPolish restores soft-prefix anchors before Stage A/B, logs preRestoreDrift,
+        preserves vm_lock, and reports non-zero carryErr when drifted latent has no segment reference."""
+        from types import SimpleNamespace
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import latents, soft_prefix_subspace as sps
+
+        torch.manual_seed(77)
+        t_tok, h, w = 14, 8, 10
+        ctx_tok = 7
+        total_ticks = 48
+        carried_v = torch.randn(1, 24, ctx_tok, h, w)
+        carried_a = torch.randn(1, 32, 2, 24)
+        base_video = torch.randn(1, 24, t_tok, h, w)
+        base_video[:, :, :ctx_tok] = carried_v
+        base_audio = torch.randn(1, 32, 2, total_ticks)
+        base_audio[..., :24] = carried_a
+
+        vm = torch.ones(1, 1, t_tok, h, w)
+        vm[:, :, :ctx_tok] = 0.0
+        vm[:, :, ctx_tok:, :4, :5] = 0.0  # spatial lock on generated frames
+        am = torch.ones(1, 1, 1, total_ticks)
+        am[..., :24] = 0.0
+        init_latent = {
+            "samples": NestedTensor((base_video.clone(), base_audio.clone())),
+            "noise_mask": NestedTensor((vm, am)),
+        }
+        soft_latent, soft_cfg = sps.build_soft_prefix_latent(
+            init_latent, carried_v, soft_prefix_sigma=0.05, tail_tokens=3
+        )
+        self.assertIsNotNone(soft_cfg)
+
+        # Simulate unprotected sampler drift on trailing soft-prefix tokens
+        drifted_v = soft_latent["samples"].tensors[0].clone()
+        drifted_v[:, :, ctx_tok - 3 : ctx_tok] += 0.05
+        drifted_latent = dict(
+            soft_latent,
+            samples=NestedTensor((drifted_v, base_audio.clone())),
+        )
+        seg = SimpleNamespace(
+            context_frames=22,
+            carried_video=carried_v.clone(),
+            carried_audio=carried_a.clone(),
+            carried_ticks=24,
+            carried_audio_start=0,
+            ending_video=None,
+            ending_audio=None,
+            soft_prefix=soft_cfg,
+            timeline={},
+            sequence=None,
+        )
+
+        # 1. With segment: restores exact carried anchors before Stage A/B, reports carryErr=0.0 + preRestoreDrift
+        out_lat, info = lc.H3C_SeamLatentPolish.execute(
+            latent=drifted_latent,
+            segment=seg,
+            enable_seam_adapter=True,
+            seam_adapter_strength=0.60,
+            enable_phase_deflicker=True,
+            deflicker_strength=0.40,
+            enable_audio_stabilizer=True,
+            audio_stabilizer_strength=0.50,
+        ).args
+        out_v, out_a = out_lat["samples"].tensors
+        self.assertEqual(
+            latents.carried_difference(out_v, out_a, carried_v, carried_a, audio_start=0),
+            0.0,
+        )
+        self.assertIn("carryErr=0.0", info)
+        self.assertIn("preRestoreDrift=0.05", info)
+        # Spatial lock on generated frames remains bit-exact
+        gen_lock_diff = float((out_v[:, :, ctx_tok:, :4, :5] - drifted_v[:, :, ctx_tok:, :4, :5]).abs().max().item())
+        self.assertEqual(gen_lock_diff, 0.0)
+        # Frozen audio ticks remain bit-exact
+        self.assertEqual(float((out_a[..., :24] - carried_a).abs().max().item()), 0.0)
+
+        # 2. Without segment reference: cannot restore, reports non-zero carryErr in info
+        out_noseg, info_noseg = lc.H3C_SeamLatentPolish.execute(
+            latent=drifted_latent,
+            segment=None,
+            enable_seam_adapter=True,
+            seam_adapter_strength=0.60,
+            enable_phase_deflicker=True,
+            deflicker_strength=0.40,
+            enable_audio_stabilizer=False,
+        ).args
+        self.assertNotIn("carryErr=0.0)", info_noseg)
+        self.assertIn("carryErr=0.05)", info_noseg)
 
     def test_list_bundled_safetensors_filters_by_kind_allows_custom_and_handles_missing_manifest(self) -> None:
         import shutil
@@ -2148,6 +2238,1047 @@ class LearnedContinuityTests(unittest.TestCase):
                 self.assertNotEqual(lc_desc_before["cal_stamp"], lc_desc_after["cal_stamp"])
                 self.assertEqual(lc_desc_before["lora_stamp"], lc_desc_after["lora_stamp"])
                 self.assertNotEqual(sp_desc_before["ad_stamp"], sp_desc_after["ad_stamp"])
+
+    @staticmethod
+    def _make_mock_attn_mlp_model(num_blocks: int = 26, hidden_dim: int = 16, ffn_dim: int = 24, seed: int = 42) -> nn.Module:
+        class _Attn(nn.Module):
+            def __init__(self, d: int):
+                super().__init__()
+                self.qkv_proj = nn.Linear(d, d, bias=False)
+                self.out_proj = nn.Linear(d, d, bias=False)
+
+        class _MLP(nn.Module):
+            def __init__(self, d: int, ffn: int):
+                super().__init__()
+                self.fc1 = nn.Linear(d, ffn, bias=False)
+                self.fc2 = nn.Linear(ffn, d, bias=False)
+
+        class _Block(nn.Module):
+            def __init__(self, d: int, ffn: int):
+                super().__init__()
+                self.attn = _Attn(d)
+                self.mlp = _MLP(d, ffn)
+
+        class _AttnMLPDM(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.blocks = nn.ModuleList([_Block(hidden_dim, ffn_dim) for _ in range(num_blocks)])
+
+            def forward(
+                self,
+                x: torch.Tensor,
+                timestep: torch.Tensor,
+                context: torch.Tensor,
+                transformer_options: dict | None = None,
+                *,
+                block_indices: tuple[int, ...] = (20, 24),
+                t_tok: int = 12,
+                frame_rows: int = 4,
+                chunk_size: int | None = None,
+                **kwargs,
+            ) -> torch.Tensor:
+                va = 2
+                vb = va + t_tok * frame_rows
+                if transformer_options is not None and "minimax_h3_layout" not in transformer_options:
+                    transformer_options["minimax_h3_layout"] = SimpleNamespace(
+                        segments=((0, va, "text"), (va, vb, "video")),
+                        signature=(1, t_tok, 2, 2),
+                        seq_len=int(x.shape[0]),
+                    )
+                h = x
+                for b_idx in block_indices:
+                    blk = self.blocks[b_idx]
+                    if chunk_size is None:
+                        qkv = blk.attn.qkv_proj(h)
+                    else:
+                        qkv = torch.cat([blk.attn.qkv_proj(h[i : i + chunk_size]) for i in range(0, h.shape[0], chunk_size)], dim=0)
+                    h = h + blk.attn.out_proj(qkv)
+                    if chunk_size is None:
+                        m1 = torch.nn.functional.silu(blk.mlp.fc1(h))
+                    else:
+                        m1 = torch.cat(
+                            [torch.nn.functional.silu(blk.mlp.fc1(h[i : i + chunk_size])) for i in range(0, h.shape[0], chunk_size)],
+                            dim=0,
+                        )
+                    h = h + blk.mlp.fc2(m1)
+                return h
+
+        torch.manual_seed(seed)
+        dm = _AttnMLPDM()
+        for p in dm.parameters():
+            nn.init.normal_(p, mean=0.0, std=0.05)
+        dm.requires_grad_(False)
+        dm.eval()
+        return dm
+
+    def test_sidecar_lora_applies_attn_mlp_exported_by_scene_lora_strictly_inside_seam(self) -> None:
+        from collections import OrderedDict
+
+        dm = self._make_mock_attn_mlp_model(num_blocks=26, hidden_dim=16, ffn_dim=24, seed=55)
+        torch.manual_seed(56)
+        layers: OrderedDict[str, tuple[torch.Tensor, torch.Tensor]] = OrderedDict()
+        for b_idx in (20, 24):
+            layers[f"blocks.{b_idx}.attn.qkv_proj"] = (torch.randn(4, 16) * 0.25, torch.randn(16, 4) * 0.25)
+            layers[f"blocks.{b_idx}.attn.out_proj"] = (torch.randn(4, 16) * 0.25, torch.randn(16, 4) * 0.25)
+            layers[f"blocks.{b_idx}.mlp.fc1"] = (torch.randn(4, 16) * 0.25, torch.randn(24, 4) * 0.25)
+            layers[f"blocks.{b_idx}.mlp.fc2"] = (torch.randn(4, 24) * 0.25, torch.randn(16, 4) * 0.25)
+
+        try:
+            from h3_continuity import scene_lora
+
+            adapter = scene_lora.SceneLoRAAdapter(layers=layers, rank=4, alpha=4.0)
+            comfy_sd = adapter.to_comfy_state_dict()
+        except ImportError:
+            comfy_sd = {}
+            for key, (a_cpu, b_cpu) in layers.items():
+                comfy_sd[f"diffusion_model.{key}.lora_down.weight"] = a_cpu.clone()
+                comfy_sd[f"diffusion_model.{key}.lora_up.weight"] = b_cpu.clone()
+                comfy_sd[f"diffusion_model.{key}.alpha"] = torch.tensor(4.0, dtype=torch.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lora_path = Path(tmp) / "scene_attn_mlp.safetensors"
+            save_file(comfy_sd, str(lora_path))
+
+            hooked = lc.apply_seam_continuity_lora(
+                dm, strength=0.85, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            self.assertEqual(hooked._sidecar.matched_count, 8)
+            self.assertEqual(hooked._sidecar.skipped_count, 0)
+            self.assertEqual(set(hooked._sidecar.matched_keys), set(layers.keys()))
+
+            t_tok, frame_rows = 12, 4
+            va = 2
+            seq_len = va + t_tok * frame_rows
+            x = torch.randn(seq_len, 16)
+            t_step = torch.tensor([500.0])
+            ctx = torch.randn(1, 2, 16)
+            dmask = torch.ones(1, 1, t_tok, 2, 2)
+            dmask[:, :, :4] = 0.0  # c_tok = 4, seam window covers tokens [2..7]; tokens [0..1] and [8..11] have weight 0
+
+            with torch.no_grad():
+                clean_out = dm(x, t_step, ctx, transformer_options={}, t_tok=t_tok, frame_rows=frame_rows)
+
+                # Clip 1 (denoise_mask=None and all-1s) remains bit-identical
+                for clip1_mask in (None, torch.ones(1, 1, t_tok, 2, 2)):
+                    out_c1 = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=clip1_mask, t_tok=t_tok, frame_rows=frame_rows)
+                    self.assertTrue(torch.equal(out_c1, clean_out))
+
+                out_full = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+                # Chunked execution (both attn.qkv_proj and mlp.fc1) matches dense bit-closely
+                out_chunked = hooked(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows, chunk_size=13
+                )
+                self.assertTrue(torch.allclose(out_chunked, out_full, rtol=1e-4, atol=1e-5))
+
+                # Text rows [:va], early frozen tokens [0..1], and late post-window tokens [8..11] have zero delta
+                seam_start = va + 2 * frame_rows
+                seam_end = va + 8 * frame_rows
+                self.assertTrue(torch.equal(out_full[:seam_start], clean_out[:seam_start]))
+                self.assertTrue(torch.equal(out_full[seam_end:], clean_out[seam_end:]))
+                self.assertGreater(float((out_full[seam_start:seam_end] - clean_out[seam_start:seam_end]).abs().max().item()), 1e-4)
+
+                # Prove MLP layers alone actively modify output in seam window (and leave outside seam untouched)
+                mlp_only_sd = {k: v for k, v in comfy_sd.items() if ".mlp." in k}
+                mlp_path = Path(tmp) / "mlp_only.safetensors"
+                save_file(mlp_only_sd, str(mlp_path))
+                hooked_mlp = lc.apply_seam_continuity_lora(
+                    dm, strength=0.85, path=mlp_path, seam_scoped=True, seam_window_tokens=4
+                )
+                self.assertEqual(hooked_mlp._sidecar.matched_count, 4)
+                out_mlp = hooked_mlp(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+                self.assertTrue(torch.equal(out_mlp[:seam_start], clean_out[:seam_start]))
+                self.assertTrue(torch.equal(out_mlp[seam_end:], clean_out[seam_end:]))
+                self.assertGreater(float((out_mlp[seam_start:seam_end] - clean_out[seam_start:seam_end]).abs().max().item()), 1e-4)
+
+                # Prove Attn-only differs from Attn+MLP (so MLP layers truly contribute alongside Attn)
+                attn_only_sd = {k: v for k, v in comfy_sd.items() if ".attn." in k}
+                attn_path = Path(tmp) / "attn_only.safetensors"
+                save_file(attn_only_sd, str(attn_path))
+                hooked_attn = lc.apply_seam_continuity_lora(
+                    dm, strength=0.85, path=attn_path, seam_scoped=True, seam_window_tokens=4
+                )
+                out_attn = hooked_attn(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+                self.assertGreater(float((out_full[seam_start:seam_end] - out_attn[seam_start:seam_end]).abs().max().item()), 1e-4)
+
+    def test_sidecar_lora_peft_suffixes_prefixes_and_heterogeneous_rank_alpha(self) -> None:
+        dm = self._make_mock_attn_mlp_model(num_blocks=26, hidden_dim=16, ffn_dim=24, seed=71)
+        torch.manual_seed(72)
+        base_specs = [
+            ("blocks.20.attn.qkv_proj", 2, 6.0, 16, 16),   # scale = 3.0
+            ("blocks.20.attn.out_proj", 4, None, 16, 16),  # default alpha=4.0 -> scale = 1.0
+            ("blocks.20.mlp.fc1", 6, 3.0, 16, 24),         # scale = 0.5
+            ("blocks.24.mlp.fc2", 3, 9.0, 24, 16),         # scale = 3.0
+        ]
+        tensors_by_key = {
+            key: (torch.randn(r, in_d) * 0.2, torch.randn(out_d, r) * 0.2, alpha)
+            for key, r, alpha, in_d, out_d in base_specs
+        }
+
+        t_tok, frame_rows = 10, 4
+        seq_len = 2 + t_tok * frame_rows
+        x = torch.randn(seq_len, 16)
+        t_step = torch.tensor([500.0])
+        ctx = torch.randn(1, 2, 16)
+        dmask = torch.ones(1, 1, t_tok, 2, 2)
+        dmask[:, :, :3] = 0.0
+
+        variants = [
+            ("comfy", "diffusion_model.", ".lora_down.weight", ".lora_up.weight"),
+            ("peft_base_model", "base_model.model.", ".lora_A.weight", ".lora_B.weight"),
+            ("peft_transformer_bare", "transformer.", ".lora_A", ".lora_B"),
+            ("peft_unet_dot", "unet.", ".lora.down.weight", ".lora.up.weight"),
+            ("unprefixed_underscore", "", "_lora.down.weight", "_lora.up.weight"),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            outputs: dict[str, torch.Tensor] = {}
+            for name, prefix, d_sfx, u_sfx in variants:
+                sd: dict[str, torch.Tensor] = {}
+                for key, (d_w, u_w, alpha) in tensors_by_key.items():
+                    sd[f"{prefix}{key}{d_sfx}"] = d_w
+                    sd[f"{prefix}{key}{u_sfx}"] = u_w
+                    if alpha is not None:
+                        sd[f"{prefix}{key}.alpha"] = torch.tensor(float(alpha))
+                p = Path(tmp) / f"{name}.safetensors"
+                save_file(sd, str(p))
+                hooked = lc.apply_seam_continuity_lora(dm, strength=0.75, path=p, seam_scoped=True, seam_window_tokens=4)
+                self.assertEqual(hooked._sidecar.matched_count, 4)
+                self.assertEqual(hooked._sidecar.skipped_count, 0)
+                with torch.no_grad():
+                    outputs[name] = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+
+            ref_out = outputs["comfy"]
+            for name, out in outputs.items():
+                self.assertTrue(
+                    torch.allclose(out, ref_out, atol=1e-6),
+                    f"PEFT/prefix variant {name!r} diverged from ComfyUI reference: max diff={(out - ref_out).abs().max().item()}",
+                )
+
+            # Verify heterogeneous per-layer alpha/rank scaling numerically on a single isolated layer
+            d_w, u_w, _ = tensors_by_key["blocks.20.mlp.fc1"]
+            sd_scaled = {
+                "base_model.model.blocks.20.mlp.fc1.lora_A.weight": d_w,
+                "base_model.model.blocks.20.mlp.fc1.lora_B.weight": u_w,
+                "base_model.model.blocks.20.mlp.fc1.alpha": torch.tensor(12.0),  # rank=6 -> scale=2.0
+            }
+            p_scaled = Path(tmp) / "hetero_scale.safetensors"
+            save_file(sd_scaled, str(p_scaled))
+            hooked_unscoped = lc.apply_seam_continuity_lora(dm, strength=0.5, path=p_scaled, seam_scoped=False)
+            # Effective scale = 0.5 * (12.0 / 6) = 1.0
+            self.assertAlmostEqual(hooked_unscoped._sidecar._targets[0][4], 1.0, places=6)
+
+    def test_sidecar_lora_zero_match_raises_and_partial_match_warns_and_reports_info(self) -> None:
+        dm = self._make_mock_attn_mlp_model(num_blocks=26, hidden_dim=16, ffn_dim=24, seed=81)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Empty / non-LoRA safetensors -> ValueError naming file
+            empty_path = Path(tmp) / "empty_bad.safetensors"
+            save_file({"unrelated.tensor": torch.zeros(2, 2)}, str(empty_path))
+            with self.assertRaises(ValueError) as ctx_empty:
+                lc.apply_seam_continuity_lora(dm, strength=1.0, path=empty_path, seam_scoped=True)
+            self.assertIn("empty_bad.safetensors", str(ctx_empty.exception))
+            self.assertIn("zero", str(ctx_empty.exception).lower())
+
+            # 2. Valid LoRA pairs that match zero submodules on dm -> ValueError naming file
+            unmatched_path = Path(tmp) / "wrong_blocks.safetensors"
+            save_file(
+                {
+                    "diffusion_model.blocks.99.attn.qkv_proj.lora_down.weight": torch.randn(4, 16),
+                    "diffusion_model.blocks.99.attn.qkv_proj.lora_up.weight": torch.randn(16, 4),
+                },
+                str(unmatched_path),
+            )
+            with self.assertRaises(ValueError) as ctx_unmatched:
+                lc.apply_seam_continuity_lora(dm, strength=1.0, path=unmatched_path, seam_scoped=True)
+            self.assertIn("wrong_blocks.safetensors", str(ctx_unmatched.exception))
+            self.assertIn("zero target layers", str(ctx_unmatched.exception).lower())
+
+            # 3. Partial match -> logs a warning and exposes matched/skipped counts
+            partial_path = Path(tmp) / "partial_lora.safetensors"
+            save_file(
+                {
+                    "base_model.model.blocks.20.mlp.fc1.lora_A.weight": torch.randn(4, 16) * 0.1,
+                    "base_model.model.blocks.20.mlp.fc1.lora_B.weight": torch.randn(24, 4) * 0.1,
+                    "base_model.model.blocks.99.mlp.fc1.lora_A.weight": torch.randn(4, 16) * 0.1,
+                    "base_model.model.blocks.99.mlp.fc1.lora_B.weight": torch.randn(24, 4) * 0.1,
+                    "orphan.unpaired.lora_A.weight": torch.randn(4, 16) * 0.1,
+                },
+                str(partial_path),
+            )
+            with self.assertLogs(lc._LOGGER, level="WARNING") as log_cm:
+                hooked_partial = lc.apply_seam_continuity_lora(dm, strength=0.8, path=partial_path, seam_scoped=True)
+            self.assertEqual(hooked_partial._sidecar.matched_count, 1)
+            self.assertEqual(hooked_partial._sidecar.skipped_count, 2)
+            self.assertEqual(lc._get_seam_lora_stats(hooked_partial), {"matched": 1, "skipped": 2})
+            self.assertTrue(any("partial_lora.safetensors" in msg and "skipped 2" in msg for msg in log_cm.output))
+
+            # 4. If H3C_LearnedContinuity node is registered, verify info includes matched/skipped counts
+            if hasattr(lc, "H3C_LearnedContinuity"):
+                w_dir = Path(tmp) / "weights"
+                w_dir.mkdir(parents=True)
+                custom_partial = w_dir / "custom_partial.safetensors"
+                custom_partial.write_bytes(partial_path.read_bytes())
+                custom_bad = w_dir / "custom_bad.safetensors"
+                custom_bad.write_bytes(unmatched_path.read_bytes())
+                with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                    with self.assertLogs(lc._LOGGER, level="WARNING"):
+                        out_partial = lc.H3C_LearnedContinuity.execute(
+                            dm,
+                            vae=None,
+                            enable_vae_calibrator=False,
+                            enable_seam_lora=True,
+                            lora_weights="custom_partial.safetensors",
+                            seam_lora_strength=0.65,
+                            seam_scoped=True,
+                        )
+                    info_str = out_partial.result[2]
+                    self.assertIn("matched=1", info_str)
+                    self.assertIn("skipped=2", info_str)
+
+                    with self.assertRaises(ValueError) as ctx_node:
+                        lc.H3C_LearnedContinuity.execute(
+                            dm,
+                            vae=None,
+                            enable_vae_calibrator=False,
+                            enable_seam_lora=True,
+                            lora_weights="custom_bad.safetensors",
+                            seam_lora_strength=0.65,
+                            seam_scoped=True,
+                        )
+                    self.assertIn("custom_bad.safetensors", str(ctx_node.exception))
+
+    def test_sidecar_lora_validates_linear_dims_and_rejects_incompatible_targets(self) -> None:
+        dm = self._make_mock_attn_mlp_model(num_blocks=26, hidden_dim=16, ffn_dim=24, seed=91)
+        dm.blocks[20].norm = nn.LayerNorm(16)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Wrong input width -> bind-time ValueError naming file, layer_key, factor shapes, and target dims
+            bad_in_path = Path(tmp) / "wrong_width_in.safetensors"
+            save_file(
+                {
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.randn(4, 32),
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_up.weight": torch.randn(16, 4),
+                },
+                str(bad_in_path),
+            )
+            with self.assertRaises(ValueError) as ctx_in:
+                lc.apply_seam_continuity_lora(dm, strength=0.8, path=bad_in_path, seam_scoped=True)
+            err_in = str(ctx_in.exception)
+            self.assertIn("wrong_width_in.safetensors", err_in)
+            self.assertIn("blocks.20.attn.qkv_proj", err_in)
+            self.assertIn("(4, 32)", err_in)
+            self.assertIn("(16, 4)", err_in)
+            self.assertIn("(16, 16)", err_in)
+
+            # 2. Wrong output width -> bind-time ValueError
+            bad_out_path = Path(tmp) / "wrong_width_out.safetensors"
+            save_file(
+                {
+                    "diffusion_model.blocks.20.mlp.fc1.lora_down.weight": torch.randn(4, 16),
+                    "diffusion_model.blocks.20.mlp.fc1.lora_up.weight": torch.randn(64, 4),
+                },
+                str(bad_out_path),
+            )
+            with self.assertRaises(ValueError) as ctx_out:
+                lc.apply_seam_continuity_lora(dm, strength=0.8, path=bad_out_path, seam_scoped=True)
+            err_out = str(ctx_out.exception)
+            self.assertIn("wrong_width_out.safetensors", err_out)
+            self.assertIn("blocks.20.mlp.fc1", err_out)
+            self.assertIn("(16, 24)", err_out)
+
+            # 3. Non-linear target only -> treated as unmatched/incompatible -> zero-match ValueError
+            norm_only_path = Path(tmp) / "norm_only.safetensors"
+            save_file(
+                {
+                    "diffusion_model.blocks.20.norm.lora_down.weight": torch.randn(4, 16),
+                    "diffusion_model.blocks.20.norm.lora_up.weight": torch.randn(16, 4),
+                },
+                str(norm_only_path),
+            )
+            with self.assertRaises(ValueError) as ctx_norm:
+                lc.apply_seam_continuity_lora(dm, strength=0.8, path=norm_only_path, seam_scoped=True)
+            self.assertIn("norm_only.safetensors", str(ctx_norm.exception))
+            self.assertIn("zero target layers", str(ctx_norm.exception).lower())
+
+            # 4. Non-linear target alongside valid linear target -> skipped with warning
+            mixed_path = Path(tmp) / "mixed_norm_linear.safetensors"
+            save_file(
+                {
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.randn(4, 16) * 0.1,
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_up.weight": torch.randn(16, 4) * 0.1,
+                    "diffusion_model.blocks.20.norm.lora_down.weight": torch.randn(4, 16) * 0.1,
+                    "diffusion_model.blocks.20.norm.lora_up.weight": torch.randn(16, 4) * 0.1,
+                },
+                str(mixed_path),
+            )
+            with self.assertLogs(lc._LOGGER, level="WARNING"):
+                hooked_mixed = lc.apply_seam_continuity_lora(dm, strength=0.8, path=mixed_path, seam_scoped=True)
+            self.assertEqual(hooked_mixed._sidecar.matched_count, 1)
+            self.assertEqual(hooked_mixed._sidecar.skipped_count, 1)
+            self.assertIn("blocks.20.norm", hooked_mixed._sidecar.skipped_keys)
+
+            # 5. Quantized linear layer (in_features/out_features with 1D packed weight) binds cleanly
+            class _QuantLinearStub(nn.Module):
+                def __init__(self, in_features: int, out_features: int) -> None:
+                    super().__init__()
+                    self.in_features = in_features
+                    self.out_features = out_features
+                    self.weight = nn.Parameter(torch.zeros(in_features * out_features // 2, dtype=torch.uint8), requires_grad=False)
+
+                def forward(self, x: torch.Tensor) -> torch.Tensor:
+                    return torch.zeros(x.shape[0], self.out_features, dtype=x.dtype, device=x.device)
+
+            class _QuantDM(nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.proj = _QuantLinearStub(16, 24)
+
+                def forward(self, x: torch.Tensor, *_args, **_kwargs) -> torch.Tensor:
+                    return self.proj(x)
+
+            qdm = _QuantDM()
+            q_path = Path(tmp) / "quant_proj.safetensors"
+            d_w = torch.randn(4, 16) * 0.2
+            u_w = torch.randn(24, 4) * 0.2
+            save_file({"proj.lora_down.weight": d_w, "proj.lora_up.weight": u_w}, str(q_path))
+            hooked_q = lc.apply_seam_continuity_lora(qdm, strength=1.0, path=q_path, seam_scoped=False)
+            self.assertEqual(hooked_q._sidecar.matched_count, 1)
+            x_q = torch.randn(5, 16)
+            with torch.no_grad():
+                out_q = hooked_q(x_q, torch.tensor([500.0]), None)
+            expected_q = (x_q @ d_w.T) @ u_w.T
+            self.assertTrue(torch.allclose(out_q, expected_q, atol=1e-5))
+
+    def test_sidecar_lora_model_patcher_stats_and_wrapper_lifecycle(self) -> None:
+        import copy
+        import types
+
+        dm = self._make_mock_attn_mlp_model(num_blocks=26, hidden_dim=16, ffn_dim=24, seed=97)
+
+        class _FakeWrappersMP:
+            DIFFUSION_MODEL = "diffusion_model"
+            OUTER_SAMPLE = "outer_sample"
+
+        def _fake_add_wrapper_with_key(wrapper_type, key, fn, target, is_model_options=False):
+            target.setdefault("transformer_options", {}).setdefault("wrappers", {}).setdefault(wrapper_type, {})[key] = fn
+
+        fake_pe = types.ModuleType("comfy.patcher_extension")
+        fake_pe.WrappersMP = _FakeWrappersMP
+        fake_pe.add_wrapper_with_key = _fake_add_wrapper_with_key
+
+        fake_sd = types.ModuleType("comfy.sd")
+
+        def _fake_load_lora_for_models(model, clip, lora_sd, strength_model, strength_clip):
+            cloned = model.clone()
+            cloned.native_lora_applied = (len(lora_sd), float(strength_model))
+            return cloned, clip
+
+        fake_sd.load_lora_for_models = _fake_load_lora_for_models
+
+        fake_comfy = types.ModuleType("comfy")
+        fake_comfy.patcher_extension = fake_pe
+        fake_comfy.sd = fake_sd
+
+        class _FakeModelPatcher:
+            def __init__(self, diffusion_model: nn.Module, model_options: dict | None = None) -> None:
+                self.model = types.SimpleNamespace(diffusion_model=diffusion_model)
+                self.model_options = copy.deepcopy(model_options) if model_options is not None else {}
+
+            def clone(self) -> "_FakeModelPatcher":
+                return _FakeModelPatcher(self.model.diffusion_model, copy.deepcopy(self.model_options))
+
+            def add_patches(self, *_args, **_kwargs) -> list:
+                return []
+
+        patcher = _FakeModelPatcher(dm)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            full_path = Path(tmp) / "mp_full.safetensors"
+            save_file(
+                {
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.randn(4, 16) * 0.2,
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_up.weight": torch.randn(16, 4) * 0.2,
+                    "diffusion_model.blocks.20.mlp.fc1.lora_down.weight": torch.randn(4, 16) * 0.2,
+                    "diffusion_model.blocks.20.mlp.fc1.lora_up.weight": torch.randn(24, 4) * 0.2,
+                },
+                str(full_path),
+            )
+            partial_path = Path(tmp) / "mp_partial.safetensors"
+            save_file(
+                {
+                    "diffusion_model.blocks.20.mlp.fc1.lora_down.weight": torch.randn(4, 16) * 0.2,
+                    "diffusion_model.blocks.20.mlp.fc1.lora_up.weight": torch.randn(24, 4) * 0.2,
+                    "diffusion_model.blocks.99.mlp.fc1.lora_down.weight": torch.randn(4, 16) * 0.2,
+                    "diffusion_model.blocks.99.mlp.fc1.lora_up.weight": torch.randn(24, 4) * 0.2,
+                    "orphan.key.lora_A.weight": torch.randn(4, 16) * 0.2,
+                },
+                str(partial_path),
+            )
+            zero_path = Path(tmp) / "mp_zero.safetensors"
+            save_file(
+                {
+                    "diffusion_model.blocks.99.attn.qkv_proj.lora_down.weight": torch.randn(4, 16) * 0.2,
+                    "diffusion_model.blocks.99.attn.qkv_proj.lora_up.weight": torch.randn(16, 4) * 0.2,
+                },
+                str(zero_path),
+            )
+            bad_dim_path = Path(tmp) / "mp_bad_dim.safetensors"
+            save_file(
+                {
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.randn(4, 32) * 0.2,
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_up.weight": torch.randn(16, 4) * 0.2,
+                },
+                str(bad_dim_path),
+            )
+
+            with mock.patch.dict(
+                sys.modules,
+                {"comfy": fake_comfy, "comfy.patcher_extension": fake_pe, "comfy.sd": fake_sd},
+            ):
+                # 1. Full match populates cloned.model_options["h3c_seam_lora_stats"] and registers wrappers
+                cloned_full = lc.apply_seam_continuity_lora(
+                    patcher, strength=0.8, path=full_path, seam_scoped=True, seam_window_tokens=4
+                )
+                self.assertEqual(cloned_full.model_options.get("h3c_seam_lora_stats"), {"matched": 2, "skipped": 0})
+                self.assertEqual(lc._get_seam_lora_stats(cloned_full), {"matched": 2, "skipped": 0})
+                self.assertNotIn("h3c_seam_lora_stats", patcher.model_options)
+
+                wrappers = cloned_full.model_options["transformer_options"]["wrappers"]
+                dm_wrap = wrappers[_FakeWrappersMP.DIFFUSION_MODEL]["h3c_seam_continuity_lora_v1"]
+                outer_wrap = wrappers[_FakeWrappersMP.OUTER_SAMPLE]["h3c_seam_continuity_lora_v1"]
+
+                t_tok, frame_rows = 10, 4
+                seq_len = 2 + t_tok * frame_rows
+                x = torch.randn(seq_len, 16)
+                t_step = torch.tensor([500.0])
+                ctx = torch.randn(1, 2, 16)
+                dmask = torch.ones(1, 1, t_tok, 2, 2)
+                dmask[:, :, :3] = 0.0
+
+                def _executor(xi, ti, ci, topts, **_kw):
+                    return dm(xi, ti, ci, transformer_options=topts, t_tok=t_tok, frame_rows=frame_rows)
+
+                with torch.no_grad():
+                    clean_out = _executor(x, t_step, ctx, {})
+                    out_c1 = dm_wrap(_executor, x, t_step, ctx, {}, denoise_mask=None)
+                    self.assertTrue(torch.equal(out_c1, clean_out))
+                    out_c2 = outer_wrap(lambda: dm_wrap(_executor, x, t_step, ctx, {}, denoise_mask=dmask))
+                    self.assertGreater(float((out_c2 - clean_out).abs().max().item()), 1e-4)
+
+                # 2. Partial match logs warning and records matched/skipped in model_options
+                with self.assertLogs(lc._LOGGER, level="WARNING") as log_cm:
+                    cloned_partial = lc.apply_seam_continuity_lora(
+                        patcher, strength=0.8, path=partial_path, seam_scoped=True
+                    )
+                self.assertEqual(cloned_partial.model_options.get("h3c_seam_lora_stats"), {"matched": 1, "skipped": 2})
+                self.assertEqual(lc._get_seam_lora_stats(cloned_partial), {"matched": 1, "skipped": 2})
+                self.assertTrue(any("mp_partial.safetensors" in msg for msg in log_cm.output))
+
+                # 3. Zero match raises ValueError
+                with self.assertRaises(ValueError) as ctx_zero:
+                    lc.apply_seam_continuity_lora(patcher, strength=0.8, path=zero_path, seam_scoped=True)
+                self.assertIn("mp_zero.safetensors", str(ctx_zero.exception))
+
+                # 4. Dimension mismatch raises ValueError at bind time
+                with self.assertRaises(ValueError) as ctx_dim:
+                    lc.apply_seam_continuity_lora(patcher, strength=0.8, path=bad_dim_path, seam_scoped=True)
+                self.assertIn("mp_bad_dim.safetensors", str(ctx_dim.exception))
+                self.assertIn("blocks.20.attn.qkv_proj", str(ctx_dim.exception))
+
+                # 5. Stale h3c_seam_lora_stats is popped on strength==0 and seam_scoped=False paths
+                cloned_zero_str = lc.apply_seam_continuity_lora(
+                    cloned_full, strength=0.0, path=full_path, seam_scoped=True
+                )
+                self.assertNotIn("h3c_seam_lora_stats", cloned_zero_str.model_options)
+                self.assertIsNone(lc._get_seam_lora_stats(cloned_zero_str))
+
+                cloned_native = lc.apply_seam_continuity_lora(
+                    cloned_full, strength=0.5, path=full_path, seam_scoped=False
+                )
+                self.assertNotIn("h3c_seam_lora_stats", cloned_native.model_options)
+                self.assertIsNone(lc._get_seam_lora_stats(cloned_native))
+
+    def test_lora_keys_edge_cases(self) -> None:
+        from h3_continuity import lora_keys
+
+        # 1. Stacked prefixes and trailing .weight
+        self.assertEqual(
+            lora_keys.normalize_lora_layer_key("  base_model.model.diffusion_model.blocks.0.attn.qkv_proj.weight  "),
+            "blocks.0.attn.qkv_proj",
+        )
+        self.assertEqual(
+            lora_keys.normalize_lora_layer_key("transformer.unet.blocks.1.mlp.fc1"),
+            "blocks.1.mlp.fc1",
+        )
+
+        # 2. get_submodule edge cases
+        class _MiniRoot(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.blocks = nn.ModuleList([nn.Linear(4, 4)])
+                self.not_a_module = "hello"
+                self.tensor_attr = torch.zeros(2, 2)
+
+        root = _MiniRoot()
+        self.assertIs(lora_keys.get_submodule(root, "blocks.0"), root.blocks[0])
+        self.assertIsNone(lora_keys.get_submodule(root, ""))
+        self.assertIsNone(lora_keys.get_submodule(root, "not_a_module"))
+        self.assertIsNone(lora_keys.get_submodule(root, "tensor_attr"))
+        self.assertIsNone(lora_keys.get_submodule(root, "blocks.5"))
+        self.assertIsNone(lora_keys.get_submodule(root, "blocks.²"))
+
+        # 3. linear_dims edge cases
+        self.assertEqual(lora_keys.linear_dims(nn.Linear(16, 24)), (16, 24))
+        self.assertIsNone(lora_keys.linear_dims(nn.LayerNorm(16)))
+        self.assertIsNone(lora_keys.linear_dims(nn.Identity()))
+        self.assertIsNone(lora_keys.linear_dims(nn.Conv2d(3, 8, 3)))
+
+        class _Weight2DOnly(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.weight = nn.Parameter(torch.zeros(24, 16))
+
+        class _BoolDims(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.in_features = True
+                self.out_features = True
+
+        self.assertEqual(lora_keys.linear_dims(_Weight2DOnly()), (16, 24))
+        self.assertIsNone(lora_keys.linear_dims(_BoolDims()))
+
+        # 4. Non-scalar and orphan .alpha go into skipped_keys
+        parsed = lora_keys.parse_lora_state_dict(
+            {
+                "base_model.model.diffusion_model.blocks.0.attn.qkv_proj.lora_A.weight": torch.randn(4, 16),
+                "base_model.model.diffusion_model.blocks.0.attn.qkv_proj.lora_B.weight": torch.randn(16, 4),
+                "base_model.model.diffusion_model.blocks.0.attn.qkv_proj.alpha": torch.tensor([4.0, 4.0]),
+                "orphan.layer.alpha": torch.tensor(8.0),
+                "non_tensor_ignored": "metadata",
+            }
+        )
+        self.assertEqual(list(parsed.layers.keys()), ["blocks.0.attn.qkv_proj"])
+        self.assertFalse(parsed.layers["blocks.0.attn.qkv_proj"].has_explicit_alpha)
+        self.assertAlmostEqual(parsed.layers["blocks.0.attn.qkv_proj"].alpha, 4.0)
+        self.assertIn("base_model.model.diffusion_model.blocks.0.attn.qkv_proj.alpha", parsed.skipped_keys)
+        self.assertIn("orphan.layer.alpha", parsed.skipped_keys)
+
+        # 5. Non-finite alpha raises ValueError
+        for bad_alpha in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                lora_keys.parse_lora_state_dict(
+                    {
+                        "blocks.0.attn.qkv_proj.lora_down.weight": torch.randn(4, 16),
+                        "blocks.0.attn.qkv_proj.lora_up.weight": torch.randn(16, 4),
+                        "blocks.0.attn.qkv_proj.alpha": torch.tensor(bad_alpha),
+                    }
+                )
+            with self.assertRaises(ValueError):
+                lora_keys.parse_lora_state_dict(
+                    {
+                        "blocks.0.attn.qkv_proj.lora_down.weight": torch.randn(4, 16),
+                        "blocks.0.attn.qkv_proj.lora_up.weight": torch.randn(16, 4),
+                    },
+                    default_alpha=bad_alpha,
+                )
+
+        # 6. Invalid factor shapes raise ValueError
+        bad_shapes = [
+            (torch.randn(4), torch.randn(16, 4)),           # 1D down
+            (torch.randn(4, 16, 1), torch.randn(16, 4)),    # 3D down
+            (torch.randn(0, 16), torch.randn(16, 0)),       # zero rank
+            (torch.randn(4, 0), torch.randn(16, 4)),        # zero in_features
+            (torch.randn(4, 16), torch.randn(0, 4)),        # zero out_features
+            (torch.randn(4, 16), torch.randn(16, 8)),       # mismatched down/up rank
+        ]
+        for bad_d, bad_u in bad_shapes:
+            with self.assertRaises(ValueError):
+                lora_keys.parse_lora_state_dict(
+                    {
+                        "blocks.0.attn.qkv_proj.lora_down.weight": bad_d,
+                        "blocks.0.attn.qkv_proj.lora_up.weight": bad_u,
+                    }
+                )
+
+    def test_clear_device_caches_flushes_replicas_and_runners_while_preserving_cpu_singletons(self) -> None:
+        lc.clear_weight_caches()
+        self.addCleanup(lc.clear_weight_caches)
+
+        projector, calibrator = lc.load_vae_roundtrip_calibrator()
+        adapter = lc.load_seam_transition_adapter()
+        lora_sd = lc.load_seam_continuity_lora_tensors()
+
+        torch.manual_seed(404)
+        z_cpu = torch.randn(1, 24, 12, 8, 8, dtype=torch.float32)
+        z_meta = torch.empty(1, 24, 12, 8, 8, device="meta")
+
+        ref_rgb = projector.project_rgb(z_cpu)
+        ref_cal = calibrator(z_cpu, preserve_prefix_tokens=3)
+        ref_seam = adapter(z_cpu, ctx_tok=5)
+
+        # Populate _DEVICE_REPLICAS on non-CPU ("meta") device
+        self.assertEqual(projector.project_rgb(z_meta).device.type, "meta")
+        self.assertEqual(calibrator(z_meta, preserve_prefix_tokens=3).device.type, "meta")
+        self.assertEqual(adapter(z_meta, ctx_tok=5).device.type, "meta")
+        self.assertIn(projector, lc._DEVICE_REPLICAS)
+        self.assertIn(calibrator, lc._DEVICE_REPLICAS)
+        self.assertIn(adapter, lc._DEVICE_REPLICAS)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dm, lora_path = self._make_mock_16proj_model_and_lora(Path(tmp), seed=405)
+            t_tok, frame_rows = 8, 4
+            seq_len = 2 + t_tok * frame_rows
+            x = torch.randn(seq_len, 32, dtype=torch.float32)
+            t_step = torch.tensor([300.0])
+            ctx = torch.randn(1, 2, 32)
+            dmask = torch.ones(1, 1, t_tok, 2, 2, dtype=torch.float32)
+            dmask[:, :, :2] = 0.0
+
+            hooked = lc.apply_seam_continuity_lora(
+                dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            runner = hooked._sidecar
+            with torch.no_grad():
+                ref_lora_out = hooked(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows
+                )
+            self.assertIn("cpu", runner._dev_cache)
+            self.assertIn(runner, lc._SIDECAR_RUNNERS)
+
+            # clear_device_caches() clears GPU/device caches but leaves CPU singletons intact
+            lc.clear_device_caches()
+            self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
+            self.assertEqual(runner._dev_cache, {})
+            self.assertIsNotNone(lc._CACHED_CALIBRATOR_PAIR)
+            assert lc._CACHED_CALIBRATOR_PAIR is not None
+            self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], projector)
+            self.assertIs(lc._CACHED_CALIBRATOR_PAIR[1], calibrator)
+            self.assertIs(lc._CACHED_SEAM_ADAPTER, adapter)
+            self.assertIs(lc._CACHED_SEAM_LORA, lora_sd)
+
+            # Reloading cached singletons returns the same objects without disk reads
+            with mock.patch.object(lc, "load_file", side_effect=AssertionError("unexpected disk read")):
+                p2, c2 = lc.load_vae_roundtrip_calibrator()
+                a2 = lc.load_seam_transition_adapter()
+                l2 = lc.load_seam_continuity_lora_tensors()
+            self.assertIs(p2, projector)
+            self.assertIs(c2, calibrator)
+            self.assertIs(a2, adapter)
+            self.assertIs(l2, lora_sd)
+
+            # Subsequent calls lazily re-materialize device replicas with identical numerical output
+            self.assertEqual(projector.project_rgb(z_meta).device.type, "meta")
+            self.assertIn(projector, lc._DEVICE_REPLICAS)
+            self.assertTrue(torch.equal(projector.project_rgb(z_cpu), ref_rgb))
+            self.assertTrue(torch.equal(calibrator(z_cpu, preserve_prefix_tokens=3), ref_cal))
+            self.assertTrue(torch.equal(adapter(z_cpu, ctx_tok=5), ref_seam))
+            with torch.no_grad():
+                re_lora_out = hooked(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows
+                )
+            self.assertTrue(torch.equal(re_lora_out, ref_lora_out))
+            self.assertIn("cpu", runner._dev_cache)
+
+            # clear_weight_caches() clears both CPU singletons and device caches
+            lc.clear_weight_caches()
+            self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
+            self.assertEqual(runner._dev_cache, {})
+            self.assertIsNone(lc._CACHED_CALIBRATOR_PAIR)
+            self.assertIsNone(lc._CACHED_SEAM_ADAPTER)
+            self.assertIsNone(lc._CACHED_SEAM_LORA)
+
+            # Weak-ref tracking does not retain deleted runners
+            runner_ref = weakref.ref(runner)
+            del runner
+            del hooked
+            gc.collect()
+            self.assertIsNone(runner_ref())
+            lc.clear_device_caches()
+
+    def test_apply_seam_continuity_lora_outer_sample_clears_cache_on_completion_and_error(self) -> None:
+        import copy
+        import types
+
+        # Provide a lightweight comfy.patcher_extension stub when ComfyUI isn't installed in the test env
+        fake_comfy = sys.modules.get("comfy")
+        fake_pe = sys.modules.get("comfy.patcher_extension")
+        patches: dict[str, Any] = {}
+        if fake_pe is None:
+            if fake_comfy is None:
+                fake_comfy = types.ModuleType("comfy")
+                fake_comfy.__path__ = []  # type: ignore[attr-defined]
+                patches["comfy"] = fake_comfy
+            fake_pe = types.ModuleType("comfy.patcher_extension")
+
+            class _WrappersMP:
+                DIFFUSION_MODEL = "diffusion_model"
+                OUTER_SAMPLE = "outer_sample"
+
+            def _add_wrapper_with_key(w_type: str, key: str, wrapper: Any, options: dict[str, Any], is_model_options: bool = False) -> None:
+                target = options.setdefault("transformer_options", {}) if is_model_options else options
+                wrappers = target.setdefault("wrappers", {}).setdefault(w_type, {})
+                wrappers.setdefault(key, []).append(wrapper)
+
+            fake_pe.WrappersMP = _WrappersMP  # type: ignore[attr-defined]
+            fake_pe.add_wrapper_with_key = _add_wrapper_with_key  # type: ignore[attr-defined]
+            patches["comfy.patcher_extension"] = fake_pe
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, patches):
+            import comfy.patcher_extension as pe
+
+            dm, lora_path = self._make_mock_16proj_model_and_lora(Path(tmp), seed=406)
+            t_tok, frame_rows = 8, 4
+            seq_len = 2 + t_tok * frame_rows
+            torch.manual_seed(407)
+            x = torch.randn(seq_len, 32, dtype=torch.float32)
+            t_step = torch.tensor([250.0])
+            ctx = torch.randn(1, 2, 32)
+            dmask = torch.ones(1, 1, t_tok, 2, 2, dtype=torch.float32)
+            dmask[:, :, :2] = 0.0
+
+            class _StubModelPatcher:
+                def __init__(self, diffusion_model: nn.Module, model_options: dict[str, Any] | None = None):
+                    self.model = SimpleNamespace(diffusion_model=diffusion_model)
+                    self.model_options: dict[str, Any] = copy.deepcopy(model_options) if model_options is not None else {}
+
+                def clone(self) -> "_StubModelPatcher":
+                    return _StubModelPatcher(self.model.diffusion_model, self.model_options)
+
+            patcher = _StubModelPatcher(dm)
+            patched = lc.apply_seam_continuity_lora(
+                patcher, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            wrappers = patched.model_options["transformer_options"]["wrappers"]
+            dm_wrapper = wrappers[pe.WrappersMP.DIFFUSION_MODEL]["h3c_seam_continuity_lora_v1"][0]
+            outer_wrapper = wrappers[pe.WrappersMP.OUTER_SAMPLE]["h3c_seam_continuity_lora_v1"][0]
+
+            # Retrieve the runner created for this patched model via closure / registry
+            runner = next(
+                r for r in list(lc._SIDECAR_RUNNERS)
+                if any(t[0] is dm.blocks[lc.SEAM_LORA_BLOCKS[0]].attn.qkv_proj for t in r._targets)
+            )
+            tracked_ids = {id(t[2]) for t in runner._targets} | {id(t[3]) for t in runner._targets}
+            orig_to = torch.Tensor.to
+            transfer_count = 0
+
+            def _counting_to(tensor_self: torch.Tensor, *args: Any, **kwargs: Any):
+                nonlocal transfer_count
+                if id(tensor_self) in tracked_ids:
+                    transfer_count += 1
+                return orig_to(tensor_self, *args, **kwargs)
+
+            def _dm_executor(x_in, t_in, c_in, t_opts, minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kw):
+                return dm(x_in, t_in, c_in, transformer_options=t_opts, t_tok=t_tok, frame_rows=frame_rows)
+
+            # 1. Normal OUTER_SAMPLE completion: weights stay cached across steps, then clear on exit
+            step_outputs: list[torch.Tensor] = []
+            with torch.no_grad(), mock.patch.object(torch.Tensor, "to", _counting_to):
+                def _run_three_steps(*_args: Any, **_kwargs: Any) -> torch.Tensor:
+                    for step_idx in range(3):
+                        out = dm_wrapper(_dm_executor, x, t_step, ctx, {}, denoise_mask=dmask)
+                        step_outputs.append(out)
+                        # Cache stays populated during active sampling steps
+                        self.assertIn("cpu", runner._dev_cache)
+                        if step_idx == 0:
+                            self.assertEqual(transfer_count, 32)
+                        else:
+                            # Zero extra transfers on subsequent steps within the same outer sample
+                            self.assertEqual(transfer_count, 32)
+                    return step_outputs[-1]
+
+                res = outer_wrapper(_run_three_steps, "arg1", kw="val")
+                self.assertTrue(torch.equal(res, step_outputs[0]))
+                self.assertEqual(runner._dev_cache, {})
+
+                # 2. Aborted/raising OUTER_SAMPLE run: cache clears before exception propagates
+                def _run_then_fail(*_args: Any, **_kwargs: Any) -> Any:
+                    _ = dm_wrapper(_dm_executor, x, t_step, ctx, {}, denoise_mask=dmask)
+                    self.assertIn("cpu", runner._dev_cache)
+                    raise RuntimeError("user cancelled sampling")
+
+                with self.assertRaisesRegex(RuntimeError, "user cancelled sampling"):
+                    outer_wrapper(_run_then_fail)
+                self.assertEqual(runner._dev_cache, {})
+
+                # 3. Subsequent OUTER_SAMPLE run lazily re-materializes and matches numerically
+                def _run_again(*_args: Any, **_kwargs: Any) -> torch.Tensor:
+                    out = dm_wrapper(_dm_executor, x, t_step, ctx, {}, denoise_mask=dmask)
+                    self.assertIn("cpu", runner._dev_cache)
+                    return out
+
+                res_again = outer_wrapper(_run_again)
+                self.assertTrue(torch.equal(res_again, step_outputs[0]))
+                self.assertEqual(runner._dev_cache, {})
+
+    def test_comfy_unload_hook_and_studio_vram_handoff_clear_device_caches(self) -> None:
+        import asyncio
+        import types
+
+        lc.clear_weight_caches()
+        self.addCleanup(lc.clear_weight_caches)
+
+        projector, _ = lc.load_vae_roundtrip_calibrator()
+        z_meta = torch.empty(1, 24, 10, 4, 4, device="meta")
+
+        # 1. install_comfy_unload_hook wraps unload_all_models idempotently and clears on normal + raising calls
+        unload_calls = 0
+
+        def _fake_unload() -> str:
+            nonlocal unload_calls
+            unload_calls += 1
+            return "unloaded"
+
+        fake_mm = types.SimpleNamespace(unload_all_models=_fake_unload)
+        self.assertTrue(lc.install_comfy_unload_hook(fake_mm))
+        wrapped_once = fake_mm.unload_all_models
+        self.assertTrue(lc.install_comfy_unload_hook(fake_mm))
+        self.assertIs(fake_mm.unload_all_models, wrapped_once)
+
+        _ = projector.project_rgb(z_meta)
+        self.assertIn(projector, lc._DEVICE_REPLICAS)
+        self.assertEqual(fake_mm.unload_all_models(), "unloaded")
+        self.assertEqual(unload_calls, 1)
+        self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
+        self.assertIsNotNone(lc._CACHED_CALIBRATOR_PAIR)
+
+        def _failing_unload() -> None:
+            raise RuntimeError("unload boom")
+
+        fake_mm_fail = types.SimpleNamespace(unload_all_models=_failing_unload)
+        self.assertTrue(lc.install_comfy_unload_hook(fake_mm_fail))
+        _ = projector.project_rgb(z_meta)
+        self.assertIn(projector, lc._DEVICE_REPLICAS)
+        with self.assertRaisesRegex(RuntimeError, "unload boom"):
+            fake_mm_fail.unload_all_models()
+        self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
+
+        # 2. Studio VRAM handoff (story_vram.hold & image_descriptions cleanup) clears learned_continuity device caches
+        stub_mods: dict[str, Any] = {}
+        if "folder_paths" not in sys.modules:
+            fake_fp = types.ModuleType("folder_paths")
+            fake_fp.get_user_directory = lambda: tempfile.gettempdir()  # type: ignore[attr-defined]
+            fake_fp.get_output_directory = lambda: tempfile.gettempdir()  # type: ignore[attr-defined]
+            fake_fp.get_input_directory = lambda: tempfile.gettempdir()  # type: ignore[attr-defined]
+            fake_fp.get_temp_directory = lambda: tempfile.gettempdir()  # type: ignore[attr-defined]
+            stub_mods["folder_paths"] = fake_fp
+
+        with mock.patch.dict(sys.modules, stub_mods):
+            from h3_continuity import story_vram
+
+            events: list[str] = []
+            turn = story_vram.Turn()
+            turn.over.set()
+            story_vram.TURNS["test-vram-cleanup"] = turn
+            self.addCleanup(lambda: story_vram.TURNS.pop("test-vram-cleanup", None))
+
+            _ = projector.project_rgb(z_meta)
+            self.assertIn(projector, lc._DEVICE_REPLICAS)
+
+            handoff_mm = types.ModuleType("comfy.model_management")
+            handoff_mm.unload_all_models = lambda: events.append("unload_all_models")  # type: ignore[attr-defined]
+            handoff_mm.soft_empty_cache = lambda: events.append(  # type: ignore[attr-defined]
+                f"soft_empty_cache:replicas={len(lc._DEVICE_REPLICAS)}"
+            )
+            handoff_mm.throw_exception_if_processing_interrupted = lambda: None  # type: ignore[attr-defined]
+            handoff_comfy = types.ModuleType("comfy")
+            handoff_comfy.model_management = handoff_mm  # type: ignore[attr-defined]
+
+            with mock.patch.dict(sys.modules, {"comfy": handoff_comfy, "comfy.model_management": handoff_mm}):
+                asyncio.run(story_vram.hold("test-vram-cleanup"))
+
+            self.assertEqual(events, ["unload_all_models", "soft_empty_cache:replicas=0"])
+            self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
+            self.assertIsNotNone(lc._CACHED_CALIBRATOR_PAIR)
+
+            # 3. Local continuity vision cleanup (image_descriptions._run_local_textgen_vl) when ComfyUI deps exist
+            try:
+                from h3_continuity import image_descriptions
+            except ImportError:
+                image_descriptions = None
+
+            if image_descriptions is not None:
+                events.clear()
+                _ = projector.project_rgb(z_meta)
+                self.assertIn(projector, lc._DEVICE_REPLICAS)
+
+                vision_turn = story_vram.Turn()
+                vision_turn.owns_gpu.set()
+
+                fake_nodes = types.ModuleType("nodes")
+                fake_nodes.NODE_CLASS_MAPPINGS = {  # type: ignore[attr-defined]
+                    "CLIPLoader": SimpleNamespace(execute=lambda **_kw: (object(),)),
+                    "TextGenerateV2": SimpleNamespace(execute=lambda **_kw: ("vision ok",)),
+                }
+
+                vision_mods = {
+                    "comfy": handoff_comfy,
+                    "comfy.model_management": handoff_mm,
+                    "nodes": fake_nodes,
+                }
+                with (
+                    mock.patch.dict(sys.modules, vision_mods),
+                    mock.patch.object(
+                        image_descriptions,
+                        "_pngs_to_comfy_tensors",
+                        return_value=[torch.zeros(1, 4, 4, 3)],
+                    ),
+                ):
+                    res = image_descriptions._run_local_textgen_vl(
+                        "qwen3.5_test.safetensors",
+                        [b"fake-png"],
+                        "sys",
+                        "usr",
+                        turn=vision_turn,
+                    )
+
+                self.assertEqual(res, "vision ok")
+                self.assertEqual(events, ["unload_all_models", "soft_empty_cache:replicas=0"])
+                self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
+                self.assertIsNotNone(lc._CACHED_CALIBRATOR_PAIR)
+
+    def test_clear_device_caches_thread_safety_under_concurrent_access(self) -> None:
+        projector, _ = lc.load_vae_roundtrip_calibrator()
+        z_meta = torch.empty(1, 24, 10, 4, 4, device="meta")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dm, lora_path = self._make_mock_16proj_model_and_lora(Path(tmp), seed=408)
+            t_tok, frame_rows = 8, 4
+            seq_len = 2 + t_tok * frame_rows
+            x = torch.randn(seq_len, 32, dtype=torch.float32)
+            t_step = torch.tensor([200.0])
+            ctx = torch.randn(1, 2, 32)
+            dmask = torch.ones(1, 1, t_tok, 2, 2, dtype=torch.float32)
+            dmask[:, :, :2] = 0.0
+            hooked = lc.apply_seam_continuity_lora(
+                dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+
+            errors: list[BaseException] = []
+
+            def _worker(idx: int) -> None:
+                try:
+                    with torch.no_grad():
+                        for step in range(6):
+                            if (idx + step) % 3 == 0:
+                                lc.clear_device_caches()
+                            elif (idx + step) % 3 == 1:
+                                _ = projector.project_rgb(z_meta)
+                            else:
+                                _ = hooked(
+                                    x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows
+                                )
+                except BaseException as exc:  # pragma: no cover
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=_worker, args=(i,)) for i in range(8)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+            self.assertEqual(errors, [])
+            lc.clear_device_caches()
+            self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
+            self.assertEqual(hooked._sidecar._dev_cache, {})
 
 
 if __name__ == "__main__":

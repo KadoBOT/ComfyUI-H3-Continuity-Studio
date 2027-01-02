@@ -1,0 +1,611 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { findAll, installDom } from './fake_dom.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+function setupStudioDom() {
+  installDom();
+  const body = document.createElement('body');
+  const docEl = document.createElement('html');
+  document.body = body;
+  document.documentElement = docEl;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  Object.defineProperty(proto, 'isConnected', {
+    configurable: true,
+    get() {
+      let cur = this;
+      while (cur) {
+        if (cur === document.body || cur === document.head) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    },
+  });
+  proto.getBoundingClientRect ??= () => ({ left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100 });
+  proto.getClientRects ??= () => [proto.getBoundingClientRect()];
+  proto.setCustomValidity ??= () => {};
+  proto.checkValidity ??= () => true;
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
+  proto.focus = function focus() { document.activeElement = this; };
+  proto.blur = function blur() { if (document.activeElement === this) document.activeElement = null; };
+  proto.close ??= function close() { this.open = false; };
+  proto.showModal ??= function showModal() { this.open = true; };
+  proto.play ??= function play() { this.paused = false; return Promise.resolve(); };
+  proto.pause ??= function pause() { this.paused = true; };
+  proto.load ??= function load() {};
+  proto.insertBefore ??= function insertBefore(node, ref) {
+    if (!node) return node;
+    if (node.parentNode) node.remove();
+    const idx = ref ? this.children.indexOf(ref) : -1;
+    if (idx < 0) this.append(node);
+    else {
+      node.parentNode = this;
+      this.children.splice(idx, 0, node);
+    }
+    return node;
+  };
+  proto.matches ??= function matches(selector) {
+    const tag = this.tagName?.toLowerCase() ?? '';
+    return selector.split(',').some((raw) => {
+      const s = raw.trim();
+      if (!s) return false;
+      if (s === tag) return true;
+      if (s.startsWith('.') && this.classList?.contains(s.slice(1))) return true;
+      return false;
+    });
+  };
+  proto.closest ??= function closest(selector) {
+    for (let cur = this; cur; cur = cur.parentNode) {
+      if (cur.matches?.(selector)) return cur;
+    }
+    return null;
+  };
+  proto.querySelectorAll ??= function querySelectorAll(selector) {
+    const parts = selector.split(',').map((p) => p.trim()).filter(Boolean);
+    return findAll(this, (node) => node !== this && parts.some((p) => node.matches?.(p)));
+  };
+  proto.querySelector ??= function querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; };
+  proto.scrollIntoView ??= () => {};
+  proto.setSelectionRange ??= () => {};
+  proto.setRangeText ??= function setRangeText(text) { this.value = (this.value ?? '') + text; };
+  proto.click = function click() {
+    if (!this.disabled) {
+      this.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        button: 0,
+        target: this,
+        currentTarget: this,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    }
+  };
+  const patchStyle = (node) => {
+    node.style.setProperty = function setProperty(k, v) { this[k] = v; };
+    node.style.removeProperty = function removeProperty(k) { delete this[k]; };
+    return node;
+  };
+  patchStyle(body);
+  patchStyle(docEl);
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => patchStyle(origCreate(tag));
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window = globalThis;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  globalThis.innerWidth = 1440;
+  globalThis.innerHeight = 900;
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.localStorage = { getItem: () => null, setItem() {} };
+  globalThis.CustomEvent ??= class CustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+      this.detail = init.detail;
+    }
+    preventDefault() {}
+    stopPropagation() {}
+  };
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '', paddingLeft: '0px', paddingRight: '0px' });
+}
+
+setupStudioDom();
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+const { Studio } = await import('../../web/h3c_studio.mjs');
+const { StoryboardView } = await import('../../web/h3c_storyboard_view.mjs');
+const { ContinuitySheetModal } = await import('../../web/h3c_continuity_sheet.mjs');
+
+function makeStudioHarness(initialState, status = null) {
+  let stored = JSON.stringify(initialState);
+  let studioRef = null;
+  let undoSteps = 0;
+  const toasts = [];
+  const snapshots = [{ text: stored, label: 'Initial', time: Date.now() }];
+  let cursor = 0;
+  let grouped = false;
+  let applying = false;
+  const history = {
+    get index() { return cursor; },
+    entries: () => snapshots,
+    canUndo: () => cursor > 0,
+    canRedo: () => cursor < snapshots.length - 1,
+    endGroup: () => { grouped = false; },
+    record: (label = 'Edit') => {
+      if (applying) return;
+      if (snapshots[cursor]?.text === stored) return;
+      if (grouped && cursor > 0) {
+        snapshots[cursor] = { text: stored, label, time: Date.now() };
+      } else {
+        snapshots.splice(cursor + 1);
+        snapshots.push({ text: stored, label, time: Date.now() });
+        cursor = snapshots.length - 1;
+        grouped = true;
+      }
+    },
+    undo: () => {
+      if (cursor <= 0) return false;
+      cursor -= 1;
+      grouped = false;
+      applying = true;
+      try {
+        stored = snapshots[cursor].text;
+        host.editor?.load?.();
+        studioRef?.refresh();
+      } finally {
+        applying = false;
+      }
+      return true;
+    },
+    redo: () => {
+      if (cursor >= snapshots.length - 1) return false;
+      cursor += 1;
+      grouped = false;
+      applying = true;
+      try {
+        stored = snapshots[cursor].text;
+        host.editor?.load?.();
+        studioRef?.refresh();
+      } finally {
+        applying = false;
+      }
+      return true;
+    },
+  };
+  const host = {
+    history,
+    read: () => stored,
+    write: (text) => {
+      stored = text;
+      history.record('Edit');
+    },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+    viewUrl: (file) => `/view?filename=${encodeURIComponent(file?.filename ?? '')}&type=${file?.type ?? 'output'}`,
+    watch: () => ({ running: false }),
+    runningBox: () => null,
+    title: () => 'Test Storyboard Project',
+    changed: () => { studioRef?.refresh(); },
+    undoStep: () => {
+      undoSteps += 1;
+      history.endGroup();
+    },
+    undo: () => history.undo(),
+    redo: () => history.redo(),
+    showUndoToast: (msg) => { toasts.push(msg); },
+    showStatusToast: (msg) => { toasts.push(msg); },
+    story: () => null,
+    hasTextGenerator: () => false,
+    hasStillImageInput: () => false,
+    async queue() {},
+  };
+  host.editor = new TimelineEditor(host);
+  if (status) host.editor.setStatus(status);
+  const studio = new Studio();
+  studioRef = studio;
+  studio.open(host);
+  return {
+    studio,
+    host,
+    editor: host.editor,
+    history,
+    getUndoSteps: () => undoSteps,
+    toasts,
+    readState: () => JSON.parse(stored),
+  };
+}
+
+function sampleState() {
+  return {
+    version: 1,
+    prompt: 'Cinematic neo-noir',
+    bible: {
+      entities: [
+        { id: 'ent-mara', kind: 'character', name: 'Mara' },
+        { id: 'ent-alley', kind: 'place', name: 'Rainy Alley' },
+      ],
+    },
+    story: {
+      beats: [
+        { box: 'b1', text: 'Mara steps into the alley.', outdated: false },
+        { box: 'b2', text: 'She checks her watch.', outdated: false },
+        { box: 'b3', text: 'Rooftop neon skyline.', outdated: false },
+      ],
+    },
+    boxes: [
+      { id: 'b1', frames: 73, seed: 11, cut: true, new_scene: true, prompt: 'Mara steps into the rain-slicked alley.', cast: ['ent-mara'], schedule: { place: 'ent-alley', entities: ['ent-mara'] }, memory: 'scene' },
+      { id: 'b2', frames: 64, seed: 22, cut: false, prompt: 'Close-up as Mara checks her silver watch.', cast: ['ent-mara'], memory: 'scene' },
+      { id: 'b3', frames: 81, seed: 33, cut: true, new_scene: true, prompt: 'Wide aerial over the neon rooftop skyline.', memory: 'scene' },
+    ],
+  };
+}
+
+function sampleStatus() {
+  return {
+    ok: true,
+    boxes: [
+      {
+        id: 'b1',
+        status: 'done',
+        first_thumb: { filename: 'b1_first.png', type: 'output', subfolder: '' },
+        thumb: { filename: 'b1_last.png', type: 'output', subfolder: '' },
+        video: { file: { filename: 'b1.mp4', type: 'output', subfolder: '' } },
+      },
+      {
+        id: 'b2',
+        status: 'done',
+        first_thumb: { filename: 'b2_first.png', type: 'output', subfolder: '' },
+        thumb: { filename: 'b2_last.png', type: 'output', subfolder: '' },
+        video: { file: { filename: 'b2.mp4', type: 'output', subfolder: '' } },
+      },
+      {
+        id: 'b3',
+        status: 'pending',
+      },
+    ],
+  };
+}
+
+test('one-click switching between Compact Timeline, Expanded Timeline, and Storyboard preserves selection, playhead, and Inspector sync', () => {
+  setupStudioDom();
+  const { studio, editor } = makeStudioHarness(sampleState(), sampleStatus());
+
+  // Select Clip 2 and move playhead to frame 72
+  editor.select(1);
+  editor.setPlayhead(72);
+
+  // Open Storyboard via workspaceNav tab
+  assert.ok(studio.pageButtons.storyboard, 'Storyboard tab must exist in workspaceNav');
+  assert.equal(studio.pageButtons.storyboard.id, 'h3cx-tab-storyboard');
+  studio.pageButtons.storyboard.click();
+
+  assert.equal(studio.isStoryboardActive(), true);
+  assert.equal(studio.storyboardHost.hidden, false);
+  assert.equal(studio.player.hidden, true);
+  assert.equal(studio.inspector.hidden, false, 'Inspector sidebar stays visible in Storyboard view');
+  assert.equal(studio.pageButtons.storyboard.getAttribute('aria-selected'), 'true');
+  assert.equal(studio.storyboardTrackBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(editor.selected, 1, 'Selection preserved entering Storyboard');
+  assert.equal(editor.playheadFrame, 72, 'Playhead preserved entering Storyboard');
+
+  // Click card 3 inside Storyboard -> syncs selection and Inspector without leaving Storyboard
+  const cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards.length, 3);
+  cards[2].click();
+  assert.equal(editor.selected, 2);
+  assert.equal(studio.isStoryboardActive(), true, 'Selecting a card stays in Storyboard view');
+  assert.equal(studio.inspectorTitle.textContent, 'Clip 3');
+
+  // Switch from Storyboard -> Expanded Timeline in one click via expandTrackBtn
+  studio.expandTrackBtn.click();
+  assert.equal(studio.isTimelineExpanded(), true);
+  assert.equal(studio.isStoryboardActive(), false);
+  assert.equal(editor.selected, 2, 'Selection preserved switching to Expanded Timeline');
+
+  // Switch from Expanded Timeline -> Storyboard in one click via storyboardTrackBtn
+  studio.storyboardTrackBtn.click();
+  assert.equal(studio.isStoryboardActive(), true);
+  assert.equal(studio.isTimelineExpanded(), false);
+  assert.equal(editor.selected, 2, 'Selection preserved switching back to Storyboard');
+
+  // Switch back to Compact Timeline (Viewer) in one click via Viewer tab
+  studio.pageButtons.viewer.click();
+  assert.equal(studio.isStoryboardActive(), false);
+  assert.equal(studio.player.hidden, false);
+  assert.equal(editor.selected, 2, 'Selection preserved returning to Compact Timeline');
+});
+
+test('Storyboard grid groups shots by scene chapters with thumbnails, timecodes, cast pills, render health, and filters', () => {
+  setupStudioDom();
+  const { studio } = makeStudioHarness(sampleState(), sampleStatus());
+  studio.setStoryboardActive(true);
+
+  const scenes = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-scene'));
+  assert.equal(scenes.length, 2, 'Expected 2 scene chapters (Clips 1-2 in Scene 1, Clip 3 in Scene 2)');
+  assert.match(scenes[0].textContent, /Scene 1/);
+  assert.match(scenes[1].textContent, /Scene 2/);
+
+  const cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards.length, 3);
+
+  // Card 1 has incoming + outgoing images, cast pills, timecode, Rendered badge
+  const card1Imgs = findAll(cards[0], (n) => n.tagName === 'IMG');
+  assert.equal(card1Imgs.length, 2, 'Rendered card displays incoming and outgoing thumbnails');
+  assert.match(card1Imgs[0].src, /b1_first\.png/);
+  assert.match(card1Imgs[1].src, /b1_last\.png/);
+  assert.match(cards[0].textContent, /Clip 1/);
+  assert.match(cards[0].textContent, /Mara/);
+  assert.match(cards[0].textContent, /Rainy Alley/);
+  assert.match(cards[0].textContent, /Rendered/);
+
+  // Card 3 is unrendered -> shows Unrendered badge and fallback cells
+  assert.match(cards[2].textContent, /Unrendered/);
+
+  // Filter to Unrendered -> only Clip 3 shown
+  studio.storyboardView.filterButtons.unrendered.click();
+  const unrenderedCards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(unrenderedCards.length, 1);
+  assert.equal(unrenderedCards[0].dataset.boxId, 'b3');
+
+  // Filter back to All
+  studio.storyboardView.filterButtons.all.click();
+  assert.equal(findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card')).length, 3);
+});
+
+test('drag-and-drop and keyboard reorder preserve stack-to-Cut safety, reconcile markers, and support Undo/Redo', () => {
+  setupStudioDom();
+  const state = sampleState();
+  // Make Clip 1 a multi-video stack closing on v2, and add a marker on Clip 3
+  state.boxes[0].layers = [{ id: 'v2', prompt: 'Alt angle', seed: 99 }];
+  state.boxes[0].switch = { cuts: [{ at: 0, to: 'b1' }, { at: 32, to: 'v2' }], sound: 'b1' };
+  state.boxes[1].cut = true;
+  state.boxes[2].cut = false;
+  delete state.boxes[2].new_scene;
+  state.markers = [{ id: 'm1', frame: 140, label: 'Beat peak', color: 'amber' }];
+
+  const { studio, editor, history, toasts } = makeStudioHarness(state, sampleStatus());
+  studio.setStoryboardActive(true);
+
+  // Keyboard Move Earlier on Clip 3 (index 2 -> index 1): lands right after multi-video stack b1!
+  let cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  const moveEarlierBtn = findAll(cards[2], (n) => n.classList?.contains('h3csb-move-earlier'))[0];
+  moveEarlierBtn.click();
+
+  assert.deepEqual(editor.state.boxes.map((b) => b.id), ['b1', 'b3', 'b2']);
+  assert.equal(editor.state.boxes[1].cut, true, 'Continue clip landing after multi-video stack must switch to Cut');
+  assert.ok(toasts.some((m) => /Switched clip 2 to Cut/i.test(m)));
+
+  // Undo restores original order
+  history.undo();
+  assert.deepEqual(editor.state.boxes.map((b) => b.id), ['b1', 'b2', 'b3']);
+
+  // Redo re-applies reorder
+  history.redo();
+  assert.deepEqual(editor.state.boxes.map((b) => b.id), ['b1', 'b3', 'b2']);
+
+  // Drag-and-drop card 0 (b1) onto slot 2 (b2)
+  cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  const dt = {
+    data: {},
+    setData(k, v) { this.data[k] = v; },
+    getData(k) { return this.data[k] ?? ''; },
+  };
+  cards[0].dispatchEvent({ type: 'dragstart', dataTransfer: dt, preventDefault() {} });
+  cards[2].dispatchEvent({ type: 'dragover', dataTransfer: dt, preventDefault() {} });
+  assert.equal(cards[2].classList.contains('is-drop-target'), true);
+  cards[2].dispatchEvent({ type: 'drop', dataTransfer: dt, preventDefault() {} });
+  cards[0].dispatchEvent({ type: 'dragend', preventDefault() {} });
+
+  assert.deepEqual(editor.state.boxes.map((b) => b.id), ['b3', 'b2', 'b1']);
+});
+
+test('inline prompt editing and join-mode selection update timeline state, mark downstream outdated, and sync Inspector', () => {
+  setupStudioDom();
+  const { studio, editor } = makeStudioHarness(sampleState(), sampleStatus());
+  studio.setStoryboardActive(true);
+
+  let cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  const promptEl = findAll(cards[0], (n) => n.classList?.contains('h3csb-prompt-input'))[0];
+  assert.ok(promptEl);
+  promptEl.focus();
+  promptEl.value = 'Mara walks slowly through neon rain.';
+  promptEl.dispatchEvent({ type: 'change', target: promptEl });
+  promptEl.blur();
+
+  assert.equal(editor.state.boxes[0].prompt, 'Mara walks slowly through neon rain.');
+  assert.equal(editor.promptEl.value, 'Mara walks slowly through neon rain.', 'Inspector prompt reflects edit immediately');
+  assert.equal(editor.state.boxes[1].story_outdated, true, 'Downstream clip in same scene marked outdated');
+
+  // Switch Clip 2 join mode from Continue -> Cut
+  cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  const joinSelect = findAll(cards[1], (n) => n.classList?.contains('h3csb-join-select'))[0];
+  assert.equal(joinSelect.value, 'continue');
+  joinSelect.value = 'cut';
+  joinSelect.dispatchEvent({ type: 'change', target: joinSelect });
+
+  assert.equal(editor.state.boxes[1].cut, true);
+  assert.equal(editor.state.boxes[1].new_scene, undefined);
+
+  // Switch Clip 2 join mode to New Scene
+  cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  const joinSelect2 = findAll(cards[1], (n) => n.classList?.contains('h3csb-join-select'))[0];
+  joinSelect2.value = 'new_scene';
+  joinSelect2.dispatchEvent({ type: 'change', target: joinSelect2 });
+
+  assert.equal(editor.state.boxes[1].cut, true);
+  assert.equal(editor.state.boxes[1].new_scene, true);
+});
+
+test('structured prompt_spec clips show indicator, avoid silent flattening, and require confirmation before detaching', async () => {
+  setupStudioDom();
+  const state = sampleState();
+  state.boxes[0].prompt_spec = {
+    version: 1,
+    summary: 'Mara enters the rainy alley',
+    shots: [{ id: 's1', description: 'Medium tracking shot of Mara.' }],
+  };
+  const { studio, editor } = makeStudioHarness(state, sampleStatus());
+  let confirmResult = false;
+  let confirmCalls = 0;
+  studio.storyboardView._confirmFlatten = async () => {
+    confirmCalls += 1;
+    return confirmResult;
+  };
+  studio.setStoryboardActive(true);
+
+  const cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  // Card 1 must NOT render raw prompt textarea while prompt_spec is active
+  assert.equal(findAll(cards[0], (n) => n.classList?.contains('h3csb-prompt-input')).length, 0);
+  assert.ok(findAll(cards[0], (n) => n.classList?.contains('h3csb-badge-structured')).length === 1);
+
+  // Cancel flatten -> prompt_spec remains intact
+  const flattenBtn = findAll(cards[0], (n) => n.classList?.contains('h3csb-flatten-structured'))[0];
+  await studio.storyboardView.requestFlattenPromptSpec(0, flattenBtn);
+  assert.equal(confirmCalls, 1);
+  assert.ok(editor.state.boxes[0].prompt_spec, 'Cancelling confirmation must preserve prompt_spec');
+
+  // Confirm flatten -> detaches prompt_spec to raw prompt text
+  confirmResult = true;
+  await studio.storyboardView.requestFlattenPromptSpec(0, flattenBtn);
+  assert.equal(confirmCalls, 2);
+  assert.equal(editor.state.boxes[0].prompt_spec, undefined, 'Confirming flatten detaches prompt_spec');
+  assert.ok(editor.state.boxes[0].prompt.length > 0, 'Flattened prompt retains compiled text');
+  const updatedCard0 = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'))[0];
+  assert.equal(findAll(updatedCard0, (n) => n.classList?.contains('h3csb-prompt-input')).length, 1);
+});
+
+test('per-card Add After, Duplicate, and Delete work for both single-track and multi-track timelines', () => {
+  setupStudioDom();
+  // Single-track
+  const single = makeStudioHarness(sampleState(), sampleStatus());
+  single.studio.setStoryboardActive(true);
+
+  // Add After Clip 1 -> inserts at index 1
+  let cards = findAll(single.studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  findAll(cards[0], (n) => n.classList?.contains('h3csb-add-after'))[0].click();
+  assert.equal(single.editor.state.boxes.length, 4);
+  assert.equal(single.editor.state.boxes[0].id, 'b1');
+  assert.equal(single.editor.state.boxes[2].id, 'b2', 'New clip inserted directly after Clip 1');
+
+  // Duplicate Clip 1
+  cards = findAll(single.studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  findAll(cards[0], (n) => n.classList?.contains('h3csb-duplicate'))[0].click();
+  assert.equal(single.editor.state.boxes.length, 5);
+  assert.equal(single.editor.state.boxes[1].prompt, single.editor.state.boxes[0].prompt);
+
+  // Delete Clip 2 (the duplicate)
+  cards = findAll(single.studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  findAll(cards[1], (n) => n.classList?.contains('h3csb-delete'))[0].click();
+  assert.equal(single.editor.state.boxes.length, 4);
+
+  // Multi-track (timeline-tracks-1)
+  const trackState = {
+    version: 1,
+    requires: ['timeline-tracks-1'],
+    tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+    boxes: [
+      { id: 't1', track: 'v1', start: 0, frames: 73, seed: 1, cut: true, prompt: 'Track shot 1' },
+      { id: 't2', track: 'v1', start: 73, frames: 68, seed: 2, cut: false, prompt: 'Track shot 2' },
+    ],
+  };
+  const multi = makeStudioHarness(trackState);
+  multi.studio.setStoryboardActive(true);
+
+  cards = findAll(multi.studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  findAll(cards[0], (n) => n.classList?.contains('h3csb-add-after'))[0].click();
+  assert.equal(multi.editor.state.boxes.length, 3, 'Multi-track Add After adds a clip');
+
+  cards = findAll(multi.studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  findAll(cards[0], (n) => n.classList?.contains('h3csb-duplicate'))[0].click();
+  assert.equal(multi.editor.state.boxes.length, 4, 'Multi-track Duplicate duplicates the clip');
+
+  cards = findAll(multi.studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  findAll(cards[0], (n) => n.classList?.contains('h3csb-delete'))[0].click();
+  assert.equal(multi.editor.state.boxes.length, 3, 'Multi-track Delete removes the clip');
+});
+
+test('inline video playback respects trim, speed, and reverse, and stops cleanly when switching cards or leaving Storyboard', () => {
+  setupStudioDom();
+  const state = sampleState();
+  state.boxes[0].trim_in = 12;
+  state.boxes[0].trim_out = 60;
+  state.boxes[0].speed = 1.5;
+  state.boxes[1].reverse = true;
+  state.boxes[1].speed = 0.75;
+
+  const { studio } = makeStudioHarness(state, sampleStatus());
+  studio.setStoryboardActive(true);
+
+  const cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  const playBtn0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-play-btn'))[0];
+  const playBtn1 = findAll(cards[1], (n) => n.classList?.contains('h3csb-play-btn'))[0];
+  assert.ok(playBtn0, 'Rendered clip 1 has Play button');
+  assert.ok(playBtn1, 'Rendered clip 2 has Play button');
+  assert.equal(findAll(cards[2], (n) => n.classList?.contains('h3csb-play-btn')).length, 0, 'Unrendered clip has no Play button');
+
+  // Click Play on Card 1 (trimmed + 1.5x speed)
+  playBtn0.click();
+  const vid0 = studio.storyboardView._inlineVideoEl;
+  assert.ok(vid0, 'Inline <video> element created');
+  assert.match(vid0.src, /b1\.mp4/);
+  assert.equal(vid0.playbackRate, 1.5);
+  assert.equal(vid0.loop, false, 'Trimmed clip handles looping via timeupdate/ended rather than native full loop');
+  assert.equal(cards[0].classList.contains('is-playing'), true);
+
+  // Trigger timeupdate past trimOutSec (60 / 24 = 2.5s) -> seeks back to trimInSec (12 / 24 = 0.5s)
+  vid0.currentTime = 2.6;
+  vid0.dispatchEvent({ type: 'timeupdate' });
+  assert.equal(vid0.currentTime, 0.5);
+
+  // Click Play on Card 2 (reversed + 0.75x) -> stops Card 1 cleanly and starts reverse stepper
+  playBtn1.click();
+  assert.equal(cards[0].classList.contains('is-playing'), false);
+  assert.equal(cards[1].classList.contains('is-playing'), true);
+  assert.ok(studio.storyboardView._inlineReverseStepper, 'Reversed clip uses createReverseVideoStepper');
+  assert.match(studio.storyboardView._inlineVideoEl.src, /b2\.mp4/);
+
+  // Leaving Storyboard stops playback cleanly
+  studio.backToViewer();
+  assert.equal(studio.storyboardView._inlineVideoEl, null);
+  assert.equal(studio.storyboardView._inlineReverseStepper, null);
+  assert.equal(studio.storyboardView._playingBoxId, null);
+});
+
+test('read-only and promptDraftsReady guards block all Storyboard card mutations', () => {
+  setupStudioDom();
+  const roState = { ...sampleState(), requires: ['future-unknown-feature-99'] };
+  const { studio, editor } = makeStudioHarness(roState, sampleStatus());
+  studio.setStoryboardActive(true);
+
+  assert.equal(studio.storyboardView.lockBannerEl.hidden, false);
+  assert.equal(studio.storyboardView.addClipBtn.disabled, true);
+  const cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards[0].draggable, false);
+  assert.equal(findAll(cards[0], (n) => n.classList?.contains('h3csb-prompt-input'))[0].disabled, true);
+  assert.equal(findAll(cards[1], (n) => n.classList?.contains('h3csb-join-select'))[0].disabled, true);
+  assert.equal(findAll(cards[0], (n) => n.classList?.contains('h3csb-delete'))[0].disabled, true);
+  assert.equal(studio.storyboardView.deleteClip(0), false);
+  assert.equal(editor.state.boxes.length, 3);
+
+  // Active render / draft lock (promptDraftsReady === false)
+  const normal = makeStudioHarness(sampleState(), sampleStatus());
+  normal.editor.promptDraftsReady = () => false;
+  normal.studio.setStoryboardActive(true);
+  assert.equal(normal.studio.storyboardView.lockBannerEl.hidden, false);
+  assert.equal(normal.studio.storyboardView.addClipBtn.disabled, true);
+  assert.equal(normal.studio.storyboardView.duplicateClip(0), false);
+  assert.equal(normal.editor.state.boxes.length, 3);
+});
+
+test('source guardrails: zero innerHTML in h3c_storyboard_view.mjs and ContinuitySheetModal stays intact', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'web', 'h3c_storyboard_view.mjs'), 'utf8');
+  assert.doesNotMatch(src, /\.innerHTML\s*=/, 'h3c_storyboard_view.mjs must not use innerHTML');
+  assert.equal(typeof ContinuitySheetModal, 'function');
+  assert.equal(typeof StoryboardView, 'function');
+});

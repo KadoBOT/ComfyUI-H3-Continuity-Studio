@@ -1,6 +1,7 @@
 """Read-only batch render preflight planner and bidirectional prerequisite closure."""
 
 import dataclasses
+import heapq
 
 from safetensors import SafetensorError
 
@@ -196,37 +197,71 @@ def _upstream_prerequisites(
     return prereqs
 
 
-def _memory_loop_dependents(parsed, idx: int, entries: dict, saved_eligible: set[int]) -> list[dict]:
-    box_id = parsed.boxes[idx].id
-    dependents: list[dict] = []
-    seen: set[str] = set()
+def _build_memory_loop_dependents_map(
+    parsed,
+    entries: dict,
+    saved_eligible: set[int],
+) -> dict[int, list[dict]]:
+    sorted_saved = sorted(saved_eligible)
+    if not sorted_saved:
+        return {}
 
-    def add(other_idx: int, kind: str, reason: str) -> None:
-        other_id = parsed.boxes[other_idx].id
-        if other_id in seen:
-            return
-        seen.add(other_id)
-        dependents.append({
-            "id": other_id,
-            "number": other_idx + 1,
-            "kind": kind,
-            "reason": reason,
-        })
+    boxes = parsed.boxes
+    id_to_idx = {box.id: i for i, box in enumerate(boxes)}
+    first_idx = rules.first_clip_index(parsed)
 
-    if rules.first_clip_index(parsed) == idx:
-        for other_idx in sorted(saved_eligible):
-            if other_idx != idx and rules.is_loop_closing(parsed, other_idx):
-                add(other_idx, "loop", f"Loops to Clip {idx + 1}")
+    loop_dependents: list[dict] = []
+    loop_seen: set[str] = set()
+    memory_dependents: dict[int, list[dict]] = {}
+    memory_seen: dict[int, set[str]] = {}
 
-    for other_idx in sorted(saved_eligible):
-        if other_idx == idx:
-            continue
-        src_ids = {src_idx for src_idx, _, _ in _safe_chain(rules.memory_sources, parsed, other_idx, default=[])}
+    for other_idx in sorted_saved:
+        other_id = boxes[other_idx].id
+        if first_idx is not None and other_idx != first_idx and rules.is_loop_closing(parsed, other_idx):
+            if other_id not in loop_seen:
+                loop_seen.add(other_id)
+                loop_dependents.append({
+                    "id": other_id,
+                    "number": other_idx + 1,
+                    "kind": "loop",
+                    "reason": f"Loops to Clip {first_idx + 1}",
+                })
+
+        target_indices: set[int] = set()
+        for src_idx, _, _ in _safe_chain(rules.memory_sources, parsed, other_idx, default=[]):
+            if 0 <= src_idx < len(boxes):
+                target_indices.add(src_idx)
         saved_memories = ((entries.get(other_idx + 1) or {}).get("timeline") or {}).get("memories") or []
-        saved_refs = {item.get("box") for item in saved_memories if isinstance(item, dict)}
-        if idx in src_ids or box_id in saved_refs:
-            add(other_idx, "memory", f"Uses visual memory from Clip {idx + 1}")
-    return dependents
+        for item in saved_memories:
+            if isinstance(item, dict):
+                ref_idx = id_to_idx.get(item.get("box"))
+                if ref_idx is not None:
+                    target_indices.add(ref_idx)
+
+        target_indices.discard(other_idx)
+        for target_idx in target_indices:
+            seen = memory_seen.setdefault(target_idx, set())
+            if other_id in seen:
+                continue
+            seen.add(other_id)
+            memory_dependents.setdefault(target_idx, []).append({
+                "id": other_id,
+                "number": other_idx + 1,
+                "kind": "memory",
+                "reason": f"Uses visual memory from Clip {target_idx + 1}",
+            })
+
+    if first_idx is not None and loop_dependents:
+        merged = list(loop_dependents)
+        for dep in memory_dependents.get(first_idx, ()):
+            if dep["id"] not in loop_seen:
+                merged.append(dep)
+        memory_dependents[first_idx] = merged
+    return memory_dependents
+
+
+def _memory_loop_dependents(parsed, idx: int, entries: dict, saved_eligible: set[int]) -> list[dict]:
+    return _build_memory_loop_dependents_map(parsed, entries, saved_eligible).get(idx, [])
 
 
 def resolve_steps(
@@ -242,60 +277,94 @@ def resolve_steps(
     """Compute bidirectional prerequisite closure, checkbox lock state, and ordered steps."""
     selected = set(selected_outdated or ())
 
+    order_index = {box_id: idx for idx, box_id in enumerate(order)}
+    hard_edges: dict[str, list[tuple[str, dict]]] = {}
+    soft_edges: dict[str, list[tuple[str, dict]]] = {}
+    for box_id in order:
+        meta = box_meta.get(box_id)
+        if not meta:
+            continue
+        box_num = meta["number"]
+        h_list: list[tuple[str, dict]] = []
+        if meta.get("incompatible_rebuild"):
+            incompat_reason = meta.get("incompatible_reason", "")
+            for dep_id in meta.get("required_continuations", ()):
+                if dep_id not in box_meta:
+                    continue
+                h_list.append((
+                    dep_id,
+                    {
+                        "direction": "downstream",
+                        "caused_by_id": box_id,
+                        "caused_by_number": box_num,
+                        "reason": incompat_reason,
+                    },
+                ))
+        for pre in meta.get("upstream_prerequisites", ()):
+            pre_id = pre["id"]
+            if pre_id not in box_meta:
+                continue
+            h_list.append((
+                pre_id,
+                {
+                    "direction": "upstream",
+                    "caused_by_id": box_id,
+                    "caused_by_number": box_num,
+                    "reason": pre.get("reason", ""),
+                },
+            ))
+        if h_list:
+            hard_edges[box_id] = h_list
+
+        if not selectable_done:
+            s_list: list[tuple[str, dict]] = []
+            for dep in meta.get("memory_loop_dependents", ()):
+                dep_id = dep["id"]
+                dep_meta = box_meta.get(dep_id)
+                if not dep_meta or dep_meta.get("status") != "done":
+                    continue
+                s_list.append((
+                    dep_id,
+                    {
+                        "caused_by_id": box_id,
+                        "caused_by_number": box_num,
+                        "kind": dep.get("kind", ""),
+                        "reason": dep.get("reason", ""),
+                    },
+                ))
+            if s_list:
+                soft_edges[box_id] = s_list
+
     def expand(seed_boxes: set[str], *, include_soft: bool = True):
         included = set(seed_boxes)
         hard_reasons: dict[str, dict] = {}
         auto_deps: dict[str, dict] = {}
-        changed = True
-        while changed:
-            changed = False
-            for box_id in order:
-                if box_id not in included:
-                    continue
-                meta = box_meta.get(box_id)
-                if not meta:
-                    continue
-                if meta.get("incompatible_rebuild"):
-                    for dep_id in meta.get("required_continuations", ()):
-                        if dep_id not in box_meta:
-                            continue
-                        hard_reasons.setdefault(dep_id, {
-                            "direction": "downstream",
-                            "caused_by_id": box_id,
-                            "caused_by_number": meta["number"],
-                            "reason": meta.get("incompatible_reason", ""),
-                        })
-                        if dep_id not in included:
-                            included.add(dep_id)
-                            changed = True
-                for pre in meta.get("upstream_prerequisites", ()):
-                    pre_id = pre["id"]
-                    if pre_id not in box_meta:
-                        continue
-                    hard_reasons.setdefault(pre_id, {
-                        "direction": "upstream",
-                        "caused_by_id": box_id,
-                        "caused_by_number": meta["number"],
-                        "reason": pre.get("reason", ""),
-                    })
-                    if pre_id not in included:
-                        included.add(pre_id)
-                        changed = True
-                if include_soft and not selectable_done:
-                    for dep in meta.get("memory_loop_dependents", ()):
-                        dep_id = dep["id"]
-                        dep_meta = box_meta.get(dep_id)
-                        if not dep_meta or dep_meta.get("status") != "done":
-                            continue
-                        auto_deps.setdefault(dep_id, {
-                            "caused_by_id": box_id,
-                            "caused_by_number": meta["number"],
-                            "kind": dep.get("kind", ""),
-                            "reason": dep.get("reason", ""),
-                        })
-                        if dep_id not in included:
-                            included.add(dep_id)
-                            changed = True
+        heap: list[tuple[int, int, str]] = [
+            (0, order_index[box_id], box_id)
+            for box_id in seed_boxes
+            if box_id in order_index
+        ]
+        heapq.heapify(heap)
+        use_soft = include_soft and not selectable_done
+        while heap:
+            wave, pos, box_id = heapq.heappop(heap)
+            for dep_id, reason in hard_edges.get(box_id, ()):
+                if dep_id not in hard_reasons:
+                    hard_reasons[dep_id] = reason
+                if dep_id not in included:
+                    included.add(dep_id)
+                    dep_pos = order_index.get(dep_id)
+                    if dep_pos is not None:
+                        heapq.heappush(heap, (wave if dep_pos > pos else wave + 1, dep_pos, dep_id))
+            if use_soft:
+                for dep_id, dep_info in soft_edges.get(box_id, ()):
+                    if dep_id not in auto_deps:
+                        auto_deps[dep_id] = dep_info
+                    if dep_id not in included:
+                        included.add(dep_id)
+                        dep_pos = order_index.get(dep_id)
+                        if dep_pos is not None:
+                            heapq.heappush(heap, (wave if dep_pos > pos else wave + 1, dep_pos, dep_id))
         return included, hard_reasons, auto_deps
 
     unrendered_seeds = {box_id for box_id, meta in box_meta.items() if meta.get("status") == "pending"}
@@ -305,22 +374,77 @@ def resolve_steps(
     }
     included_boxes, full_hard, full_auto = expand(unrendered_seeds | user_selected_boxes)
     unrendered_inc, _, _ = expand(unrendered_seeds, include_soft=True)
-    reach: dict[str, set[str]] = {}
+
+    mutual_groups: dict[str, list[str]] | None = None
+
+    def _compute_mutual_groups() -> dict[str, list[str]]:
+        index_counter = 0
+        indices: dict[str, int] = {}
+        lowlink: dict[str, int] = {}
+        on_stack: set[str] = set()
+        tarjan_stack: list[str] = []
+        groups: dict[str, list[str]] = {}
+
+        def _neighbors(node: str) -> list[str]:
+            nbrs = [dep_id for dep_id, _ in hard_edges.get(node, ()) if dep_id in order_index]
+            if not selectable_done:
+                nbrs.extend(dep_id for dep_id, _ in soft_edges.get(node, ()) if dep_id in order_index)
+            return nbrs
+
+        for start in order:
+            if start in indices:
+                continue
+            call_stack: list[tuple[str, list[str], int]] = [(start, _neighbors(start), 0)]
+            indices[start] = lowlink[start] = index_counter
+            index_counter += 1
+            tarjan_stack.append(start)
+            on_stack.add(start)
+
+            while call_stack:
+                node, nbrs, idx = call_stack[-1]
+                if idx < len(nbrs):
+                    call_stack[-1] = (node, nbrs, idx + 1)
+                    nxt = nbrs[idx]
+                    if nxt not in indices:
+                        indices[nxt] = lowlink[nxt] = index_counter
+                        index_counter += 1
+                        tarjan_stack.append(nxt)
+                        on_stack.add(nxt)
+                        call_stack.append((nxt, _neighbors(nxt), 0))
+                    elif nxt in on_stack:
+                        if indices[nxt] < lowlink[node]:
+                            lowlink[node] = indices[nxt]
+                else:
+                    call_stack.pop()
+                    if call_stack:
+                        parent = call_stack[-1][0]
+                        if lowlink[node] < lowlink[parent]:
+                            lowlink[parent] = lowlink[node]
+                    if lowlink[node] == indices[node]:
+                        selected_members: list[str] = []
+                        while True:
+                            member = tarjan_stack.pop()
+                            on_stack.remove(member)
+                            if member in user_selected_boxes:
+                                selected_members.append(member)
+                            if member == node:
+                                break
+                        if len(selected_members) >= 2:
+                            selected_members.sort(key=order_index.__getitem__)
+                            for member in selected_members:
+                                groups[member] = selected_members
+        return groups
 
     def mutual_group_for(box_id: str) -> list[str]:
+        nonlocal mutual_groups
         if box_id not in user_selected_boxes:
             return []
-        if not reach:
-            for sid in user_selected_boxes:
-                reach[sid], _, _ = expand({sid}, include_soft=True)
-        group = [
-            other_id for other_id in order
-            if other_id in user_selected_boxes
-            and box_id in reach[other_id]
-            and other_id in reach[box_id]
-        ]
-        return group if len(group) >= 2 else []
+        if mutual_groups is None:
+            mutual_groups = _compute_mutual_groups()
+        group = mutual_groups.get(box_id)
+        return list(group) if group else []
 
+    outside_cache: dict[frozenset[str], tuple[set[str], dict[str, dict], dict[str, dict]]] = {}
     locked_required: dict[str, dict] = {}
     for box_id in order:
         meta = box_meta.get(box_id)
@@ -329,20 +453,34 @@ def resolve_steps(
         reason_info = None
         is_selectable = meta.get("status") == "outdated" or (selectable_done and meta.get("status") == "done")
         if is_selectable:
-            without_inc, without_hard, _ = expand(unrendered_seeds | (user_selected_boxes - {box_id}))
-            if box_id in without_inc and box_id in without_hard:
-                reason_info = without_hard[box_id]
+            if box_id in full_hard:
+                if box_id not in user_selected_boxes:
+                    reason_info = full_hard[box_id]
+                else:
+                    caused_by = full_hard[box_id].get("caused_by_id")
+                    if caused_by != box_id and (
+                        caused_by in unrendered_seeds or caused_by in user_selected_boxes
+                    ):
+                        reason_info = full_hard[box_id]
+                    else:
+                        without_inc, without_hard, _ = expand(unrendered_seeds | (user_selected_boxes - {box_id}))
+                        if box_id in without_inc and box_id in without_hard:
+                            reason_info = without_hard[box_id]
         elif meta.get("status") == "done" and box_id in full_hard:
             reason_info = full_hard[box_id]
         if reason_info is not None:
             by_unrendered = box_id in unrendered_inc
             group = [] if by_unrendered else mutual_group_for(box_id)
             if group:
-                group_set = set(group)
-                outside_inc, outside_hard, _ = expand(
-                    unrendered_seeds | (user_selected_boxes - group_set),
-                    include_soft=True,
-                )
+                group_set = frozenset(group)
+                cached_outside = outside_cache.get(group_set)
+                if cached_outside is None:
+                    cached_outside = expand(
+                        unrendered_seeds | (user_selected_boxes - group_set),
+                        include_soft=True,
+                    )
+                    outside_cache[group_set] = cached_outside
+                outside_inc, outside_hard, _ = cached_outside
                 if box_id in outside_inc:
                     group = []
                     outside_reason = outside_hard.get(box_id)
@@ -578,6 +716,7 @@ def inspect(
 
     settings_unresolved = any(known.get(key) is None for key in _REQUIRED_SETTINGS)
     resolved_known = None if settings_unresolved else regeneration._settings(known)
+    memory_loop_dependents_map = _build_memory_loop_dependents_map(parsed, entries, saved_eligible)
 
     box_meta: dict[str, dict] = {}
     for idx in canonical_order:
@@ -674,7 +813,7 @@ def inspect(
             "upstream_prerequisites": _upstream_prerequisites(
                 folder, parsed, idx, entries, done, kept, eligible, known, context, eff_ctx,
             ),
-            "memory_loop_dependents": _memory_loop_dependents(parsed, idx, entries, saved_eligible),
+            "memory_loop_dependents": list(memory_loop_dependents_map.get(idx, ())),
         }
         if ge_meta is not None:
             box_meta[box.id]["generative_extend"] = ge_meta

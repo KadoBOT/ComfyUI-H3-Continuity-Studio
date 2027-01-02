@@ -7,6 +7,7 @@ resolution, or freeze-frame holds) at the main video's size, colour space, and f
 audio mode. A stack is saved as `stack@<clip id>` and rebuilt only when its sources or edit metadata change."""
 
 import bisect
+import contextlib
 import copy
 import datetime
 import hashlib
@@ -31,7 +32,7 @@ from .timing import FPS
 
 AUDIO_MODE_ALIASES = {"preserve_source": "keep_original"}
 PATCH_AUDIO_CROSSFADE_SECONDS = 0.020
-STACK_FORMAT_VERSION = 3
+STACK_FORMAT_VERSION = 4
 
 
 def normalize_audio_mode(mode: str | None) -> str:
@@ -866,6 +867,7 @@ def sources(
                     "kind": patch.get("kind"),
                     "in_frame": patch.get("in_frame"),
                     "out_frame": patch.get("out_frame"),
+                    "exit_mode": patch.get("exit_mode"),
                     "fade_in": patch.get("fade_in", 0),
                     "fade_out": patch.get("fade_out", 0),
                     "audio_mode": normalize_audio_mode(patch.get("audio_mode")),
@@ -1735,14 +1737,56 @@ def _sound(
     return sound
 
 
+def _fast_patch_window(fast_entry: dict | None) -> dict | None:
+    """Return the `patch_window` metadata dict for a single-pass patch entry, or None."""
+    if not isinstance(fast_entry, dict):
+        return None
+    win = fast_entry.get("patch_window")
+    if isinstance(win, dict) and win:
+        return win
+    tl = fast_entry.get("timeline")
+    if isinstance(tl, dict):
+        tl_win = tl.get("patch_window")
+        if isinstance(tl_win, dict) and tl_win:
+            return tl_win
+    return None
+
+
 def _incoming_video_intact(main_entry, clip_id, trim_in, freeze, fast, visual_patches, switch, *, retimed=False):
     """True when clip frame 0 is untouched from a continuing base segment with `context_frames > 0`."""
-    if int(main_entry.get("context_frames") or 0) <= 0:
+    base_ctx = int(main_entry.get("context_frames") or 0)
+    if base_ctx <= 0:
         return False
-    if trim_in != 0 or freeze is not None or fast is not None or retimed:
+    if trim_in != 0 or freeze is not None or retimed:
         return False
     if _patch_origin_frame(main_entry) != 0:
         return False
+    if fast is not None:
+        fast_patch, _, fast_entry = fast
+        win = _fast_patch_window(fast_entry)
+        patch_snapped_start = fast_patch.get("snapped_start")
+        if patch_snapped_start is not None and int(patch_snapped_start) <= 0:
+            return False
+        win_edit_start_l = None
+        win_snapped_start = None
+        if isinstance(win, dict):
+            if win.get("has_prefix_pin") is False:
+                return False
+            win_edit_start_l = win.get("edit_start_l")
+            if win_edit_start_l is not None and int(win_edit_start_l) <= base_ctx:
+                return False
+            win_snapped_start = win.get("snapped_start")
+            if win_snapped_start is not None and int(win_snapped_start) <= 0:
+                return False
+        if win_edit_start_l is None and win_snapped_start is None and patch_snapped_start is None:
+            in_l = base_ctx + int(fast_patch.get("in_frame") or 0)
+            snapped_edit_start_l = (
+                0
+                if in_l < patches.GRID_BASE
+                else ((in_l - patches.GRID_BASE) // patches.GRID_STEP) * patches.GRID_STEP + patches.GRID_BASE
+            )
+            if snapped_edit_start_l <= base_ctx:
+                return False
     if any(_patch_weight(p, 0.0) > 0.0 for p, _, _ in visual_patches):
         return False
     if switch is not None:
@@ -1793,10 +1837,52 @@ def _incoming_audio_intact(
 
 def _video_tail_intact(main_entry, played, trim_end, freeze, fast, visual_patches, switch, *, retimed=False):
     """True when the clip video tail is untrimmed and unedited so outgoing clips keep video overlap lineage."""
-    if freeze is not None or fast is not None or trim_end != played or retimed:
+    if freeze is not None or trim_end != played or retimed:
         return False
     if _patch_origin_frame(main_entry) != 0:
         return False
+    if fast is not None:
+        fast_patch, _, fast_entry = fast
+        if fast_patch.get("exit_mode") == "continue_to_end":
+            return False
+        base_ctx = int(main_entry.get("context_frames") or 0)
+        win = _fast_patch_window(fast_entry)
+        patch_snapped_end = fast_patch.get("snapped_end")
+        if patch_snapped_end is not None and int(patch_snapped_end) >= played:
+            return False
+        win_edit_end_l = None
+        win_snapped_end = None
+        if isinstance(win, dict):
+            if win.get("has_suffix_pin") is False:
+                return False
+            win_edit_end_l = win.get("edit_end_l")
+            if win_edit_end_l is not None and int(win_edit_end_l) >= base_ctx + played:
+                return False
+            win_snapped_end = win.get("snapped_end")
+            if win_snapped_end is not None and int(win_snapped_end) >= played:
+                return False
+        if win_edit_end_l is None and win_snapped_end is None and patch_snapped_end is None:
+            total_l = max(base_ctx + played, int(main_entry.get("frames") or 0))
+            in_l = base_ctx + int(fast_patch.get("in_frame") or 0)
+            out_l = base_ctx + int(fast_patch.get("out_frame") or 0)
+            if in_l < patches.GRID_BASE:
+                edit_start_l = 0
+                has_prefix = False
+            else:
+                edit_start_l = ((in_l - patches.GRID_BASE) // patches.GRID_STEP) * patches.GRID_STEP + patches.GRID_BASE
+                has_prefix = True
+            if (total_l - out_l) < patches.GRID_BASE:
+                snapped_edit_end_l = total_l
+            else:
+                min_edit = (patches.GRID_STEP - patches.GRID_BASE) if has_prefix else patches.GRID_STEP
+                snapped_edit_end_l = max(
+                    edit_start_l + min_edit,
+                    ((out_l + patches.GRID_STEP - 1) // patches.GRID_STEP) * patches.GRID_STEP,
+                )
+                if total_l - snapped_edit_end_l < patches.GRID_BASE:
+                    snapped_edit_end_l = total_l
+            if snapped_edit_end_l >= base_ctx + played:
+                return False
     tail_frame = float(max(0, played - 1))
     if any(_patch_weight(p, tail_frame) > 0.0 for p, _, _ in visual_patches):
         return False
@@ -2151,122 +2237,135 @@ def build(
         src_local = min(max(0.0, src_local), max(0.0, trimmed_frames - 1e-6))
         return trim_in + src_local
 
-    if freeze is not None:
-        src_pick = media.window_at_fps(max(0, int(freeze["source_frame"]) - main_origin), 1, main_fps)[0]
-        held_frame = next(_frames(main_path, [src_pick], (width, height), fmt))
-        streams = None
-        patch_streams = []
-    elif fast is not None:
-        # Single-pass full-clip patch with trim: slice directly from patch@<id>.mp4 without base blending.
-        _, patch_dir, patch_entry = fast
-        patch_path = os.path.join(patch_dir or folder, patch_entry["video"]["file"])
-        p_fps = patch_entry["video"].get("fps") or FPS
-        p_start, p_count = media.window_at_fps(trim_in, visible, p_fps)
-        picks, _ = media._picks(p_start, p_count, p_fps, rate, Fraction(0))
-        picks = (picks + picks[-1:] * count)[:count]
-        streams = {clip_id: _frames(patch_path, picks, (width, height), fmt)}
-        patch_streams = []
-        held_frame = None
-    else:
-        used = _used(clip_id, switch)
-        streams = {}
-        for video in used:
-            entry = entries[video]
-            e_dir = entry_dirs.get(video, folder)
-            fps = entry["video"].get("fps") or FPS
-            e_origin = main_origin if video == clip_id else _patch_origin_frame(entry)
-            if retimed:
-                picks = [
-                    max(0, int(max(0.0, _source_frame_time(number) - e_origin) * float(fps) / FPS))
-                    for number in range(count)
-                ]
-            else:
-                v_start, v_count = media.window_at_fps(max(0, trim_in - e_origin), visible, fps)
-                picks, _ = media._picks(v_start, v_count, fps, rate, Fraction(0))
-                picks = (picks + picks[-1:] * count)[:count]
-            streams[video] = _frames(os.path.join(e_dir, entry["video"]["file"]), picks, (width, height), fmt)
-
-        patch_streams = []
-        base_context_frames = int(main_entry.get("context_frames") or 0)
-        for patch, patch_dir, patch_entry in visual_patches:
+    with contextlib.ExitStack() as decoder_stack:
+        if freeze is not None:
+            src_pick = media.window_at_fps(max(0, int(freeze["source_frame"]) - main_origin), 1, main_fps)[0]
+            with contextlib.closing(_frames(main_path, [src_pick], (width, height), fmt)) as freeze_frames:
+                held_frame = next(freeze_frames)
+            streams = None
+            patch_streams = []
+        elif fast is not None:
+            # Single-pass full-clip patch with trim: slice directly from patch@<id>.mp4 without base blending.
+            _, patch_dir, patch_entry = fast
+            patch_path = os.path.join(patch_dir or folder, patch_entry["video"]["file"])
             p_fps = patch_entry["video"].get("fps") or FPS
-            p_origin = _patch_origin_frame(patch_entry, base_context_frames=base_context_frames)
-            p_picks = []
-            for number in range(count):
-                frame_time = _source_frame_time(number)
-                if _patch_weight(patch, frame_time) > 0.0:
-                    center_time = frame_time if retimed else (trim_in + (number + 0.5) * FPS / float(rate))
-                    local_f = max(0.0, center_time - p_origin)
-                    p_picks.append(max(0, int(local_f * float(p_fps) / FPS)))
-            p_iter = _frames(os.path.join(patch_dir or folder, patch_entry["video"]["file"]), p_picks, (width, height), fmt)
-            spatial_mask = patch.get("spatial_mask")
-            if spatial_mask is None:
-                spatial_alpha = None
-                mask_cache = None
-                ordered_kfs = None
-            elif spatial_mask.get("keyframes"):
-                spatial_alpha = None
-                mask_cache = {}
-                ordered_kfs = sorted(spatial_mask["keyframes"], key=lambda kf: kf["frame"])
-            else:
-                spatial_alpha = _load_spatial_mask_yuv420(spatial_mask, width, height)
-                mask_cache = None
-                ordered_kfs = None
-            patch_streams.append((patch, p_iter, spatial_alpha, mask_cache, ordered_kfs))
-        held_frame = None
-
-    align = (switch or {}).get("align", {})
-    fd, temporary = tempfile.mkstemp(dir=folder, prefix=f".{name}.", suffix=".tmp.mp4")
-    os.close(fd)
-    try:
-        with av.open(temporary, mode="w") as container:
-            stream = media._add_video_stream(
-                container, rate, width, height, crf, space, media.CODEC_OF_STREAM.get(codec, "H.264"),
-                threads=media._export_encoder_threads(),
-            )
-            audio_stream = media._add_audio_stream(container, *mp4_sound) if mp4_sound is not None else None
-            for number in range(count):
-                if held_frame is not None:
-                    picture = held_frame
+            p_start, p_count = media.window_at_fps(trim_in, visible, p_fps)
+            picks, _ = media._picks(p_start, p_count, p_fps, rate, Fraction(0))
+            picks = (picks + picks[-1:] * count)[:count]
+            streams = {
+                clip_id: decoder_stack.enter_context(
+                    contextlib.closing(_frames(patch_path, picks, (width, height), fmt))
+                )
+            }
+            patch_streams = []
+            held_frame = None
+        else:
+            used = _used(clip_id, switch)
+            streams = {}
+            for video in used:
+                entry = entries[video]
+                e_dir = entry_dirs.get(video, folder)
+                fps = entry["video"].get("fps") or FPS
+                e_origin = main_origin if video == clip_id else _patch_origin_frame(entry)
+                if retimed:
+                    picks = [
+                        max(0, int(max(0.0, _source_frame_time(number) - e_origin) * float(fps) / FPS))
+                        for number in range(count)
+                    ]
                 else:
-                    arrays = {video: _aligned(next(frames), align.get(video), bits) for video, frames in streams.items()}
+                    v_start, v_count = media.window_at_fps(max(0, trim_in - e_origin), visible, fps)
+                    picks, _ = media._picks(v_start, v_count, fps, rate, Fraction(0))
+                    picks = (picks + picks[-1:] * count)[:count]
+                streams[video] = decoder_stack.enter_context(
+                    contextlib.closing(_frames(os.path.join(e_dir, entry["video"]["file"]), picks, (width, height), fmt))
+                )
+
+            patch_streams = []
+            base_context_frames = int(main_entry.get("context_frames") or 0)
+            for patch, patch_dir, patch_entry in visual_patches:
+                p_fps = patch_entry["video"].get("fps") or FPS
+                p_origin = _patch_origin_frame(patch_entry, base_context_frames=base_context_frames)
+                p_picks = []
+                for number in range(count):
                     frame_time = _source_frame_time(number)
-                    picture = arrays[clip_id]
-                    if switch is not None:
-                        for cut in switch["cuts"]:
-                            weight = layers.weight(switch, cut, frame_time)
-                            if weight <= 0:
-                                break
-                            incoming = arrays[cut["to"]]
-                            picture = incoming if weight >= 1 else picture.astype(np.float32) * (1 - weight) + incoming * weight
-                    for patch, p_iter, spatial_alpha, mask_cache, ordered_kfs in patch_streams:
-                        weight = _patch_weight(patch, frame_time)
-                        if weight <= 0.0:
-                            continue
-                        incoming = next(p_iter)
-                        frame_alpha = spatial_alpha
-                        if frame_alpha is None and mask_cache is not None:
-                            frame_alpha = _load_spatial_mask_yuv420(
-                                patch["spatial_mask"],
-                                width,
-                                height,
-                                frame=frame_time,
-                                _image_cache=mask_cache,
-                                _ordered_keyframes=ordered_kfs,
-                            )
-                        picture = _blend_patch_yuv(picture, incoming, weight, frame_alpha)
-                picture = np.clip(np.rint(picture), 0, (1 << bits) - 1).astype(np.uint16 if bits > 8 else np.uint8)
-                frame = av.VideoFrame.from_ndarray(picture, format=fmt)
-                set_video_color_properties(frame, space)
-                container.mux(stream.encode(frame))
-            container.mux(stream.encode(None))
-            if audio_stream is not None:
-                media._mux_audio(container, audio_stream, *mp4_sound)
-        media._replace_with_retry(temporary, path)
-        temporary = None
-    finally:
-        if temporary and os.path.exists(temporary):
-            os.remove(temporary)
+                    if _patch_weight(patch, frame_time) > 0.0:
+                        center_time = frame_time if retimed else (trim_in + (number + 0.5) * FPS / float(rate))
+                        local_f = max(0.0, center_time - p_origin)
+                        p_picks.append(max(0, int(local_f * float(p_fps) / FPS)))
+                p_iter = decoder_stack.enter_context(
+                    contextlib.closing(
+                        _frames(os.path.join(patch_dir or folder, patch_entry["video"]["file"]), p_picks, (width, height), fmt)
+                    )
+                )
+                spatial_mask = patch.get("spatial_mask")
+                if spatial_mask is None:
+                    spatial_alpha = None
+                    mask_cache = None
+                    ordered_kfs = None
+                elif spatial_mask.get("keyframes"):
+                    spatial_alpha = None
+                    mask_cache = {}
+                    ordered_kfs = sorted(spatial_mask["keyframes"], key=lambda kf: kf["frame"])
+                else:
+                    spatial_alpha = _load_spatial_mask_yuv420(spatial_mask, width, height)
+                    mask_cache = None
+                    ordered_kfs = None
+                patch_streams.append((patch, p_iter, spatial_alpha, mask_cache, ordered_kfs))
+            held_frame = None
+
+        align = (switch or {}).get("align", {})
+        fd, temporary = tempfile.mkstemp(dir=folder, prefix=f".{name}.", suffix=".tmp.mp4")
+        os.close(fd)
+        try:
+            with av.open(temporary, mode="w") as container:
+                stream = media._add_video_stream(
+                    container, rate, width, height, crf, space, media.CODEC_OF_STREAM.get(codec, "H.264"),
+                    threads=media._export_encoder_threads(),
+                )
+                audio_stream = media._add_audio_stream(container, *mp4_sound) if mp4_sound is not None else None
+                for number in range(count):
+                    if held_frame is not None:
+                        picture = held_frame
+                    else:
+                        arrays = {video: _aligned(next(frames), align.get(video), bits) for video, frames in streams.items()}
+                        frame_time = _source_frame_time(number)
+                        picture = arrays[clip_id]
+                        if switch is not None:
+                            for cut in switch["cuts"]:
+                                weight = layers.weight(switch, cut, frame_time)
+                                if weight <= 0:
+                                    break
+                                incoming = arrays[cut["to"]]
+                                picture = incoming if weight >= 1 else picture.astype(np.float32) * (1 - weight) + incoming * weight
+                        for patch, p_iter, spatial_alpha, mask_cache, ordered_kfs in patch_streams:
+                            weight = _patch_weight(patch, frame_time)
+                            if weight <= 0.0:
+                                continue
+                            incoming = next(p_iter)
+                            frame_alpha = spatial_alpha
+                            if frame_alpha is None and mask_cache is not None:
+                                frame_alpha = _load_spatial_mask_yuv420(
+                                    patch["spatial_mask"],
+                                    width,
+                                    height,
+                                    frame=frame_time,
+                                    _image_cache=mask_cache,
+                                    _ordered_keyframes=ordered_kfs,
+                                )
+                            picture = _blend_patch_yuv(picture, incoming, weight, frame_alpha)
+                    picture = np.clip(np.rint(picture), 0, (1 << bits) - 1).astype(np.uint16 if bits > 8 else np.uint8)
+                    frame = av.VideoFrame.from_ndarray(picture, format=fmt)
+                    set_video_color_properties(frame, space)
+                    container.mux(stream.encode(frame))
+                container.mux(stream.encode(None))
+                if audio_stream is not None:
+                    media._mux_audio(container, audio_stream, *mp4_sound)
+            decoder_stack.close()
+            media._replace_with_retry(temporary, path)
+            temporary = None
+        finally:
+            if temporary and os.path.exists(temporary):
+                os.remove(temporary)
 
     out_entry = {
         "stack": clip_id,

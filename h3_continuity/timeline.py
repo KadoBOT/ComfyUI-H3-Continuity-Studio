@@ -121,6 +121,7 @@ class Box:
     loop_to_start: bool = False
     prompt_spec: dict | None = None
     lora_overrides: list = field(default_factory=list)
+    color: str = ""
 
     def __post_init__(self):
         object.__setattr__(self, "_ready", True)
@@ -1009,13 +1010,30 @@ def _box(raw, n, requires=()):
     else:
         box_prompt = _text(raw.get("prompt"), f"box {n} prompt")
     lora_overrides = _lora_overrides(raw.get("lora_overrides"), n, requires)
+    color = _box_color(raw.get("color"), n)
     return Box(box_id, frames, box_prompt, seed, bool(raw.get("cut")),
                _image_slot(raw.get("first"), f"box {n} first frame"),
                _image_slot(raw.get("last"), f"box {n} last frame"), _previews(raw.get("previews", []), n),
                _changes(raw.get("plate_changes", []), n), raw.get("memory", "off"), raw.get("memories", []),
                bool(raw.get("new_scene")), raw.get("flf_refmods") is True,
                beat, ending_summary, story_outdated, prompt_origin, loop_to_start, validated_spec,
-               lora_overrides)
+               lora_overrides, color)
+
+
+_BOX_COLOR_RE = re.compile(r"\A#[0-9A-Fa-f]{6}\Z")
+
+
+def _box_color(raw, n):
+    if raw is None or raw == "":
+        return ""
+    if not isinstance(raw, str):
+        raise _error(f"box {n} color must be a #RRGGBB hex string")
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    if not _BOX_COLOR_RE.match(cleaned):
+        raise _error(f"box {n} color must be a #RRGGBB hex string")
+    return cleaned.upper()
 
 
 _LORA_OVERRIDE_KEYS = frozenset(("name", "strength_model", "strength_clip", "enabled"))
