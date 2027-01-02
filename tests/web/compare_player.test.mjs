@@ -93,9 +93,18 @@ function makeMediaDom() {
   };
 }
 
-const { ComparePlayer, DRIFT_THRESHOLD_SEC, COMPARE_FPS, formatCompareTimecode } = await import('../../web/h3c_compare_player.mjs');
+const {
+  ComparePlayer,
+  DRIFT_THRESHOLD_SEC,
+  COMPARE_FPS,
+  DEFAULT_LEAD_IN_SEC,
+  formatCompareTimecode,
+  resolveSectionCandidates,
+  canCompareTakes,
+  pickDefaultPair,
+  resolvePrecedingLeadIn,
+} = await import('../../web/h3c_compare_player.mjs');
 const { TakesPanel } = await import('../../web/h3c_takes.mjs');
-const { closeActiveTakeCompare } = await import('../../web/h3c_take_compare.mjs');
 const { Studio, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough } = await import('../../web/h3c_studio.mjs');
 const { idleWatch } = await import('../../web/h3c_render_watch.mjs');
 
@@ -147,7 +156,6 @@ test('TakesPanel renders Compare button on saved take rows and dispatches h3c-co
     assert.equal(received.inUseVideo.filename, 't0.mp4');
     assert.equal(received.usable, true);
   } finally {
-    closeActiveTakeCompare();
     media.restore();
   }
 });
@@ -2181,6 +2189,378 @@ test('ComparePlayer handles emptied while playing, rejected play(), Studio rever
 
     cmp.destroy();
     player.destroy();
+  } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer Flip mode toggles A/B visibility via button, flipAB(), and stage click while preserving playhead', () => {
+  const media = makeMediaDom();
+  try {
+    const layouts = [];
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+      labelA: 'A · Active',
+      labelB: 'B · Saved',
+      onLayoutChange: (l) => layouts.push(l),
+    });
+    player.seek(1.5);
+    player.play();
+    assert.equal(player.paused, false);
+
+    player.flipButton.click();
+    assert.equal(player.layout, 'flip');
+    assert.equal(player.root.dataset.layout, 'flip');
+    assert.equal(player.flipButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(player.wipeButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(player.sideBySideButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(player.divider.hidden, true);
+    assert.equal(player.flipSide, 'a');
+    assert.equal(player.paneA.hidden, false);
+    assert.equal(player.paneB.hidden, true);
+    assert.match(player.tagA.textContent, /\(F to flip\)/);
+    assert.equal(player.currentTime, 1.5);
+    assert.equal(player.paused, false);
+
+    player.flipAB();
+    assert.equal(player.flipSide, 'b');
+    assert.equal(player.paneA.hidden, true);
+    assert.equal(player.paneB.hidden, false);
+    assert.match(player.tagB.textContent, /\(F to flip\)/);
+
+    // Stage click flips back to A
+    player.stage.dispatchEvent({ type: 'click', target: player.stage });
+    assert.equal(player.flipSide, 'a');
+    assert.equal(player.paneA.hidden, false);
+    assert.equal(player.paneB.hidden, true);
+    assert.deepEqual(layouts, ['flip']);
+
+    player.destroy();
+  } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer Take A / Take B pickers allow arbitrary pairs, auto-swap on collision, and hide when < 2 candidates', () => {
+  const media = makeMediaDom();
+  try {
+    const changes = [];
+    const candidates = [
+      { key: 'in_use', label: 'Active (seed 10)', isActive: true, usable: true, video: output('t0.mp4'), url: '/view/t0.mp4' },
+      { key: 'takes/t1', label: 'Take 1 (seed 11)', isActive: false, usable: true, video: output('t1.mp4'), url: '/view/t1.mp4' },
+      { key: 'takes/t2', label: 'Take 2 (seed 12)', isActive: false, usable: true, video: output('t2.mp4'), url: '/view/t2.mp4' },
+    ];
+    const player = new ComparePlayer({
+      srcA: '/view/t0.mp4',
+      srcB: '/view/t1.mp4',
+      candidates,
+      indexA: 0,
+      indexB: 1,
+      onCandidatesChange: (payload) => changes.push(payload),
+    });
+
+    assert.equal(player.pickersGroup.hidden, false);
+    assert.equal(player.selectA.value, '0');
+    assert.equal(player.selectB.value, '1');
+
+    // Pick Take 2 for slot B (arbitrary pair: Active vs Take 2)
+    player.setTakeB(2);
+    assert.equal(player.indexA, 0);
+    assert.equal(player.indexB, 2);
+    assert.equal(player.videoB.getAttribute('src'), '/view/t2.mp4');
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].takeB.key, 'takes/t2');
+
+    // Pick Take 1 for slot A (arbitrary pair: Take 1 vs Take 2 — neither active)
+    player.setTakeA(1);
+    assert.equal(player.indexA, 1);
+    assert.equal(player.indexB, 2);
+    assert.equal(player.videoA.getAttribute('src'), '/view/t1.mp4');
+
+    // Selecting slot B's current index in slot A auto-swaps slots
+    player.setTakeA(2);
+    assert.equal(player.indexA, 2);
+    assert.equal(player.indexB, 1);
+    assert.equal(player.videoA.getAttribute('src'), '/view/t2.mp4');
+    assert.equal(player.videoB.getAttribute('src'), '/view/t1.mp4');
+
+    // Updating with < 2 candidates hides pickers cleanly
+    player.updateSources({ candidates: [] });
+    assert.equal(player.pickersGroup.hidden, true);
+    player.destroy();
+  } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer continuity Lead-in audition supports preceding clip & patch prefix, scrubs across CUT, and releases all 4 video elements', () => {
+  const media = makeMediaDom();
+  try {
+    const editor = {
+      state: {
+        fps: 24,
+        boxes: [
+          { id: 'box-1', frames: 81 },
+          { id: 'box-2', frames: 81, patches: [{ id: 'p1', in_frame: 36 }] },
+        ],
+      },
+      host: { viewUrl: (f) => `/view/${f.filename}` },
+      statusOf(b) {
+        if (b.id === 'box-1') return { video: { file: output('clip1.mp4'), frames: 81, fps: 24 } };
+        if (b.id === 'box-2') return { video: { file: output('clip2.mp4'), frames: 81, fps: 24 } };
+        return null;
+      },
+    };
+    const clipLead = resolvePrecedingLeadIn(editor, { kind: 'box', boxId: 'box-2' });
+    assert.equal(clipLead.available, true);
+    assert.equal(clipLead.url, '/view/clip1.mp4');
+    assert.equal(clipLead.durationSec, DEFAULT_LEAD_IN_SEC);
+
+    const firstClipLead = resolvePrecedingLeadIn(editor, { kind: 'box', boxId: 'box-1' });
+    assert.equal(firstClipLead.available, false, 'clip 1 has no preceding clip for lead-in');
+
+    const patchLead = resolvePrecedingLeadIn(editor, { kind: 'patch', boxId: 'box-2', patchId: 'p1' });
+    assert.equal(patchLead.available, true);
+    assert.equal(patchLead.url, '/view/clip2.mp4');
+    assert.equal(patchLead.endSec, 1.5);
+    assert.equal(patchLead.durationSec, DEFAULT_LEAD_IN_SEC);
+
+    const leadChanges = [];
+    const player = new ComparePlayer({
+      srcA: '/view/t0.mp4',
+      srcB: '/view/t1.mp4',
+      leadIn: clipLead,
+      leadInEnabled: false,
+      onLeadInChange: (v) => leadChanges.push(v),
+    });
+    player.videoA.duration = 4.0;
+    player.videoB.duration = 4.0;
+
+    assert.equal(player.leadInButton.hidden, false);
+    assert.equal(player.leadInButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(player.cutTickEl.hidden, true);
+
+    player.toggleLeadIn();
+    assert.equal(player.leadInEnabled, true);
+    assert.equal(player.leadInButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(player.cutTickEl.hidden, false);
+    assert.deepEqual(leadChanges, [true]);
+
+    // Seek into lead-in window (virtualTime = 0.4s < 1.0s)
+    player.seekVirtual(0.4);
+    assert.equal(player.inLeadInPhase, true);
+    assert.equal(player.leadWrapA.hidden, false);
+    assert.equal(player.leadWrapB.hidden, true, 'wipe mode shows single full-frame lead-in overlay');
+    player.setLayout('side-by-side');
+    assert.equal(player.leadWrapB.hidden, false, 'side-by-side mode shows both lead-in overlays');
+    player.setLayout('wipe');
+    assert.equal(player.videoA.muted, true, 'take audio muted during lead-in');
+    assert.equal(player.videoB.muted, true);
+
+    // Seek past CUT into take window (virtualTime = 2.2s -> take time 1.2s)
+    player.seekVirtual(2.2);
+    assert.equal(player.inLeadInPhase, false);
+    assert.equal(player.leadWrapA.hidden, true);
+    assert.equal(player.leadWrapB.hidden, true);
+    assert.ok(Math.abs(player.currentTime - 1.2) < 0.01);
+
+    // release() releases all 4 video elements (videoA, videoB, leadVideoA, leadVideoB)
+    player.release();
+    assert.equal(player.videoA.getAttribute('src'), null);
+    assert.equal(player.videoB.getAttribute('src'), null);
+    assert.equal(player.leadVideoA.getAttribute('src'), null);
+    assert.equal(player.leadVideoB.getAttribute('src'), null);
+    player.destroy();
+  } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer highlights [In, Out] range on scrubber and enforces range loop bounds', () => {
+  const media = makeMediaDom();
+  try {
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+    });
+    player.videoA.duration = 4.0;
+    player.videoB.duration = 4.0;
+    player.setRange({ inFrame: 24, outFrame: 60, fps: 24 });
+    assert.equal(player.rangeFillEl.hidden, false);
+    const bounds = player._loopBoundsSec();
+    assert.equal(bounds.startSec, 1.0);
+    assert.equal(bounds.endSec, 2.5);
+    assert.equal(bounds.isSubRange, true);
+
+    player.setRange(null);
+    assert.equal(player.rangeFillEl.hidden, true);
+    assert.equal(player._loopBoundsSec().startSec, 0);
+    assert.equal(player._loopBoundsSec().isSubRange, false);
+    player.destroy();
+  } finally {
+    media.restore();
+  }
+});
+
+test('Studio unifies Takes header Compare A/B, per-take Compare, and Stage toolbar Compare A/B with persisted prefs and keyboard shortcuts', async () => {
+  const media = makeMediaDom();
+  try {
+    const take = (n) => ({
+      folder: `takes/t${n}`, created: `2026-12-19T10:0${n}:00`, seed: 100 + n, usable: true,
+      video: output(`t${n}.mp4`),
+    });
+    const takesResponse = {
+      ok: true,
+      bridge: null,
+      box: { in_use: take(0), takes: [take(1), take(2)], warnings: [] },
+    };
+    const editor = {
+      state: { fps: 24, boxes: [{ id: 'box-1', frames: 81 }, { id: 'box-2', frames: 81 }] },
+      selected: 1,
+      stale: false,
+      activeTab: 'takes',
+      status: {
+        ok: true,
+        boxes: [
+          { id: 'box-1', status: 'done', video: { file: output('clip1.mp4'), frames: 81, fps: 24 } },
+          { id: 'box-2', status: 'done', video: { file: output('t0.mp4'), frames: 81, fps: 24 } },
+        ],
+      },
+      host: {
+        projectAttached: false,
+        takes: async () => takesResponse,
+        viewUrl: (f) => `/view/${f.filename}`,
+      },
+      box() { return this.state.boxes[this.selected]; },
+      statusOf(box) { return this.status.boxes.find((item) => item.id === box?.id); },
+      activeRange() { return null; },
+    };
+    const panel = new TakesPanel(editor);
+    editor.takes = panel;
+    panel.render();
+    await settle();
+
+    // 1. Takes section header Compare A/B dispatches h3c-compare-take with candidates & default pair (no modal)
+    let headerDetail = null;
+    panel.root.addEventListener('h3c-compare-take', (ev) => { headerDetail = ev.detail; });
+    assert.equal(panel.boxSection.compareButton.hidden, false);
+    panel.boxSection.compareButton.click();
+    assert.ok(headerDetail, 'Takes header Compare A/B dispatches h3c-compare-take');
+    assert.equal(headerDetail.openedModal, undefined, 'no modal is opened');
+    assert.equal(headerDetail.candidates.length, 3);
+    assert.equal(headerDetail.indexA, 0);
+    assert.equal(headerDetail.indexB, 1);
+
+    // 2. Stage toolbar switchTake() launches inline ComparePlayer even when studio.chosen is null
+    const studio = Object.create(Studio.prototype);
+    studio.root = document.createElement('div');
+    studio.screen = document.createElement('div');
+    studio.host = { editor, viewUrl: (f) => `/view/${f.filename}` };
+    studio.view = 'take';
+    studio.chosen = null;
+    studio.comparePlayer = null;
+    studio.focusPage = null;
+    studio._compareLayout = 'wipe';
+    studio._compareWipe = 50;
+    studio._compareAudio = 'a';
+    studio._compareSwapped = false;
+    studio._compareLeadIn = false;
+    studio.activePlayer = () => studio.comparePlayer ? { kind: 'compare', player: studio.comparePlayer } : null;
+    studio._mediaOf = () => null;
+    studio._isMediaPlaying = () => false;
+    studio.setScreen = (node) => { studio.screen.replaceChildren(node); };
+    studio.chosenLabel = (c) => c?.label || 'Saved';
+    studio.syncTransport = () => {};
+    studio.syncPlayhead = () => {};
+    studio.syncVideoLoop = () => {};
+    studio._effectivePlaybackRate = () => 1;
+    studio.shuttleSpeed = 0;
+    studio.shortcutMode = () => studio._shortcutMode ?? 'single';
+    studio.setView = (next) => {
+      studio.view = next;
+      if (next === 'compare' && studio.chosen) {
+        studio.showCompare(
+          studio.host.viewUrl(studio.chosen.videoA ?? studio.chosen.inUseVideo),
+          studio.host.viewUrl(studio.chosen.video),
+          { chosen: studio.chosen, boxId: studio.chosen.box, canUseB: studio._canUseComparedTake(studio.chosen) },
+        );
+      }
+    };
+
+    studio.switchTake();
+    assert.equal(studio.view, 'compare');
+    assert.ok(studio.comparePlayer, 'Stage toolbar Compare A/B mounts inline ComparePlayer');
+    assert.equal(studio.comparePlayer.candidates.length, 3);
+
+    // 3. Stage keyboard shortcuts: 3 -> flip, F -> flipAB, S -> swap, P -> leadIn, M -> mute; Tab never flips
+    const press = (key, extra = {}) => {
+      const ev = {
+        type: 'keydown',
+        key,
+        code: extra.code || '',
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        repeat: false,
+        isComposing: false,
+        defaultPrevented: false,
+        target: studio.root,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() {},
+        ...extra,
+      };
+      studio.key(ev);
+      return ev;
+    };
+    press('3', { code: 'Digit3' });
+    assert.equal(studio.comparePlayer.layout, 'flip');
+    assert.equal(studio._compareLayout, 'flip');
+
+    const sideBefore = studio.comparePlayer.flipSide;
+    press('Tab', { code: 'Tab' });
+    assert.equal(studio.comparePlayer.flipSide, sideBefore, 'Tab must never flip A/B');
+
+    press('f', { code: 'KeyF' });
+    assert.notEqual(studio.comparePlayer.flipSide, sideBefore, 'F flips A/B');
+
+    press('s', { code: 'KeyS' });
+    assert.equal(studio.comparePlayer.swapped, true);
+    assert.equal(studio._compareSwapped, true);
+
+    press('p', { code: 'KeyP' });
+    assert.equal(studio.comparePlayer.leadInEnabled, true);
+    assert.equal(studio._compareLeadIn, true);
+
+    press('m', { code: 'KeyM' });
+    assert.equal(studio.comparePlayer.audioSource, 'mute');
+    assert.equal(studio._compareAudio, 'mute');
+
+    // shortcutMode = 'off' disables single-character compare shortcuts
+    studio._shortcutMode = 'off';
+    const sideInOff = studio.comparePlayer.flipSide;
+    press('f', { code: 'KeyF' });
+    assert.equal(studio.comparePlayer.flipSide, sideInOff, 'F ignored when shortcutMode is off');
+    studio._shortcutMode = 'single';
+
+    // 4. Switching Take B to the active take disables Use Take B
+    studio.comparePlayer.setTakeB(0);
+    assert.equal(studio.chosen.isActiveB, true);
+    assert.equal(studio._canUseComparedTake(studio.chosen), false);
+    assert.equal(studio.comparePlayer.useBButton.disabled, true);
+
+    // 5. Preferences persist when exiting and re-opening compare
+    studio.comparePlayer.destroy();
+    studio.comparePlayer = null;
+    studio.screen.replaceChildren();
+    studio.setView('compare');
+    assert.equal(studio.comparePlayer.layout, 'flip');
+    assert.equal(studio.comparePlayer.swapped, true);
+    assert.equal(studio.comparePlayer.leadInEnabled, true);
+    assert.equal(studio.comparePlayer.audioSource, 'mute');
+
+    studio.comparePlayer.destroy();
   } finally {
     media.restore();
   }

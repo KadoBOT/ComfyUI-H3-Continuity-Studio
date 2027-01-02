@@ -37,6 +37,26 @@ The **Overlaps** row identifies pairs by clip number. Select a pair to open its 
 
 The trash icon in a lane header deletes it immediately when empty. A lane with clips, audio or text asks for confirmation. **Undo** restores its contents, placement and switches. Deleting a lane keeps its media files.
 
+### Locking video, audio, and text lanes
+
+Lock any video, audio, or timed-text lane to protect finalized cuts, music, or transcripts from accidental edits while you work on other lanes. Lock state persists in the project (`tracks[].locked: true`, omitted when unlocked) across saves, checkpoints, and reloads.
+
+- **Where to lock and unlock:**
+    - **Classic Track Editor (`Expand video lanes`):** Click the **padlock** button in any video, audio, or text lane header.
+    - **Classic Audio Lanes:** Click the **padlock** button next to **M** (Mute) and **S** (Solo) in the audio lane header.
+    - **Expanded Timeline:** Click the **padlock** button in any **Video** lane header or in the `68px` **Audio** rail header beside **M** and **S** (and on text lane headers when shown).
+    - **Keyboard shortcut:** Press ++alt+l++ (active in every shortcut mode; ++alt+shift+l++ also works in **Single key** and **Off** modes, while **Require Alt+Shift** keeps ++alt+shift+l++ for shuttle forward) to toggle lock on the currently selected video, audio, or text lane.
+- **Visual cue:** Locked lanes show an amber padlock, dimmed header controls with disabled add/delete buttons, and a subtle diagonal hatch overlay across the lane body.
+- **Blocked edit actions:** While a lane is locked, Studio blocks mutations on that lane with a toast notice (and the [Timeline HTTP API](../automation/api.md#revisions-plans-and-idempotency) / [MCP](../automation/mcp.md) return `409 track_locked`):
+    - *Video lanes:* moving or dragging clips onto or off the lane, trimming, slipping, sliding, resizing, splitting, duplicating, retiming, deleting clips, adding clips or dropping video files onto the lane, and deleting the lane.
+    - *Audio lanes:* dragging/moving, trimming/resizing, replacing or dropping audio files, editing gain/fade/timing settings, deleting audio clips, and deleting the lane.
+    - *Text lanes:* editing timed-text cues/settings on the lane and deleting the lane.
+- **Actions that remain available:**
+    - **Selection and inspection:** Click any clip, audio clip, or text lane on a locked track to inspect its settings.
+    - **Playback and scrubbing:** Play, shuttle, step frames, and scrub the playhead across locked lanes normally.
+    - **Audio auditioning:** **M** (Mute) and **S** (Solo) stay interactive on locked audio lanes so you can isolate or silence protected soundtracks while editing other lanes.
+    - **Independent sequence-clock lock:** Persistent lane locking (`tracks[].locked`) is separate from an uploaded recording's per-clip [Locked to the sequence clock](../sound/audio.md#locked-to-the-sequence-clock) setting (`audio_clips[].locked`).
+
 Existing projects keep their old layout until you add a typed lane. That edit converts their clips to one video lane at the same times and retains existing layers, audio and text. Simply opening a project does not migrate it.
 
 Clip placement, audio and text use the Timeline clock. An insertion bridge pauses that clock globally while its extra movie frames play; every track resumes at the same authored time. An audio lane set to [play through bridges](../sound/audio.md#plays-through-bridges) is the exception: it keeps running, so the clips after the bridge hear it later. Output length is the latest clip end plus inserted bridges. A missing visible take prevents a complete export; the partial preview labels missing footage.
