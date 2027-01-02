@@ -105,6 +105,37 @@ def _current_step_info(state: Any, steps: list[Any], current_index: int) -> dict
     }
 
 
+_SUMMARY_COLUMNS = (
+    "id",
+    "sequence",
+    "project_id",
+    "title",
+    "state",
+    "mode",
+    "timeline_node",
+    "context_frames",
+    "total_steps",
+    "current_index",
+    "completed_steps",
+    "current_prompt_id",
+    "pause_requested",
+    "cancel_requested",
+    "pause_reason",
+    "request_key",
+    "error_json",
+    "steps_json",
+    "created",
+    "updated",
+    "finished",
+)
+_SUMMARY_COLS_SQL = ", ".join(_SUMMARY_COLUMNS)
+_ACTIVE_PROMPT_IDS_SQL = (
+    "SELECT current_prompt_id FROM studio_batches "
+    "WHERE state IN ('queued', 'running', 'paused') "
+    "AND current_prompt_id IS NOT NULL"
+)
+
+
 def public_summary(row: dict[str, Any], *, include_steps: bool = False) -> dict[str, Any]:
     """Build a public batch summary dict; never includes graph_json or base_timeline_json."""
     steps = _decode_json(row.get("steps_json"), [])
@@ -269,7 +300,7 @@ def insert_batch(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     with studio_db.transaction() as db:
         if request_key is not None:
             existing_key = db.execute(
-                "SELECT * FROM studio_batches WHERE request_key = ?",
+                f"SELECT {_SUMMARY_COLS_SQL}, request_digest FROM studio_batches WHERE request_key = ?",
                 (request_key,),
             ).fetchone()
             if existing_key is not None:
@@ -283,8 +314,8 @@ def insert_batch(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 
         if state in ACTIVE_STATES:
             existing_active = db.execute(
-                """
-                SELECT * FROM studio_batches
+                f"""
+                SELECT {_SUMMARY_COLS_SQL} FROM studio_batches
                 WHERE sequence = ? AND state IN ('queued', 'running', 'paused')
                 LIMIT 1
                 """,
@@ -337,7 +368,10 @@ def insert_batch(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
                 finished,
             ),
         )
-        row = db.execute("SELECT * FROM studio_batches WHERE id = ?", (batch_id,)).fetchone()
+        row = db.execute(
+            f"SELECT {_SUMMARY_COLS_SQL} FROM studio_batches WHERE id = ?",
+            (batch_id,),
+        ).fetchone()
         return public_summary(dict(row), include_steps=True), True
 
 
@@ -345,8 +379,13 @@ def get_batch(batch_id: str, *, include_graph: bool = False) -> dict[str, Any] |
     """Fetch a batch summary by ID. Includes raw graph_json/base_timeline_json only if include_graph=True."""
     if not isinstance(batch_id, str) or not batch_id:
         return None
+    cols = (
+        f"{_SUMMARY_COLS_SQL}, graph_json, base_timeline_json, request_digest"
+        if include_graph
+        else _SUMMARY_COLS_SQL
+    )
     with studio_db.connect() as db:
-        row = db.execute("SELECT * FROM studio_batches WHERE id = ?", (batch_id,)).fetchone()
+        row = db.execute(f"SELECT {cols} FROM studio_batches WHERE id = ?", (batch_id,)).fetchone()
     if row is None:
         return None
     data = dict(row)
@@ -373,7 +412,7 @@ def list_batches(
         clauses.append("state IN ('queued', 'running', 'paused')")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = (
-        f"SELECT * FROM studio_batches {where} "
+        f"SELECT {_SUMMARY_COLS_SQL} FROM studio_batches {where} "
         "ORDER BY CASE WHEN state IN ('queued', 'running', 'paused') THEN 0 ELSE 1 END ASC, "
         "CASE WHEN state IN ('queued', 'running', 'paused') THEN created END ASC, "
         "updated DESC, rowid DESC"
@@ -381,6 +420,13 @@ def list_batches(
     with studio_db.connect() as db:
         rows = db.execute(sql, params).fetchall()
     return [public_summary(dict(row), include_steps=False) for row in rows]
+
+
+def _list_active_prompt_ids() -> set[str]:
+    """Return non-empty current_prompt_id values for all active batches."""
+    with studio_db.connect() as db:
+        rows = db.execute(_ACTIVE_PROMPT_IDS_SQL).fetchall()
+    return {row["current_prompt_id"] for row in rows if row["current_prompt_id"]}
 
 
 def update_batch(
@@ -392,7 +438,10 @@ def update_batch(
     """Apply allowed column updates to a batch and optionally prune terminal payloads & old rows."""
     now = time.time()
     with studio_db.transaction() as db:
-        row = db.execute("SELECT * FROM studio_batches WHERE id = ?", (batch_id,)).fetchone()
+        row = db.execute(
+            "SELECT state, sequence, finished FROM studio_batches WHERE id = ?",
+            (batch_id,),
+        ).fetchone()
         if row is None:
             raise BatchError("batch_not_found", f"Batch {batch_id!r} not found.", status=404)
         existing = dict(row)
@@ -472,7 +521,10 @@ def update_batch(
         if prune_terminal and new_state in TERMINAL_STATES:
             _prune_terminal_rows_in_tx(db, existing["sequence"])
 
-        updated_row = db.execute("SELECT * FROM studio_batches WHERE id = ?", (batch_id,)).fetchone()
+        updated_row = db.execute(
+            f"SELECT {_SUMMARY_COLS_SQL} FROM studio_batches WHERE id = ?",
+            (batch_id,),
+        ).fetchone()
         return public_summary(dict(updated_row), include_steps=True)
 
 
@@ -586,7 +638,7 @@ def cancel_paused_for_sequence_in_tx(db, sequence: str) -> tuple[list[str], list
         [error_json, now, now, *ids],
     )
     updated_rows = db.execute(
-        f"SELECT * FROM studio_batches WHERE id IN ({placeholders})",
+        f"SELECT {_SUMMARY_COLS_SQL} FROM studio_batches WHERE id IN ({placeholders})",
         ids,
     ).fetchall()
     summaries = [public_summary(dict(row), include_steps=True) for row in updated_rows]
@@ -1771,8 +1823,8 @@ def _normalize_create_payload(body: dict[str, Any]) -> dict[str, Any]:
 def _find_active_batch_for_sequence(sequence: str) -> dict[str, Any] | None:
     with studio_db.connect() as db:
         row = db.execute(
-            """
-            SELECT * FROM studio_batches
+            f"""
+            SELECT {_SUMMARY_COLS_SQL} FROM studio_batches
             WHERE sequence = ? AND state IN ('queued', 'running', 'paused')
             LIMIT 1
             """,
@@ -1816,7 +1868,7 @@ def _get_active_batch_status() -> dict[str, Any] | None:
 def _list_unfinished_batches() -> list[dict[str, Any]]:
     with studio_db.connect() as db:
         rows = db.execute(
-            "SELECT * FROM studio_batches WHERE state IN ('queued', 'running') ORDER BY created ASC"
+            f"SELECT {_SUMMARY_COLS_SQL} FROM studio_batches WHERE state IN ('queued', 'running') ORDER BY created ASC"
         ).fetchall()
     return [public_summary(dict(row), include_steps=True) for row in rows]
 
@@ -2957,8 +3009,7 @@ class StudioBatchRunner:
             "active_batch_id": active_batch_id,
         }
         if sequence:
-            all_active = await asyncio.to_thread(list_batches, include_finished=False)
-            exclude_ids = {b["current_prompt_id"] for b in all_active if b.get("current_prompt_id")}
+            exclude_ids = await asyncio.to_thread(_list_active_prompt_ids)
             result["sequence_prompts"] = active_sequence_prompts(
                 self.instance,
                 sequence,
