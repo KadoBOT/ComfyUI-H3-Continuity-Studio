@@ -198,6 +198,7 @@ function stepRvfc(video, deltaMs = 16) {
 }
 
 const {
+  SCOPE_STYLE_ID,
   SCOPE_MODES,
   SCOPE_SAMPLE_MAX_WIDTH,
   SCOPE_SAMPLE_MAX_HEIGHT,
@@ -877,4 +878,35 @@ test('ComparePlayer rebinds rVFC across _enterTakePhaseFromLeadIn(), refreshes o
   assert.ok(player.scopesDrawer._latestEntries.some((e) => e.id === 'a'), 'setLeadInConfig refreshed scopes to Take A');
 
   player.destroy();
+});
+
+test('VideoScopesDrawer stylesheet wraps mode and source tabs within narrow viewports while preserving coarse-pointer targets', (t) => {
+  resetHarness(t);
+  const drawer = new VideoScopesDrawer({ storageNamespace: 'css-wrap-test', compareMode: true });
+  const styleEl = document.getElementById(SCOPE_STYLE_ID);
+  assert.ok(styleEl, 'scope stylesheet injected into document.head');
+  const css = styleEl.textContent;
+
+  const headerGroupsRule = /\.h3csc-header-left,\s*\.h3csc-header-right\s*\{[^}]*\}/.exec(css)?.[0] ?? '';
+  assert.match(headerGroupsRule, /flex-wrap:\s*wrap/i, 'header left/right groups allow wrapping');
+  assert.match(headerGroupsRule, /max-width:\s*100%/i, 'header left/right groups constrain max-width to 100%');
+
+  const tabContainersRule = /\.h3csc-tabs,\s*\.h3csc-sources\s*\{[^}]*\}/.exec(css)?.[0] ?? '';
+  assert.match(tabContainersRule, /flex-wrap:\s*wrap/i, '.h3csc-tabs and .h3csc-sources wrap onto multiple rows when narrow');
+  assert.match(tabContainersRule, /max-width:\s*100%/i, '.h3csc-tabs and .h3csc-sources constrain max-width to 100%');
+
+  const coarseIdx = css.indexOf('@media (pointer: coarse)');
+  const narrowIdx = css.indexOf('@media (max-width: 600px)');
+  assert.ok(coarseIdx >= 0, 'coarse-pointer media query present');
+  assert.ok(narrowIdx > coarseIdx, 'max-width: 600px media query follows pointer: coarse to override horizontal padding');
+
+  const coarseBlock = css.slice(coarseIdx, narrowIdx);
+  assert.match(coarseBlock, /min-height:\s*36px/i, 'coarse-pointer keeps 36px touch-friendly tab height');
+
+  const forcedIdx = css.indexOf('@media (forced-colors: active)');
+  const narrowBlock = css.slice(narrowIdx, forcedIdx > narrowIdx ? forcedIdx : css.length);
+  assert.match(narrowBlock, /\.h3csc-header\s*\{[^}]*padding:\s*4px\s+8px[^}]*gap:\s*6px/i, 'narrow viewport tightens header padding and gap');
+  assert.match(narrowBlock, /\.h3csc-tab,\s*\.h3csc-source-btn\s*\{[^}]*padding:\s*4px\s+8px/i, 'narrow viewport tightens horizontal tab padding to 4px 8px');
+
+  drawer.destroy();
 });

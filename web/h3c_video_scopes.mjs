@@ -995,13 +995,16 @@ const CSS = `
   flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
+  max-width: 100%;
 }
 .h3csc-tabs,
 .h3csc-sources {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 2px;
   padding: 2px;
+  max-width: 100%;
   border-radius: var(--h3c-control-radius, 6px);
   background: var(--h3c-surface-recessed, #12151b);
   border: 1px solid var(--h3c-border, #2c313c);
@@ -1191,6 +1194,20 @@ const CSS = `
   .h3csc-source-btn {
     min-height: 36px;
     padding: 4px 10px;
+  }
+}
+@media (max-width: 600px) {
+  .h3csc-header {
+    padding: 4px 8px;
+    gap: 6px;
+  }
+  .h3csc-header-left,
+  .h3csc-header-right {
+    gap: 6px;
+  }
+  .h3csc-tab,
+  .h3csc-source-btn {
+    padding: 4px 8px;
   }
 }
 @media (forced-colors: active) {
