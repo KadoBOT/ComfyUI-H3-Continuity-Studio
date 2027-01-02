@@ -51,6 +51,8 @@ Live `extract` flags (`tools/training/dataset.py`):
 | `--split-seed` | Override deterministic train/test split seed (default `42`). |
 | `--max-per-sequence` | Cap extracted samples per sequence (default `16`). |
 
+> **Studio dataset export:** To curate and export an `h3c-dataset-v1` bundle directly from Studio (**Project settings → Advanced & maintenance → Export dataset**), including **Continuation clips only** and the checked-by-default **Include parent clips for continuation pairs (even if filtered out)** (`include_lineage_parents`) toggle, see [Exporting a dataset from Studio](../../guide/continuity/training-and-weights.md#exporting-a-dataset-from-studio) and [Export dataset](../../guide/output/full-video-and-projects.md#export-dataset).
+
 ### 2. Inspect Resolved Runtime Plan & Train (Local CUDA or Colab)
 
 ```bash
@@ -97,11 +99,11 @@ Live `train` flags (`tools/training/train.py`):
 | `--checkpoint-every` | Save resumable `dit_lora` checkpoint every `N` steps (`0` disables; overrides `training.checkpoint_every`). |
 | `--eval-every` | Run `dit_lora` validation snapshot every `N` steps (`0` disables mid-loop eval; overrides `evaluation.eval_every`). |
 | `--resume` | Resume `dit_lora` training from `'latest'` or an explicit checkpoint path under `<output_dir>/checkpoints/`. |
-| `--allow-regression` | Allow packaging when post-training validation metrics regress relative to baseline. **Cannot override non-finite (`NaN`/`Inf`) metrics.** |
+| `--allow-regression` | Allow packaging when post-training validation metrics regress relative to baseline. **Cannot override non-finite (`NaN`/`Inf`) metrics or non-overridable invariants (`max_carry_err == 0.0`).** |
 | `--dry-run` | Resolve config and runtime plan as JSON without training. |
 | `--package` | Package output artifact into `h3_continuity/weights/manifest.json` after training. |
 
-Training writes `<output_dir>/<recipe>_results.json` containing `recipe`, `artifact`, `sha256`, `dataset`, `runtime_plan`, `hardware`, `metrics`, `checkpoints`, `selected_best_step`, and `regression_gate`. If validation metrics contain any non-finite (`NaN`/`Inf`) value, `evaluate_regression_gate()` blocks packaging even when `--allow-regression` is passed.
+Training writes `<output_dir>/<recipe>_results.json` containing `recipe`, `artifact`, `sha256`, `dataset`, `runtime_plan`, `hardware`, `metrics`, `checkpoints`, `selected_best_step`, and `regression_gate`. `evaluate_regression_gate()` applies the per-kind `GATE_PROFILES` rules (`tools/training/gates.py`) described under [Per-Kind Regression Gate Profiles](#per-kind-regression-gate-profiles-toolstraininggatespy) and blocks packaging if any tracked metric regresses, if no metric improves, if any value is non-finite (`NaN`/`Inf`), or if a non-overridable invariant (`max_carry_err == 0.0`) fails; `--allow-regression` only overrides finite metric regressions.
 
 ### 3. Evaluate Trained Artifacts
 
@@ -136,7 +138,14 @@ Live `evaluate` flags (`tools/training/evaluate.py` and `h3_continuity/benchmark
 | Core | `--config` (required), `--artifact` (required), `--output` (optional JSON report path). |
 | Held-out dataset evaluation | `--dataset`, `--hf-cache`, `--target` (`auto\|local\|colab`), `--precision` (`auto\|bf16\|fp16\|fp32`), `--vram-budget-gb`, `--block-streaming` / `--no-block-streaming`, `--dit-checkpoint`, `--vae-checkpoint`, `--allow-regression` / `--no-allow-regression` (non-finite metrics cannot be overridden). |
 | Sequence temporal benchmark | `--sequence` (saved sequence folder with `manifest.json`), `--baseline` (baseline sequence folder, requires `--sequence`), `--every` (frame stride, default `8`), `--plugin` (repeatable: `ssim`, `lpips`, `face_similarity`, `all`). |
-| Threshold & regression gates | `--max-delta-e`, `--max-mean-delta-e`, `--max-crackle`, `--max-crush16`, `--max-seam-luma-step`, `--max-overlap-mad`, `--max-boundary-frame-mae`, `--max-chroma-step`, `--max-wb-shift`, `--max-audio-rms-step-db`, `--max-audio-sample-jump`, `--max-audio-overlap-lag-ms`, `--min-audio-overlap-correlation`, `--max-phase-mean-delta`, `--max-phase-spread-delta`, `--max-motion-speed-ratio`, `--min-motion-speed-ratio`, `--min-ssim`, `--max-lpips`, `--min-face-similarity`, `--gate KEY=VALUE` (repeatable), `--regression-gate KEY=VALUE` (repeatable), `--allow-missing-metrics`. |
+| Threshold & regression gates | `--max-delta-e`, `--max-mean-delta-e`, `--max-crackle`, `--max-crush16`, `--max-seam-luma-step`, `--max-overlap-mad`, `--max-boundary-frame-mae`, `--max-chroma-step`, `--max-wb-shift`, `--max-audio-rms-step-db`, `--max-audio-sample-jump`, `--max-audio-overlap-lag-ms`, `--min-audio-overlap-correlation`, `--max-phase-mean-delta`, `--max-phase-spread-delta`, `--max-motion-speed-ratio`, `--min-motion-speed-ratio`, `--min-ssim`, `--max-lpips`, `--min-face-similarity`, `--max-delta-e-slope`, `--max-crackle-slope`, `--max-crush16-slope`, `--min-lightness-slope`, `--min-saturation-slope`, `--min-texture-slope`, `--gate KEY=VALUE` (repeatable), `--regression-gate KEY=VALUE` (repeatable), `--allow-missing-metrics`. |
+
+**Drift-slope gates (`h3_continuity/benchmark_gates.py` & `h3_continuity/benchmark.py`):**
+
+- The same shared gate CLI flags (including all six `--*-slope` flags above) are registered on both `tools/training/evaluate.py` and `tools/smoke.py`.
+- All nine absolute slope gate keys can be passed via `--gate KEY=VALUE` (in addition to the six dedicated CLI flags): `max_delta_e_slope`, `max_crackle_slope`, `max_crush16_slope`, `min_lightness_slope`, `min_saturation_slope`, `min_texture_slope`, `max_lightness_slope`, `max_saturation_slope`, and `max_texture_slope`.
+- For `--gate` delta rules (`max_delta:<target>=VALUE`, `min_delta:<target>=VALUE`) and `--regression-gate <target>=VALUE`, reference drift slopes as `slope:<name>` or `<name>_slope`, where `<name>` is `delta_e76`, `lightness`, `texture`, `crackle`, `saturation`, or `crush16` (for example `--regression-gate slope:delta_e76=0.05` or `--regression-gate lightness_slope=0.02`).
+- Gate failure messages and Markdown tables format drift slopes to **6 decimals** (**8 decimals** for `crackle`), compared to 4 decimals for standard summary metrics.
 
 ### 4. Package and Verify Manifest
 
@@ -175,13 +184,24 @@ Live `package` / `verify-manifest` flags (`tools/training/package.py`):
 | `--download-url` | Optional download URL for external artifacts. |
 | `--external-status` | Publication status for external artifacts (`published` requires `--download-url`; `unpublished` for local/unreleased). |
 
+#### Per-Kind Regression Gate Profiles (`tools/training/gates.py`)
+
+`GATE_PROFILES` enforces built-in fail-closed regression rules by artifact `kind` across `train.py`, `evaluate.py`, and `package.py`:
+
+| Profile `kind` | Tracked `*_before` / `*_after` Pair Rules | Invariants & Dynamic Rules |
+|---|---|---|
+| `dit_lora` | Lower-is-better: `val_post_seam_x0_mse`, `val_cross_seam_velocity_l1`, `val_rf_velocity_mse`, `val_euler_x0_mse`, `val_euler_cross_seam_velocity_l1`. Bounded ratio: `val_euler_hf_grad_ratio` (`direction="bounded_ratio"`, target `1.0`, allowed band `[0.85, 1.15]`; regresses when outside `[0.85, 1.15]` and farther from `1.0` than baseline). | All present pairs must be finite, non-regressing, and have at least one strict improvement. |
+| `seam_adapter` | `perturbed_seam_psnr_db` (higher-is-better), `real_pairs_seam_pop_ratio` (lower-is-better), `real_pairs_luma_step_u8` (lower-is-better). Each allows both `_before` and `_after` to be `null` (`allow_both_none=True`). | **Non-overridable** `InvariantRule`: `max_carry_err == 0.0` (`min_value=0.0`, `max_value=0.0`, `non_overridable=True`). Violating `max_carry_err == 0.0` cannot be bypassed with `--allow-regression`. |
+| `vae_calibrator` | Dynamic per-hop pairs matching `stage_a2_hop<N>_{psnr_db,ssim,delta_e76,latent_mse}_{before,after}` (`psnr_db` and `ssim` higher-is-better; `delta_e76` and `latent_mse` lower-is-better). | Emitted by `tools/training/evaluate.py` alongside `details_out["baseline_hops"]` (and `details_out["hops"]`) for multi-hop round-trip rollouts. |
+
 #### Fail-Closed Provenance Checks (`tools/training/package.py`)
 
 When packaging with `--metrics-json` (or `train --package`), `package.py` fails closed on invalid or mismatched provenance:
 
 - **Evaluation reports** must have `passed: true`, `invariants_passed: true`, and (when `sequence_benchmark` is present) `sequence_benchmark.gates.passed: true`. Ambiguous payloads that mix evaluation keys with `metrics` without `manifest_metrics` are rejected.
 - **Provenance matching:** Evaluation reports, training results, and dataset evaluation summaries must include `recipe` and `sha256` (plus `kind` when required or present) matching the target YAML recipe and the `.safetensors` artifact SHA-256 on disk. Missing or mismatched provenance raises `ValueError`.
-- **Regression & non-finite metric gates:** Any `regression_gate` object must have passed (or recorded a valid override for finite regressions only), and any non-finite (`NaN`/`Inf`) metric value in `manifest_metrics`, training `metrics`, or `dataset_evaluation.summary` is unconditionally rejected.
+- **Regression & non-finite metric gates:** `package.py` passes `kind` into `evaluate_regression_gate()` (`tools/training/gates.py`). Any `regression_gate` object must have passed (or recorded a valid override for finite regressions only); non-finite (`NaN`/`Inf`) metric values and non-overridable invariants (`max_carry_err == 0.0`) are unconditionally rejected across `manifest_metrics`, training `metrics`, and `dataset_evaluation.summary`.
+- **Flat `--metrics-json` payloads:** Raw flat metric dicts are rejected if they include stray envelope/provenance keys (`recipe`, `sha256`, `kind`, `dataset`, `summary`, `metrics`, `regression_gate`, `evaluation_config`), and are still gated with `evaluate_regression_gate(..., kind=expected_kind, allow_regression=False, allow_after_only_pairs=True)`—meaning finite `*_after`-only summaries are accepted when no `*_before` keys are present, while any non-finite value, violated invariant (`max_carry_err != 0.0`), incomplete mixed pair, or regressed before/after pair fails closed.
 
 ### 5. Smoke Spec Weight Verification (`tools/smoke.py`)
 
@@ -209,7 +229,7 @@ python tools/smoke.py \
 Weight-verification flags in `tools/smoke.py` (delegating to `h3_continuity/weights_manifest.py` with symlink containment and streaming SHA-256 verification):
 
 - `--spec <path>` (required): Smoke spec JSON file.
-- `--check-weights`: Validate referenced `.safetensors` weights against `h3_continuity/weights/manifest.json` and `configs/training/`, print JSON output, and exit.
+- `--check-weights`: Validate both explicit `.safetensors` references and **implicit bundled continuity weights** against `h3_continuity/weights/manifest.json` and `configs/training/`, print JSON output, and exit. `extract_typed_weight_references()` calls `h3_continuity.continuity_resolution.resolve_node_bundled_weights()` across `graph` nodes, `graph_patches`, `$select:` selectors, and merged `scene` and `arm` `timeline` / `settings` so bundled continuity weights activated implicitly by node strength or config (without an explicit `.safetensors` filename in the spec) are resolved and verified before rendering.
 - `--external-dir <path>`: Optional local directory containing external `.safetensors` weights to verify.
 - `--allow-unpublished-external`: Allow `unpublished` external weights without local files (for metadata-only CI checks).
 - `--arm <name>` (repeatable): Restrict weight validation and rendering to the specified arm(s).
